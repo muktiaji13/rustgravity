@@ -201,3 +201,40 @@ pub struct GitDiffSummary {
     pub diff_text: String,
     pub is_git_repo: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FrontendStreamEvent {
+    TurnStarted {
+        local_id: String,
+        turn_id: String,
+        pid: u32,
+    },
+    SessionBound {
+        local_id: String,
+        agy_conversation_id: String,
+    },
+    StepDelta {
+        local_id: String,
+        turn_id: String,
+        step: StepRecord,
+        delta: Option<String>,
+    },
+    TurnFinished {
+        local_id: String,
+        turn_id: String,
+        status: String,
+        usage: Option<UsageStats>,
+        denied_actions: Vec<String>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapState {
+    pub settings: AppSettings,
+    pub projects: Vec<Project>,
+    pub conversations: Vec<ConversationMeta>,
+    pub models: Vec<ModelEntry>,
+    pub agy_health: AgyHealth,
+}

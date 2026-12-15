@@ -1,0 +1,162 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type {
+  AgyHealth,
+  AppSettings,
+  BootstrapState,
+  ConversationMeta,
+  ExecutionMode,
+  FrontendStreamEvent,
+  GitDiffSummary,
+  ModelEntry,
+  Project,
+  RemoteControlStatus,
+  Transcript,
+} from "./types";
+
+export interface ApiClient {
+  getBootstrapState(): Promise<BootstrapState>;
+  probeAgyHealth?(): Promise<AgyHealth>;
+  saveAppSettings(settings: AppSettings): Promise<AppSettings>;
+  addProjectFolder(path: string): Promise<Project>;
+  pickProjectFolderDialog(): Promise<string | null>;
+  pickContextFileDialog(defaultDir?: string | null): Promise<string | null>;
+  openExternalUrl(url: string): Promise<void>;
+  removeProjectFolder(projectId: string): Promise<void>;
+  createNewConversation(params: {
+    projectId: string | null;
+    title?: string;
+    model?: string;
+    effort?: string;
+    mode?: ExecutionMode;
+  }): Promise<ConversationMeta>;
+  renameConversation(localId: string, title: string): Promise<ConversationMeta>;
+  togglePinConversation(localId: string): Promise<ConversationMeta>;
+  updateConversationConfig(
+    localId: string,
+    model: string,
+    effort: string,
+    mode: ExecutionMode,
+  ): Promise<ConversationMeta>;
+  deleteConversation(localId: string): Promise<void>;
+  getConversationTranscript(localId: string): Promise<Transcript>;
+  sendChatMessage(localId: string, prompt: string): Promise<string>;
+  stopChatGeneration(localId: string): Promise<void>;
+  retryTurnWithMode(localId: string, mode: ExecutionMode): Promise<string>;
+  listProjectFiles(
+    projectId: string | null,
+    query?: string,
+    limit?: number,
+  ): Promise<string[]>;
+  getProjectGitDiff(
+    projectId: string | null,
+    fileFilter?: string | null,
+  ): Promise<GitDiffSummary>;
+  refreshModels(): Promise<ModelEntry[]>;
+  remoteControl(action: "status" | "start" | "stop"): Promise<RemoteControlStatus>;
+  getUsage(): Promise<string>;
+  conversationsMaintenance(action: "list" | "compact"): Promise<string>;
+  onStreamEvent(
+    handler: (event: FrontendStreamEvent) => void,
+  ): Promise<() => void>;
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function createTauriApiClient(): ApiClient {
+  return {
+    getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+    probeAgyHealth: () => invoke<AgyHealth>("probe_agy_health_cmd"),
+    saveAppSettings: (settings) =>
+      invoke<AppSettings>("save_app_settings", { settings }),
+    addProjectFolder: (path) =>
+      invoke<Project>("add_project_folder", { path }),
+    async pickProjectFolderDialog() {
+      if (!isTauriRuntime()) {
+        return window.prompt("Enter project directory path:");
+      }
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Add Project Workspace Folder",
+      });
+      return typeof picked === "string" ? picked : null;
+    },
+    async pickContextFileDialog(defaultDir) {
+      if (!isTauriRuntime()) {
+        return window.prompt("Enter file path to attach:");
+      }
+      const picked = await openDialog({
+        directory: false,
+        multiple: false,
+        defaultPath: defaultDir || undefined,
+        title: "Attach File Reference",
+      });
+      return typeof picked === "string" ? picked : null;
+    },
+    async openExternalUrl(url) {
+      if (isTauriRuntime()) {
+        await openUrl(url);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    },
+    removeProjectFolder: (projectId) =>
+      invoke<void>("remove_project_folder", { projectId }),
+    createNewConversation: ({ projectId, title, model, effort, mode }) =>
+      invoke<ConversationMeta>("create_new_conversation", {
+        projectId,
+        title,
+        model,
+        effort,
+        mode,
+      }),
+    renameConversation: (localId, title) =>
+      invoke<ConversationMeta>("rename_conversation", { localId, title }),
+    togglePinConversation: (localId) =>
+      invoke<ConversationMeta>("toggle_pin_conversation", { localId }),
+    updateConversationConfig: (localId, model, effort, mode) =>
+      invoke<ConversationMeta>("update_conversation_config", {
+        localId,
+        model,
+        effort,
+        mode,
+      }),
+    deleteConversation: (localId) =>
+      invoke<void>("delete_conversation_cmd", { localId }),
+    getConversationTranscript: (localId) =>
+      invoke<Transcript>("get_conversation_transcript", { localId }),
+    sendChatMessage: (localId, prompt) =>
+      invoke<string>("send_chat_message", { localId, prompt }),
+    stopChatGeneration: (localId) =>
+      invoke<void>("stop_chat_generation", { localId }),
+    retryTurnWithMode: (localId, mode) =>
+      invoke<string>("retry_turn_with_mode", { localId, mode }),
+    listProjectFiles: (projectId, query, limit) =>
+      invoke<string[]>("list_project_files", { projectId, query, limit }),
+    getProjectGitDiff: (projectId, fileFilter) =>
+      invoke<GitDiffSummary>("get_project_git_diff", {
+        projectId,
+        fileFilter: fileFilter ?? null,
+      }),
+    refreshModels: () => invoke<ModelEntry[]>("refresh_models_cmd"),
+    remoteControl: (action) =>
+      invoke<RemoteControlStatus>("remote_control_cmd", { action }),
+    getUsage: () => invoke<string>("get_usage_cmd"),
+    conversationsMaintenance: (action) =>
+      invoke<string>("conversations_maintenance_cmd", { action }),
+    async onStreamEvent(handler) {
+      if (!isTauriRuntime()) {
+        return () => {};
+      }
+      const unlisten = await listen<FrontendStreamEvent>("agy://stream", (ev) => {
+        handler(ev.payload);
+      });
+      return unlisten;
+    },
+  };
+}

@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify";
-import { Marked } from "marked";
+import { Marked, type Tokens } from "marked";
 
 export function escapeHtml(raw: string): string {
   return raw
@@ -14,26 +14,16 @@ const markedInstance = new Marked({
   gfm: true,
   breaks: true,
   renderer: {
-    code({ text, lang }: { text: string; lang?: string }) {
+    code({ text, lang }: Tokens.Code) {
       const cleanLang = escapeHtml((lang || "text").trim() || "text");
       const escapedCode = escapeHtml(text);
-      return [
-        `<div class="rg-code-block">`,
-        `<div class="code-block-header">`,
-        `<span class="code-lang">${cleanLang}</span>`,
-        `<div class="code-actions">`,
-        `<button type="button" class="code-quote-btn" data-action="quote-code" title="Insert snippet into prompt">@</button>`,
-        `<button type="button" class="code-copy-btn" data-action="copy-code" title="Copy code">Copy</button>`,
-        `</div>`,
-        `</div>`,
-        `<pre><code>${escapedCode}</code></pre>`,
-        `</div>`,
-      ].join("");
+      return `<pre data-rg-lang="${cleanLang}"><code>${escapedCode}</code></pre>`;
     },
-    link({ href, title, text }: { href: string; title?: string | null; text: string }) {
+    link(this: { parser: { parseInline(tokens: Tokens.Generic[]): string } }, { href, title, tokens }: Tokens.Link) {
       const safeHref = escapeHtml(href || "#");
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-      return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer" data-action="external-link">${text}</a>`;
+      const innerHtml = this.parser.parseInline(tokens);
+      return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${innerHtml}</a>`;
     },
   },
 });
@@ -43,11 +33,42 @@ export function renderSafeMarkdown(md: string): string {
     return "";
   }
   const parsed = markedInstance.parse(md);
-  const html = typeof parsed === "string" ? parsed : "";
-  return DOMPurify.sanitize(html, {
+  const rawHtml = typeof parsed === "string" ? parsed : "";
+
+  // Strictly forbid interactive controls & arbitrary data-* attributes from untrusted Markdown
+  const cleanHtml = DOMPurify.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
-    ADD_TAGS: ["button"],
-    ADD_ATTR: ["data-action", "target", "rel", "type", "title"],
-    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form"],
+    ALLOW_DATA_ATTR: false,
+    ADD_ATTR: ["target", "rel", "title", "data-rg-lang"],
+    FORBID_TAGS: [
+      "script",
+      "style",
+      "iframe",
+      "object",
+      "embed",
+      "form",
+      "button",
+      "input",
+      "select",
+      "textarea",
+    ],
   });
+
+  // Wrap sanitized <pre data-rg-lang="..."><code>...</code></pre> blocks with trusted code headers
+  return cleanHtml.replace(
+    /<pre data-rg-lang="([^"]*)"><code>([\s\S]*?)<\/code><\/pre>/g,
+    (_match, lang: string, codeBody: string) =>
+      [
+        `<div class="rg-code-block">`,
+        `<div class="code-block-header">`,
+        `<span class="code-lang">${lang || "text"}</span>`,
+        `<div class="code-actions">`,
+        `<button type="button" class="code-quote-btn" data-code-action="quote-code" title="Insert snippet into prompt">@</button>`,
+        `<button type="button" class="code-copy-btn" data-code-action="copy-code" title="Copy code">Copy</button>`,
+        `</div>`,
+        `</div>`,
+        `<pre><code>${codeBody}</code></pre>`,
+        `</div>`,
+      ].join(""),
+  );
 }

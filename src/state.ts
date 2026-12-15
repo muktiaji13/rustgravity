@@ -26,6 +26,7 @@ export interface AppState {
   inFlightByConv: Record<string, boolean>;
   queuedPromptsByConv: Record<string, string[]>;
   lastErrorByConv: Record<string, string | null>;
+  dismissedDenialTurns: Record<string, boolean>;
   sidebarCollapsed: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -64,6 +65,7 @@ export function createInitialState(): AppState {
     inFlightByConv: {},
     queuedPromptsByConv: {},
     lastErrorByConv: {},
+    dismissedDenialTurns: {},
     sidebarCollapsed: false,
     settingsOpen: false,
     settingsTab: "general",
@@ -167,6 +169,9 @@ export function applyStreamEventToTranscript(
   transcript: Transcript,
   event: FrontendStreamEvent,
 ): Transcript {
+  if (event.type === "conversation_updated") {
+    return transcript;
+  }
   if (event.local_id !== transcript.local_id) {
     return transcript;
   }

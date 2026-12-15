@@ -191,7 +191,7 @@ fn default_install_hint() -> String {
 
 async fn run_agy_short(bin: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args);
+    cmd.args(args).kill_on_drop(true);
     configure_no_window(&mut cmd);
 
     let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
@@ -199,31 +199,69 @@ async fn run_agy_short(bin: &Path, args: &[&str], timeout_secs: u64) -> Result<S
         .map_err(|_| format!("agy {:?} timed out after {timeout_secs}s", args))?
         .map_err(|e| format!("Failed spawning {}: {e}", bin.display()))?;
 
-    let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
-    if combined.trim().is_empty() && !output.stderr.is_empty() {
-        combined = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout_clean = strip_ansi_and_spinners(&String::from_utf8_lossy(&output.stdout))
+        .trim()
+        .to_string();
+    let stderr_clean = strip_ansi_and_spinners(&String::from_utf8_lossy(&output.stderr))
+        .trim()
+        .to_string();
+
+    if !output.status.success() {
+        let detail = if !stderr_clean.is_empty() {
+            stderr_clean
+        } else if !stdout_clean.is_empty() {
+            stdout_clean
+        } else {
+            format!("exited with {}", output.status)
+        };
+        return Err(format!("agy {:?} failed: {detail}", args));
     }
-    Ok(strip_ansi_and_spinners(&combined).trim().to_string())
+
+    if !stdout_clean.is_empty() {
+        Ok(stdout_clean)
+    } else {
+        Ok(stderr_clean)
+    }
 }
 
-pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
+pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
     let install_hint = default_install_hint();
-    let Some(bin) = locate_agy_binary(explicit_path) else {
-        return AgyHealth {
+    match locate_agy_binary(explicit_path) {
+        Some(bin) => AgyHealth {
+            found: true,
+            binary_path: Some(bin.to_string_lossy().to_string()),
+            version: None,
+            install_hint,
+        },
+        None => AgyHealth {
             found: false,
             binary_path: None,
             version: None,
             install_hint,
-        };
-    };
-
-    let version = run_agy_short(&bin, &["--version"], 5).await.ok();
-    AgyHealth {
-        found: true,
-        binary_path: Some(bin.to_string_lossy().to_string()),
-        version,
-        install_hint,
+        },
     }
+}
+
+pub fn load_cached_or_fallback_models(cache_dir: &Path) -> Vec<ModelEntry> {
+    let cache_file = cache_dir.join("models_cache.json");
+    if let Ok(bytes) = fs::read(&cache_file) {
+        if let Ok(cached) = serde_json::from_slice::<Vec<ModelEntry>>(&bytes) {
+            if !cached.is_empty() {
+                return cached;
+            }
+        }
+    }
+    fallback_models()
+}
+
+pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
+    let mut fast = check_agy_health_fast(explicit_path);
+    if let Some(ref bin_str) = fast.binary_path {
+        fast.version = run_agy_short(Path::new(bin_str), &["--version"], 5)
+            .await
+            .ok();
+    }
+    fast
 }
 
 pub async fn fetch_models(explicit_path: Option<&str>, cache_dir: &Path) -> Vec<ModelEntry> {
@@ -241,15 +279,7 @@ pub async fn fetch_models(explicit_path: Option<&str>, cache_dir: &Path) -> Vec<
         }
     }
 
-    if let Ok(bytes) = fs::read(&cache_file) {
-        if let Ok(cached) = serde_json::from_slice::<Vec<ModelEntry>>(&bytes) {
-            if !cached.is_empty() {
-                return cached;
-            }
-        }
-    }
-
-    fallback_models()
+    load_cached_or_fallback_models(cache_dir)
 }
 
 pub async fn manage_remote_control(
@@ -334,5 +364,31 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].id, "gemini-4-neon-low");
         assert!(tmp.path().join("models_cache.json").exists());
+    }
+
+    #[tokio::test]
+    async fn test_nonzero_exit_returns_err_and_fast_bootstrap_skips_subprocess() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fail_agy = tmp.path().join("fail-agy.sh");
+        std::fs::write(
+            &fail_agy,
+            b"#!/bin/sh\necho 'spinner fragment'\necho 'fatal auth error' >&2\nexit 1\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fail_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let err = fetch_usage(fail_agy.to_str()).await.unwrap_err();
+        assert!(err.contains("fatal auth error"));
+
+        // Fast bootstrap check never spawns the binary (returns version: None immediately)
+        let fast = check_agy_health_fast(fail_agy.to_str());
+        assert!(fast.found);
+        assert!(fast.version.is_none());
+        let cached = load_cached_or_fallback_models(tmp.path());
+        assert!(!cached.is_empty());
     }
 }

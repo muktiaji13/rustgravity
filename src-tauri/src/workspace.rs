@@ -62,7 +62,7 @@ pub fn list_workspace_files(
 
 async fn run_git(root: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(root);
+    cmd.args(args).current_dir(root).kill_on_drop(true);
     configure_no_window(&mut cmd);
     let output = tokio::time::timeout(Duration::from_secs(8), cmd.output())
         .await
@@ -94,19 +94,33 @@ pub async fn inspect_git_changes(
             continue;
         }
         let status = line[..2].trim().to_string();
-        let path = line[3..].trim().trim_matches('"').to_string();
+        let raw_path = line[3..].trim();
+        let clean_path = match raw_path.split_once(" -> ") {
+            Some((_, new_p)) => new_p.trim().trim_matches('"').to_string(),
+            None => raw_path.trim_matches('"').to_string(),
+        };
         files.push(GitFileChange {
             status: if status.is_empty() { "M".to_string() } else { status },
-            path,
+            path: clean_path,
         });
     }
 
-    let mut diff_args = vec!["diff"];
-    if let Some(f) = file_filter.map(str::trim).filter(|s| !s.is_empty()) {
-        diff_args.push("--");
-        diff_args.push(f);
+    let clean_filter = file_filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut head_args = vec!["diff", "HEAD"];
+    if let Some(f) = clean_filter {
+        head_args.push("--");
+        head_args.push(f);
     }
-    let (_, mut diff_text) = run_git(root, &diff_args).await?;
+    let (head_ok, mut diff_text) = run_git(root, &head_args).await?;
+    if !head_ok {
+        let mut fallback_args = vec!["diff"];
+        if let Some(f) = clean_filter {
+            fallback_args.push("--");
+            fallback_args.push(f);
+        }
+        let (_, unstaged) = run_git(root, &fallback_args).await?;
+        diff_text = unstaged;
+    }
     if diff_text.len() > MAX_DIFF_BYTES {
         let mut cut = MAX_DIFF_BYTES;
         while !diff_text.is_char_boundary(cut) {
@@ -172,5 +186,31 @@ mod tests {
         assert!(summary2.is_git_repo);
         assert_eq!(summary2.files.len(), 1);
         assert_eq!(summary2.files[0].path, "hello.txt");
+    }
+
+    #[tokio::test]
+    async fn test_inspect_git_changes_includes_staged_diff_and_renames() {
+        let repo = tempdir().unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Tester"]);
+        std::fs::write(repo.path().join("old.txt"), "line1\n").unwrap();
+        run(&["add", "old.txt"]);
+        run(&["commit", "-m", "init"]);
+
+        run(&["mv", "old.txt", "new.txt"]);
+        std::fs::write(repo.path().join("new.txt"), "line1\nstaged-line2\n").unwrap();
+        run(&["add", "new.txt"]);
+
+        let summary = inspect_git_changes(repo.path(), Some("new.txt")).await.unwrap();
+        assert!(summary.files.iter().any(|f| f.path == "new.txt"));
+        assert!(summary.diff_text.contains("+staged-line2"));
     }
 }

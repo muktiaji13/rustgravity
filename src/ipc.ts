@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AgyHealth,
   AppSettings,
   BootstrapState,
   ConversationMeta,
@@ -17,6 +18,7 @@ import type {
 
 export interface ApiClient {
   getBootstrapState(): Promise<BootstrapState>;
+  probeAgyHealth?(): Promise<AgyHealth>;
   saveAppSettings(settings: AppSettings): Promise<AppSettings>;
   addProjectFolder(path: string): Promise<Project>;
   pickProjectFolderDialog(): Promise<string | null>;
@@ -68,6 +70,7 @@ function isTauriRuntime(): boolean {
 export function createTauriApiClient(): ApiClient {
   return {
     getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+    probeAgyHealth: () => invoke<AgyHealth>("probe_agy_health_cmd"),
     saveAppSettings: (settings) =>
       invoke<AppSettings>("save_app_settings", { settings }),
     addProjectFolder: (path) =>

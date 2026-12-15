@@ -35,6 +35,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
+            commands::probe_agy_health_cmd,
             commands::save_app_settings,
             commands::add_project_folder,
             commands::remove_project_folder,
@@ -54,6 +55,13 @@ pub fn run() {
             commands::get_usage_cmd,
             commands::conversations_maintenance_cmd,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running RustGravity application");
+        .build(tauri::generate_context!())
+        .expect("error while building RustGravity application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(ctx) = app_handle.try_state::<AppContext>() {
+                    tauri::async_runtime::block_on(ctx.sessions.shutdown_all());
+                }
+            }
+        });
 }

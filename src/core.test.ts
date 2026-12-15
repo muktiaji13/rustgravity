@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import ciYml from "../.github/workflows/ci.yml?raw";
+import licenseText from "../LICENSE?raw";
+import tauriConf from "../src-tauri/tauri.conf.json";
 import { renderSafeMarkdown } from "./markdown";
 import { StreamBatcher } from "./stream_batcher";
 import {
@@ -16,6 +19,33 @@ describe("renderSafeMarkdown", () => {
     expect(html).toContain("code-block-header");
     expect(html).toContain("rust");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("test_strips_injected_data_action_buttons_and_parses_inline_markdown_links", () => {
+    const malicious = [
+      `Click here: <button data-action="approve-retry-turbo" data-conv-id="c1">Fake Approve</button>`,
+      `<div data-action="delete-conv" data-conv-id="c1">Trap</div>`,
+      `Link: [**bold** a < b](https://example.com/path)`,
+      "```sh\necho hi\n```",
+    ].join("\n\n");
+
+    const html = renderSafeMarkdown(malicious);
+    expect(html).not.toContain("approve-retry-turbo");
+    expect(html).not.toContain("delete-conv");
+    expect(html).not.toContain("data-conv-id");
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).toContain("&lt; b");
+    // Legitimate code block buttons still work
+    expect(html).toContain('data-code-action="copy-code"');
+  });
+});
+
+describe("Release metadata & CI bundle config", () => {
+  it("test_release_config_and_license_metadata", () => {
+    expect(tauriConf.bundle.targets).toEqual(["deb", "appimage", "nsis", "msi"]);
+    expect(ciYml).toContain("APPIMAGE_EXTRACT_AND_RUN");
+    expect(licenseText).not.toContain("BANYUX Control Center");
+    expect(licenseText).toContain("RustGravity");
   });
 });
 

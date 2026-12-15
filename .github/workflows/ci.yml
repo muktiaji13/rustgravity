@@ -58,7 +58,9 @@ jobs:
       - name: Run Rust backend test suite
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Tauri release packages (.deb / .exe)
+      - name: Build Tauri release packages (.deb / .AppImage / .exe / .msi)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npx tauri build
 
       - name: Upload release bundles

@@ -1,10 +1,10 @@
 use crate::agy_cli::{
-    check_agy_health, fetch_models, fetch_usage, manage_remote_control,
-    run_conversations_maintenance,
+    check_agy_health, check_agy_health_fast, fetch_models, fetch_usage,
+    load_cached_or_fallback_models, manage_remote_control, run_conversations_maintenance,
 };
 use crate::models::{
-    AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary, ModelEntry,
-    Project, RemoteControlStatus, Transcript,
+    AgyHealth, AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary,
+    ModelEntry, Project, RemoteControlStatus, Transcript,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
@@ -23,8 +23,9 @@ pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<Bootstrap
     let settings = ctx.storage.load_settings()?;
     let projects = ctx.storage.list_projects()?;
     let conversations = ctx.storage.list_conversations()?;
-    let agy_health = check_agy_health(settings.agy_path.as_deref()).await;
-    let models = fetch_models(settings.agy_path.as_deref(), ctx.storage.root_dir()).await;
+    // Non-blocking startup: use instant file-existence check and cached/fallback models
+    let agy_health = check_agy_health_fast(settings.agy_path.as_deref());
+    let models = load_cached_or_fallback_models(ctx.storage.root_dir());
     Ok(BootstrapState {
         settings,
         projects,
@@ -32,6 +33,12 @@ pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<Bootstrap
         models,
         agy_health,
     })
+}
+
+#[tauri::command]
+pub async fn probe_agy_health_cmd(ctx: State<'_, AppContext>) -> Result<AgyHealth, String> {
+    let settings = ctx.storage.load_settings()?;
+    Ok(check_agy_health(settings.agy_path.as_deref()).await)
 }
 
 #[tauri::command]
@@ -182,7 +189,11 @@ pub async fn list_project_files(
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<String>, String> {
-    let root = resolve_project_root(&ctx.storage, project_id.as_deref())?;
+    let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) else {
+        // Never recursively walk $HOME on every keystroke for Not In Project conversations
+        return Ok(Vec::new());
+    };
+    let root = resolve_project_root(&ctx.storage, Some(&pid))?;
     tokio::task::spawn_blocking(move || {
         list_workspace_files(&root, query.as_deref(), limit.unwrap_or(50))
     })
@@ -196,7 +207,14 @@ pub async fn get_project_git_diff(
     project_id: Option<String>,
     file_filter: Option<String>,
 ) -> Result<GitDiffSummary, String> {
-    let root = resolve_project_root(&ctx.storage, project_id.as_deref())?;
+    let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) else {
+        return Ok(GitDiffSummary {
+            files: Vec::new(),
+            diff_text: String::new(),
+            is_git_repo: false,
+        });
+    };
+    let root = resolve_project_root(&ctx.storage, Some(&pid))?;
     inspect_git_changes(&root, file_filter.as_deref()).await
 }
 

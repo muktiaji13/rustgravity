@@ -17,6 +17,7 @@ pub enum ParsedAgyEvent {
         thought_delta: Option<String>,
         tool_name: Option<String>,
         tool_params_json: Option<String>,
+        tool_output: Option<String>,
         error_message: Option<String>,
         is_permission_denial: bool,
         duration_seconds: Option<f64>,
@@ -132,6 +133,13 @@ pub fn parse_agy_line(line: &str) -> ParsedAgyEvent {
             let tool_params_json = tool_info
                 .and_then(|t| t.get("parameters"))
                 .map(|p| serde_json::to_string_pretty(p).unwrap_or_else(|_| p.to_string()));
+            let tool_output = tool_info
+                .and_then(|t| t.get("output").or_else(|| t.get("result")))
+                .filter(|v| !v.is_null())
+                .map(|v| match v.as_str() {
+                    Some(s) => s.to_string(),
+                    None => serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
+                });
             let error_message = tool_info
                 .and_then(|t| t.get("error"))
                 .and_then(|e| e.get("message").or(Some(e)))
@@ -159,6 +167,7 @@ pub fn parse_agy_line(line: &str) -> ParsedAgyEvent {
                 thought_delta,
                 tool_name,
                 tool_params_json,
+                tool_output,
                 error_message,
                 is_permission_denial,
                 duration_seconds,
@@ -340,5 +349,16 @@ mod tests {
         let parsed: Value = serde_json::from_str(line.trim()).unwrap();
         assert_eq!(parsed["event"], "user");
         assert_eq!(parsed["message"]["content"], "hello\nworld");
+    }
+
+    #[test]
+    fn test_extracts_tool_output_from_step_update() {
+        let step_with_output = r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"list_dir","tool_info":{"name":"list_dir","parameters":{"Path":"."},"output":"Cargo.toml\nsrc/"}}}"#;
+        match parse_agy_line(step_with_output) {
+            ParsedAgyEvent::StepUpdate { tool_output, .. } => {
+                assert_eq!(tool_output.as_deref(), Some("Cargo.toml\nsrc/"));
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
     }
 }

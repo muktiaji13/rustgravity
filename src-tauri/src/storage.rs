@@ -43,6 +43,16 @@ fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn normalize_canonical_path(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        return stripped.to_string();
+    }
+    raw.to_string()
+}
+
 pub struct Storage {
     root: PathBuf,
     io_lock: Mutex<()>,
@@ -155,10 +165,11 @@ impl Storage {
         if !p.is_dir() {
             return Err(format!("Directory does not exist: {trimmed}"));
         }
-        let canonical = fs::canonicalize(p)
+        let raw_canonical = fs::canonicalize(p)
             .unwrap_or_else(|_| p.to_path_buf())
             .to_string_lossy()
             .to_string();
+        let canonical = normalize_canonical_path(&raw_canonical);
 
         let _guard = self.io_lock.lock().map_err(|_| "Storage lock poisoned".to_string())?;
         let mut projects: Vec<Project> = self.read_json_or_recover(&self.projects_path())?;
@@ -359,6 +370,7 @@ mod tests {
                 text: "World".into(),
                 tool_name: None,
                 tool_params_json: None,
+                tool_output: None,
                 error_message: None,
                 duration_seconds: Some(0.5),
             }],
@@ -388,5 +400,21 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Storage::new(dir.path().to_path_buf()).unwrap();
         assert!(store.load_transcript("../outside").is_err());
+    }
+
+    #[test]
+    fn test_strip_windows_verbatim_prefix() {
+        assert_eq!(
+            normalize_canonical_path(r"\\?\C:\Users\mukti\Projects\MuktOS"),
+            r"C:\Users\mukti\Projects\MuktOS"
+        );
+        assert_eq!(
+            normalize_canonical_path(r"\\?\UNC\nas\share\repo"),
+            r"\\nas\share\repo"
+        );
+        assert_eq!(
+            normalize_canonical_path("/mnt/hdd/home/mukti"),
+            "/mnt/hdd/home/mukti"
+        );
     }
 }

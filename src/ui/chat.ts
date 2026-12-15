@@ -28,7 +28,7 @@ function renderStep(turnId: string, step: StepRecord): string {
       <details class="rg-step-card"${step.status === "active" ? " open" : ""}>
         <summary>
           <span>💭 Thinking${escapeHtml(dur)}</span>
-          <span class="rg-status-pill${statusClass}">${escapeHtml(step.status)}</span>
+          <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(step.text)}</div>
       </details>
@@ -39,15 +39,17 @@ function renderStep(turnId: string, step: StepRecord): string {
     const label = step.tool_name || "tool";
     const bodyParts = [
       step.tool_params_json || "",
-      step.error_message ? `\nError: ${step.error_message}` : "",
+      step.tool_output ? `Output:\n${step.tool_output}` : "",
+      step.error_message ? `Error: ${step.error_message}` : "",
     ]
-      .join("")
+      .filter((part) => part.length > 0)
+      .join("\n\n")
       .trim();
     return `
       <details class="rg-step-card"${step.kind === "permission-denied" ? " open" : ""}>
         <summary>
           <span>🔧 Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span>
-          <span class="rg-status-pill${statusClass}">${escapeHtml(step.status)}</span>
+          <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(bodyParts || "Running...")}</div>
       </details>
@@ -59,10 +61,16 @@ function renderStep(turnId: string, step: StepRecord): string {
   `;
 }
 
-function renderTurn(convId: string, turn: TurnRecord, isLatest: boolean): string {
+function renderTurn(
+  state: AppState,
+  convId: string,
+  turn: TurnRecord,
+  isLatest: boolean,
+): string {
   const hasPermissionBlock =
-    turn.denied_actions.length > 0 ||
-    turn.steps.some((s) => s.kind === "permission-denied");
+    !state.dismissedDenialTurns[turn.turn_id] &&
+    (turn.denied_actions.length > 0 ||
+      turn.steps.some((s) => s.kind === "permission-denied"));
 
   const permissionCardHtml =
     isLatest && hasPermissionBlock
@@ -82,6 +90,9 @@ function renderTurn(convId: string, turn: TurnRecord, isLatest: boolean): string
           </button>
           <button type="button" class="rg-btn-primary" data-action="approve-retry-turbo" data-conv-id="${escapeHtml(convId)}">
             Approve Turn (Turbo)
+          </button>
+          <button type="button" class="rg-btn-secondary" data-action="keep-denied" data-turn-id="${escapeHtml(turn.turn_id)}">
+            Keep Denied
           </button>
         </div>
       </div>
@@ -122,9 +133,12 @@ export function renderChatAreaHtml(state: AppState): string {
   const activeConv = state.conversations.find(
     (c) => c.local_id === state.activeConversationId,
   );
-  const activeProj = state.projects.find(
-    (p) => p.id === (activeConv?.project_id ?? state.activeProjectId),
-  );
+  const effectiveProjectId = activeConv
+    ? activeConv.project_id
+    : state.activeProjectId;
+  const activeProj = effectiveProjectId
+    ? state.projects.find((p) => p.id === effectiveProjectId)
+    : undefined;
 
   const breadcrumbProj = activeProj ? activeProj.name : "Workspace";
   const breadcrumbConv = activeConv ? activeConv.title : "New Conversation";
@@ -155,7 +169,7 @@ export function renderChatAreaHtml(state: AppState): string {
     turns.length > 0
       ? turns
           .map((t, idx) =>
-            renderTurn(activeConv!.local_id, t, idx === turns.length - 1),
+            renderTurn(state, activeConv!.local_id, t, idx === turns.length - 1),
           )
           .join("")
       : `

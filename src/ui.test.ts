@@ -232,4 +232,221 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     expect(client.retryTurnWithMode).toHaveBeenCalledWith("conv-1", "turbo");
     vi.unstubAllGlobals();
   });
+
+  it("test_raw_html_anchor_click_intercepted_via_openExternalUrl", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+    await mountApp(root, client);
+
+    emit({
+      type: "turn_started",
+      local_id: "conv-1",
+      turn_id: "t-link",
+      pid: 99,
+    });
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "t-link",
+      step: {
+        step_index: 1,
+        kind: "agent-response",
+        status: "done",
+        text: `Raw HTML link: <a href="https://antigravity.google/docs">Docs</a>`,
+        tool_name: null,
+        tool_params_json: null,
+        tool_output: null,
+        error_message: null,
+        duration_seconds: 0.1,
+      },
+      delta: null,
+    });
+
+    const link = root.querySelector<HTMLAnchorElement>(".rg-markdown a")!;
+    expect(link).not.toBeNull();
+    const clickEv = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link.dispatchEvent(clickEv);
+    await Promise.resolve();
+
+    expect(clickEv.defaultPrevented).toBe(true);
+    expect(client.openExternalUrl).toHaveBeenCalledWith(
+      "https://antigravity.google/docs",
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it("test_stop_does_not_dispatch_queued_prompts_and_preserves_composer_focus", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+    await mountApp(root, client);
+
+    // Start Turn 1
+    let textarea = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    textarea.value = "First prompt";
+    root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    emit({
+      type: "turn_started",
+      local_id: "conv-1",
+      turn_id: "turn-1",
+      pid: 101,
+    });
+
+    // User starts typing a follow-up while streaming steps arrive
+    textarea = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    textarea.focus();
+    textarea.value = "Queued follow-up";
+    textarea.setSelectionRange(6, 6);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "turn-1",
+      step: {
+        step_index: 1,
+        kind: "tool",
+        status: "active",
+        text: "",
+        tool_name: "list_dir",
+        tool_params_json: "{}",
+        tool_output: "README.md",
+        error_message: null,
+        duration_seconds: null,
+      },
+      delta: null,
+    });
+
+    // Focus, draft value, and tool output rendering must all survive!
+    const liveTextarea = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    expect(document.activeElement).toBe(liveTextarea);
+    expect(liveTextarea.value).toBe("Queued follow-up");
+    expect(root.textContent).toContain("README.md");
+
+    // Enqueue the follow-up prompt
+    root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+    await Promise.resolve();
+    expect(root.textContent).toContain("Queued #1");
+
+    // Now click Stop (draft is empty and turn is busy)
+    root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+    await Promise.resolve();
+    expect(client.stopChatGeneration).toHaveBeenCalledWith("conv-1");
+
+    // Backend emits TurnFinished INTERRUPTED — queued prompt MUST NOT auto-dispatch!
+    vi.mocked(client.sendChatMessage).mockClear();
+    emit({
+      type: "turn_finished",
+      local_id: "conv-1",
+      turn_id: "turn-1",
+      status: "INTERRUPTED",
+      usage: null,
+      denied_actions: [],
+      error: "Generation stopped by user.",
+    });
+    await Promise.resolve();
+    expect(client.sendChatMessage).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("test_keep_denied_dismisses_card_and_composer_dropdown_keeps_global_defaults_and_null_project_breadcrumb", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+    await mountApp(root, client);
+
+    // Changing per-conversation mode to turbo must NOT clobber global saveAppSettings
+    vi.mocked(client.saveAppSettings).mockClear();
+    const modeSel = root.querySelector<HTMLSelectElement>("#composer-mode-select")!;
+    modeSel.value = "turbo";
+    modeSel.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+    expect(client.updateConversationConfig).toHaveBeenCalled();
+    expect(client.saveAppSettings).not.toHaveBeenCalled();
+
+    // Trigger a denied turn and click Keep Denied
+    emit({
+      type: "turn_started",
+      local_id: "conv-1",
+      turn_id: "turn-deny",
+      pid: 77,
+    });
+    emit({
+      type: "turn_finished",
+      local_id: "conv-1",
+      turn_id: "turn-deny",
+      status: "SUCCESS",
+      usage: null,
+      denied_actions: ["Bash"],
+      error: null,
+    });
+
+    const keepDeniedBtn = root.querySelector<HTMLButtonElement>(
+      "[data-action='keep-denied']",
+    );
+    expect(keepDeniedBtn).not.toBeNull();
+    keepDeniedBtn!.click();
+    expect(
+      root.querySelector("[data-action='approve-retry-turbo']"),
+    ).toBeNull();
+
+    // Create/select a Not In Project conversation (project_id: null) while activeProjectId is still "proj-1"
+    vi.mocked(client.createNewConversation).mockResolvedValueOnce({
+      local_id: "conv-unscoped",
+      agy_conversation_id: null,
+      project_id: null,
+      title: "Scratch Note",
+      pinned: false,
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now(),
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      last_usage: null,
+    });
+    vi.mocked(client.getConversationTranscript).mockResolvedValueOnce({
+      local_id: "conv-unscoped",
+      turns: [],
+    });
+    // Add conv-unscoped via new-project-conv with empty project or trigger /clear after setting null? Better: inject ungrouped conv in bootstrap!
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root2 = document.getElementById("app")!;
+    const mock2 = createMockClient();
+    const boot2 = await mock2.client.getBootstrapState();
+    boot2.conversations.push({
+      local_id: "conv-unscoped",
+      agy_conversation_id: null,
+      project_id: null,
+      title: "Scratch Note",
+      pinned: false,
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now() - 1000,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      last_usage: null,
+    });
+    await mountApp(root2, mock2.client);
+    // Active conversation starts as conv-1 (MuktOS); now click conv-unscoped (project_id: null)
+    root2
+      .querySelector<HTMLElement>("[data-conv-id='conv-unscoped']")!
+      .click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      root2.querySelector(".rg-breadcrumb-proj")?.textContent,
+    ).toBe("Workspace");
+  });
 });

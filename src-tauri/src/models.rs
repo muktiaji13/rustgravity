@@ -147,6 +147,8 @@ pub struct StepRecord {
     pub text: String,
     pub tool_name: Option<String>,
     pub tool_params_json: Option<String>,
+    #[serde(default)]
+    pub tool_output: Option<String>,
     pub error_message: Option<String>,
     pub duration_seconds: Option<f64>,
 }
@@ -213,6 +215,9 @@ pub enum FrontendStreamEvent {
     SessionBound {
         local_id: String,
         agy_conversation_id: String,
+    },
+    ConversationUpdated {
+        conversation: ConversationMeta,
     },
     StepDelta {
         local_id: String,

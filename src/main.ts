@@ -40,6 +40,8 @@ export async function mountApp(
   let draftText = "";
   let popover: PopoverState = { kind: "none" };
   let diffFileFilter: string | null = null;
+  let disposed = false;
+  const stoppedByUser: Record<string, boolean> = {};
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
     maintenanceText: "",
@@ -83,12 +85,27 @@ export async function mountApp(
     `;
   }
 
-  function renderFullShell(preserveComposerFocus = false): void {
-    const prevScroll =
-      root.querySelector<HTMLElement>("#chat-scroll-container")?.scrollTop ??
-      null;
+  function renderFullShell(forceComposerFocus = false): void {
+    const oldScroller = root.querySelector<HTMLElement>(
+      "#chat-scroll-container",
+    );
+    const wasNearBottom =
+      !oldScroller ||
+      oldScroller.scrollHeight -
+        oldScroller.scrollTop -
+        oldScroller.clientHeight <=
+        48;
+    const prevScroll = oldScroller?.scrollTop ?? 0;
+
     const activeEl = document.activeElement;
     const wasSearchFocused = activeEl?.id === "sidebar-search";
+    const wasComposerFocused = activeEl?.id === "composer-input";
+    const oldComposer = wasComposerFocused
+      ? (activeEl as HTMLTextAreaElement)
+      : null;
+    const selStart = oldComposer?.selectionStart ?? null;
+    const selEnd = oldComposer?.selectionEnd ?? null;
+
     const remoteOn =
       (state.remoteStatus?.running ?? false) ||
       state.settings.remote_control_on_session;
@@ -123,8 +140,7 @@ export async function mountApp(
 
     const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
     if (scroller) {
-      scroller.scrollTop =
-        prevScroll !== null ? prevScroll : scroller.scrollHeight;
+      scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
     }
 
     if (wasSearchFocused) {
@@ -136,11 +152,19 @@ export async function mountApp(
           searchEl.value.length,
         );
       }
-    } else if (preserveComposerFocus) {
+    } else if (wasComposerFocused || forceComposerFocus) {
       const input = root.querySelector<HTMLTextAreaElement>("#composer-input");
       if (input) {
         input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
+        const start =
+          selStart !== null && !forceComposerFocus
+            ? Math.min(selStart, input.value.length)
+            : input.value.length;
+        const end =
+          selEnd !== null && !forceComposerFocus
+            ? Math.min(selEnd, input.value.length)
+            : input.value.length;
+        input.setSelectionRange(start, end);
       }
     }
   }
@@ -170,7 +194,7 @@ export async function mountApp(
     state = {
       ...state,
       activeConversationId: convId,
-      activeProjectId: conv?.project_id ?? state.activeProjectId,
+      activeProjectId: conv ? conv.project_id : state.activeProjectId,
     };
     await ensureTranscriptLoaded(convId);
     if (state.diffDrawerOpen) {
@@ -183,7 +207,7 @@ export async function mountApp(
     const activeConv = state.conversations.find(
       (c) => c.local_id === state.activeConversationId,
     );
-    const projId = activeConv?.project_id ?? state.activeProjectId;
+    const projId = activeConv ? activeConv.project_id : state.activeProjectId;
     try {
       const diff = await client.getProjectGitDiff(projId, diffFileFilter);
       state = { ...state, gitDiff: diff };
@@ -221,7 +245,7 @@ export async function mountApp(
     convId: string,
     promptText: string,
   ): Promise<void> {
-    // Optimistically append user turn so UI feels instantaneous
+    stoppedByUser[convId] = false;
     const existingTranscript = state.transcripts[convId] || {
       local_id: convId,
       turns: [],
@@ -267,9 +291,22 @@ export async function mountApp(
         };
       }
     } catch (err) {
+      // Roll back unsent optimistic turn on failure
+      const currentTranscript = state.transcripts[convId];
       state = {
         ...state,
         inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+        transcripts: currentTranscript
+          ? {
+              ...state.transcripts,
+              [convId]: {
+                ...currentTranscript,
+                turns: currentTranscript.turns.filter(
+                  (t) => t.turn_id !== tempTurnId,
+                ),
+              },
+            }
+          : state.transcripts,
         lastErrorByConv: {
           ...state.lastErrorByConv,
           [convId]: err instanceof Error ? err.message : String(err),
@@ -288,12 +325,16 @@ export async function mountApp(
     const isBusy = convId ? Boolean(state.inFlightByConv[convId]) : false;
 
     if (isBusy && draftText.trim().length === 0 && convId) {
-      await client.stopChatGeneration(convId);
-      state = {
-        ...state,
-        inFlightByConv: { ...state.inFlightByConv, [convId]: false },
-      };
-      renderFullShell(true);
+      stoppedByUser[convId] = true;
+      try {
+        await client.stopChatGeneration(convId);
+      } catch {
+        state = {
+          ...state,
+          inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+        };
+        renderFullShell(true);
+      }
       return;
     }
 
@@ -326,7 +367,29 @@ export async function mountApp(
     }
   }
 
+  function updateStepStatusBadgeDom(domKey: string, status: string): void {
+    const badge = root.querySelector<HTMLElement>(
+      `[data-step-status-key="${domKey}"]`,
+    );
+    if (badge) {
+      badge.textContent = status;
+      badge.classList.toggle("is-active", status === "active");
+      badge.classList.toggle("is-error", status === "error");
+    }
+  }
+
   function handleStreamEvent(ev: FrontendStreamEvent): void {
+    if (ev.type === "conversation_updated") {
+      state = {
+        ...state,
+        conversations: state.conversations.map((c) =>
+          c.local_id === ev.conversation.local_id ? ev.conversation : c,
+        ),
+      };
+      renderFullShell();
+      return;
+    }
+
     const convId = ev.local_id;
     const current = state.transcripts[convId] || {
       local_id: convId,
@@ -334,7 +397,6 @@ export async function mountApp(
     };
 
     if (ev.type === "turn_started") {
-      // Reconcile pending turn_id if turn_started arrives before invoke resolves
       const turns = [...current.turns];
       const hasTurn = turns.some((t) => t.turn_id === ev.turn_id);
       if (!hasTurn) {
@@ -408,8 +470,21 @@ export async function mountApp(
           if (liveNode) {
             liveNode.innerHTML = renderSafeMarkdown(latestText);
           }
+          const scroller = root.querySelector<HTMLElement>(
+            "#chat-scroll-container",
+          );
+          if (
+            scroller &&
+            scroller.scrollHeight -
+              scroller.scrollTop -
+              scroller.clientHeight <=
+              64
+          ) {
+            scroller.scrollTop = scroller.scrollHeight;
+          }
         });
       } else if (existingNode && ev.step.kind === "thinking") {
+        updateStepStatusBadgeDom(domKey, ev.step.status);
         const targetText = ev.step.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
           const liveNode = root.querySelector<HTMLElement>(
@@ -428,6 +503,9 @@ export async function mountApp(
     if (ev.type === "turn_finished") {
       batcher.flushNow();
       const updatedTranscript = applyStreamEventToTranscript(current, ev);
+      const latestTurnId =
+        updatedTranscript.turns[updatedTranscript.turns.length - 1]?.turn_id;
+
       state = {
         ...state,
         transcripts: {
@@ -440,21 +518,36 @@ export async function mountApp(
         },
       };
 
-      const dq = onTurnFinishedDequeue(state, convId);
-      state = dq.nextState;
-      renderFullShell();
-
-      if (state.diffDrawerOpen && convId === state.activeConversationId) {
-        void loadGitDiff().then(() => renderFullShell());
+      // If a newer turn already replaced this one (e.g. Immediate mode), do not clear inFlight
+      if (latestTurnId && latestTurnId !== ev.turn_id) {
+        renderFullShell();
+        return;
       }
 
-      if (dq.dispatchNext) {
-        void dispatchPromptToBackend(convId, dq.dispatchNext);
+      const wasUserStopped = Boolean(stoppedByUser[convId]);
+      stoppedByUser[convId] = false;
+
+      if (ev.status === "SUCCESS" && !wasUserStopped) {
+        const dq = onTurnFinishedDequeue(state, convId);
+        state = dq.nextState;
+        renderFullShell();
+        if (state.diffDrawerOpen && convId === state.activeConversationId) {
+          void loadGitDiff().then(() => renderFullShell());
+        }
+        if (dq.dispatchNext) {
+          void dispatchPromptToBackend(convId, dq.dispatchNext);
+        }
+      } else {
+        state = {
+          ...state,
+          inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+        };
+        renderFullShell();
       }
     }
   }
 
-  // Bootstrap initial data
+  // Fast non-blocking bootstrap
   const boot = await client.getBootstrapState();
   const firstConv = boot.conversations[0] || null;
   state = {
@@ -465,8 +558,9 @@ export async function mountApp(
     models: boot.models,
     agyHealth: boot.agy_health,
     activeConversationId: firstConv ? firstConv.local_id : null,
-    activeProjectId:
-      firstConv?.project_id ?? (boot.projects[0]?.id || null),
+    activeProjectId: firstConv
+      ? firstConv.project_id
+      : boot.projects[0]?.id || null,
   };
   if (firstConv) {
     await ensureTranscriptLoaded(firstConv.local_id);
@@ -475,16 +569,80 @@ export async function mountApp(
   const unlisten = await client.onStreamEvent(handleStreamEvent);
   renderFullShell();
 
+  // Asynchronous post-render CLI health & live model catalog refresh
+  void (async () => {
+    try {
+      if (client.probeAgyHealth) {
+        const health = await client.probeAgyHealth();
+        if (!disposed) {
+          state = { ...state, agyHealth: health };
+          renderFullShell();
+        }
+      }
+      const liveModels = await client.refreshModels();
+      if (!disposed && liveModels.length > 0) {
+        state = { ...state, models: liveModels };
+        renderFullShell();
+      }
+    } catch {
+      // Offline / missing CLI already handled by bootstrap health card
+    }
+  })();
+
   // Delegated Event Listeners
   const onClick = async (e: MouseEvent) => {
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-      "[data-action],[data-settings-tab]",
-    );
-    if (!target) {
+    const rawTarget = e.target as HTMLElement | null;
+    if (!rawTarget) return;
+
+    // 1. Intercept ALL anchor clicks anywhere in the WebView so untrusted links never navigate the window
+    const anchor = rawTarget.closest<HTMLAnchorElement>("a[href]");
+    if (anchor) {
+      e.preventDefault();
+      const href = anchor.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(href)) {
+        try {
+          await client.openExternalUrl(href);
+        } catch {
+          // ignore
+        }
+      }
       return;
     }
 
-    const tabAttr = target.getAttribute("data-settings-tab") as SettingsTab | null;
+    // 2. Trusted code-block actions (copy-code / quote-code)
+    const codeBtn = rawTarget.closest<HTMLElement>("[data-code-action]");
+    if (codeBtn) {
+      const codeAction = codeBtn.getAttribute("data-code-action");
+      const block = codeBtn.closest(".rg-code-block");
+      const code = block?.querySelector("pre code")?.textContent || "";
+      if (codeAction === "copy-code" && code && navigator.clipboard) {
+        try {
+          await navigator.clipboard.writeText(code);
+        } catch {
+          // ignore
+        }
+      } else if (codeAction === "quote-code" && code) {
+        draftText = `${draftText ? `${draftText}\n` : ""}\`\`\`\n${code}\n\`\`\`\n`;
+        renderFullShell(true);
+      }
+      return;
+    }
+
+    // 3. Never execute privileged data-action from inside rendered Markdown
+    if (rawTarget.closest(".rg-markdown")) {
+      return;
+    }
+
+    const target = rawTarget.closest<HTMLElement>(
+      "[data-action],[data-settings-tab]",
+    );
+    if (!target || target.closest(".rg-markdown")) {
+      return;
+    }
+
+    const tabAttr = target.getAttribute(
+      "data-settings-tab",
+    ) as SettingsTab | null;
     if (tabAttr) {
       state = { ...state, settingsTab: tabAttr };
       renderFullShell();
@@ -498,76 +656,59 @@ export async function mountApp(
       return;
     }
 
-    switch (action) {
-      case "toggle-sidebar": {
-        state = { ...state, sidebarCollapsed: !state.sidebarCollapsed };
-        renderFullShell();
-        break;
-      }
-      case "open-settings": {
-        state = { ...state, settingsOpen: true };
-        renderFullShell();
-        break;
-      }
-      case "close-settings":
-      case "backdrop-close": {
-        state = { ...state, settingsOpen: false };
-        renderFullShell();
-        break;
-      }
-      case "new-conversation": {
-        await createConversationForProject(state.activeProjectId);
-        renderFullShell(true);
-        break;
-      }
-      case "new-project-conv": {
-        const pid = target.getAttribute("data-project-id");
-        await createConversationForProject(pid);
-        renderFullShell(true);
-        break;
-      }
-      case "select-project": {
-        const pid = target.getAttribute("data-project-id");
-        const firstProjConv = state.conversations.find(
-          (c) => c.project_id === pid,
-        );
-        state = { ...state, activeProjectId: pid };
-        if (firstProjConv) {
-          await selectConversation(firstProjConv.local_id);
-        } else {
+    try {
+      switch (action) {
+        case "toggle-sidebar": {
+          state = { ...state, sidebarCollapsed: !state.sidebarCollapsed };
+          renderFullShell();
+          break;
+        }
+        case "open-settings": {
+          state = { ...state, settingsOpen: true };
+          renderFullShell();
+          break;
+        }
+        case "close-settings":
+        case "backdrop-close": {
+          state = { ...state, settingsOpen: false };
+          renderFullShell();
+          break;
+        }
+        case "new-conversation": {
+          await createConversationForProject(state.activeProjectId);
+          renderFullShell(true);
+          break;
+        }
+        case "new-project-conv": {
+          const pid = target.getAttribute("data-project-id");
           await createConversationForProject(pid);
           renderFullShell(true);
+          break;
         }
-        break;
-      }
-      case "select-conv": {
-        const cid = target.getAttribute("data-conv-id");
-        if (cid) await selectConversation(cid);
-        break;
-      }
-      case "pin-conv": {
-        e.stopPropagation();
-        const cid = target.getAttribute("data-conv-id");
-        if (cid) {
-          const updated = await client.togglePinConversation(cid);
-          state = {
-            ...state,
-            conversations: state.conversations.map((c) =>
-              c.local_id === cid ? updated : c,
-            ),
-          };
-          renderFullShell();
+        case "select-project": {
+          const pid = target.getAttribute("data-project-id");
+          const firstProjConv = state.conversations.find(
+            (c) => c.project_id === pid,
+          );
+          state = { ...state, activeProjectId: pid };
+          if (firstProjConv) {
+            await selectConversation(firstProjConv.local_id);
+          } else {
+            await createConversationForProject(pid);
+            renderFullShell(true);
+          }
+          break;
         }
-        break;
-      }
-      case "rename-conv": {
-        e.stopPropagation();
-        const cid = target.getAttribute("data-conv-id");
-        const current = state.conversations.find((c) => c.local_id === cid);
-        if (cid && current) {
-          const nextTitle = window.prompt("Rename conversation:", current.title);
-          if (nextTitle && nextTitle.trim()) {
-            const updated = await client.renameConversation(cid, nextTitle);
+        case "select-conv": {
+          const cid = target.getAttribute("data-conv-id");
+          if (cid) await selectConversation(cid);
+          break;
+        }
+        case "pin-conv": {
+          e.stopPropagation();
+          const cid = target.getAttribute("data-conv-id");
+          if (cid) {
+            const updated = await client.togglePinConversation(cid);
             state = {
               ...state,
               conversations: state.conversations.map((c) =>
@@ -576,296 +717,345 @@ export async function mountApp(
             };
             renderFullShell();
           }
+          break;
         }
-        break;
-      }
-      case "delete-conv": {
-        e.stopPropagation();
-        const cid = target.getAttribute("data-conv-id");
-        if (cid) {
-          await client.deleteConversation(cid);
-          const remaining = state.conversations.filter(
-            (c) => c.local_id !== cid,
+        case "rename-conv": {
+          e.stopPropagation();
+          const cid = target.getAttribute("data-conv-id");
+          const current = state.conversations.find((c) => c.local_id === cid);
+          if (cid && current) {
+            const nextTitle = window.prompt(
+              "Rename conversation:",
+              current.title,
+            );
+            if (nextTitle && nextTitle.trim()) {
+              const updated = await client.renameConversation(cid, nextTitle);
+              state = {
+                ...state,
+                conversations: state.conversations.map((c) =>
+                  c.local_id === cid ? updated : c,
+                ),
+              };
+              renderFullShell();
+            }
+          }
+          break;
+        }
+        case "delete-conv": {
+          e.stopPropagation();
+          const cid = target.getAttribute("data-conv-id");
+          if (cid) {
+            await client.deleteConversation(cid);
+            const remaining = state.conversations.filter(
+              (c) => c.local_id !== cid,
+            );
+            const nextActiveConv =
+              state.activeConversationId === cid
+                ? remaining[0] || null
+                : remaining.find(
+                    (c) => c.local_id === state.activeConversationId,
+                  ) || null;
+            state = {
+              ...state,
+              conversations: remaining,
+              activeConversationId: nextActiveConv?.local_id || null,
+              activeProjectId: nextActiveConv
+                ? nextActiveConv.project_id
+                : state.activeProjectId,
+            };
+            if (nextActiveConv) {
+              await ensureTranscriptLoaded(nextActiveConv.local_id);
+            }
+            renderFullShell();
+          }
+          break;
+        }
+        case "add-project": {
+          const picked = await client.pickProjectFolderDialog();
+          if (picked && picked.trim()) {
+            const proj = await client.addProjectFolder(picked.trim());
+            const exists = state.projects.some((p) => p.id === proj.id);
+            state = {
+              ...state,
+              projects: exists ? state.projects : [...state.projects, proj],
+              activeProjectId: proj.id,
+            };
+            await createConversationForProject(proj.id);
+            renderFullShell(true);
+          }
+          break;
+        }
+        case "remove-project": {
+          const pid = target.getAttribute("data-project-id");
+          if (pid) {
+            await client.removeProjectFolder(pid);
+            state = {
+              ...state,
+              projects: state.projects.filter((p) => p.id !== pid),
+              conversations: state.conversations.map((c) =>
+                c.project_id === pid ? { ...c, project_id: null } : c,
+              ),
+              activeProjectId:
+                state.activeProjectId === pid ? null : state.activeProjectId,
+            };
+            renderFullShell();
+          }
+          break;
+        }
+        case "send-or-stop": {
+          await handleSendOrStop();
+          break;
+        }
+        case "remove-queued": {
+          const idx = Number(target.getAttribute("data-queue-idx") || "-1");
+          if (idx >= 0 && state.activeConversationId) {
+            state = removeQueuedPrompt(state, state.activeConversationId, idx);
+            renderFullShell(true);
+          }
+          break;
+        }
+        case "attach-file": {
+          const activeConv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
           );
-          const nextActive =
-            state.activeConversationId === cid
-              ? remaining[0]?.local_id || null
-              : state.activeConversationId;
-          state = {
-            ...state,
-            conversations: remaining,
-            activeConversationId: nextActive,
-          };
-          if (nextActive) {
-            await ensureTranscriptLoaded(nextActive);
+          const effProjId = activeConv
+            ? activeConv.project_id
+            : state.activeProjectId;
+          const activeProj = effProjId
+            ? state.projects.find((p) => p.id === effProjId)
+            : undefined;
+          const filePath = await client.pickContextFileDialog(
+            activeProj?.path || null,
+          );
+          if (filePath) {
+            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${filePath} `;
+            renderFullShell(true);
+          }
+          break;
+        }
+        case "pick-slash": {
+          const cmd = target.getAttribute("data-slash-cmd") || "";
+          draftText = `${cmd} `;
+          popover = { kind: "none" };
+          renderFullShell(true);
+          break;
+        }
+        case "pick-file-mention": {
+          const rel = target.getAttribute("data-file-mention") || "";
+          if (popover.kind === "files") {
+            draftText = `${draftText.slice(0, popover.atIndex)}@${rel} `;
+          }
+          popover = { kind: "none" };
+          renderFullShell(true);
+          break;
+        }
+        case "copy-turn": {
+          const txt = target.getAttribute("data-turn-text") || "";
+          if (txt && navigator.clipboard) {
+            await navigator.clipboard.writeText(txt);
+          }
+          break;
+        }
+        case "keep-denied": {
+          const tid = target.getAttribute("data-turn-id");
+          if (tid) {
+            state = {
+              ...state,
+              dismissedDenialTurns: {
+                ...state.dismissedDenialTurns,
+                [tid]: true,
+              },
+            };
+            renderFullShell();
+          }
+          break;
+        }
+        case "approve-retry-edits":
+        case "approve-retry-turbo": {
+          const cid =
+            target.getAttribute("data-conv-id") || state.activeConversationId;
+          const mode: ExecutionMode =
+            action === "approve-retry-turbo" ? "turbo" : "accept-edits";
+          if (cid) {
+            state = {
+              ...state,
+              inFlightByConv: { ...state.inFlightByConv, [cid]: true },
+              lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+            };
+            renderFullShell();
+            try {
+              await client.retryTurnWithMode(cid, mode);
+            } catch (err) {
+              state = {
+                ...state,
+                inFlightByConv: { ...state.inFlightByConv, [cid]: false },
+                lastErrorByConv: {
+                  ...state.lastErrorByConv,
+                  [cid]: err instanceof Error ? err.message : String(err),
+                },
+              };
+              renderFullShell();
+            }
+          }
+          break;
+        }
+        case "toggle-diff-drawer": {
+          const nextOpen = !state.diffDrawerOpen;
+          state = { ...state, diffDrawerOpen: nextOpen };
+          if (nextOpen) {
+            await loadGitDiff();
           }
           renderFullShell();
+          break;
         }
-        break;
-      }
-      case "add-project": {
-        const picked = await client.pickProjectFolderDialog();
-        if (picked && picked.trim()) {
-          const proj = await client.addProjectFolder(picked.trim());
-          const exists = state.projects.some((p) => p.id === proj.id);
-          state = {
-            ...state,
-            projects: exists ? state.projects : [...state.projects, proj],
-            activeProjectId: proj.id,
-          };
-          await createConversationForProject(proj.id);
-          renderFullShell(true);
-        }
-        break;
-      }
-      case "remove-project": {
-        const pid = target.getAttribute("data-project-id");
-        if (pid) {
-          await client.removeProjectFolder(pid);
-          state = {
-            ...state,
-            projects: state.projects.filter((p) => p.id !== pid),
-            conversations: state.conversations.map((c) =>
-              c.project_id === pid ? { ...c, project_id: null } : c,
-            ),
-            activeProjectId:
-              state.activeProjectId === pid ? null : state.activeProjectId,
-          };
-          renderFullShell();
-        }
-        break;
-      }
-      case "send-or-stop": {
-        await handleSendOrStop();
-        break;
-      }
-      case "remove-queued": {
-        const idx = Number(target.getAttribute("data-queue-idx") || "-1");
-        if (idx >= 0 && state.activeConversationId) {
-          state = removeQueuedPrompt(state, state.activeConversationId, idx);
-          renderFullShell(true);
-        }
-        break;
-      }
-      case "attach-file": {
-        const activeProj = state.projects.find(
-          (p) => p.id === state.activeProjectId,
-        );
-        const filePath = await client.pickContextFileDialog(
-          activeProj?.path || null,
-        );
-        if (filePath) {
-          draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${filePath} `;
-          renderFullShell(true);
-        }
-        break;
-      }
-      case "pick-slash": {
-        const cmd = target.getAttribute("data-slash-cmd") || "";
-        draftText = `${cmd} `;
-        popover = { kind: "none" };
-        renderFullShell(true);
-        break;
-      }
-      case "pick-file-mention": {
-        const rel = target.getAttribute("data-file-mention") || "";
-        if (popover.kind === "files") {
-          draftText = `${draftText.slice(0, popover.atIndex)}@${rel} `;
-        }
-        popover = { kind: "none" };
-        renderFullShell(true);
-        break;
-      }
-      case "copy-code": {
-        const block = target.closest(".rg-code-block");
-        const code = block?.querySelector("pre code")?.textContent || "";
-        if (code && navigator.clipboard) {
-          await navigator.clipboard.writeText(code);
-        }
-        break;
-      }
-      case "quote-code": {
-        const block = target.closest(".rg-code-block");
-        const code = block?.querySelector("pre code")?.textContent || "";
-        if (code) {
-          draftText = `${draftText ? `${draftText}\n` : ""}\`\`\`\n${code}\n\`\`\`\n`;
-          renderFullShell(true);
-        }
-        break;
-      }
-      case "copy-turn": {
-        const txt = target.getAttribute("data-turn-text") || "";
-        if (txt && navigator.clipboard) {
-          await navigator.clipboard.writeText(txt);
-        }
-        break;
-      }
-      case "external-link": {
-        e.preventDefault();
-        const href = target.getAttribute("href");
-        if (href && /^https?:\/\//i.test(href)) {
-          await client.openExternalUrl(href);
-        }
-        break;
-      }
-      case "approve-retry-edits":
-      case "approve-retry-turbo": {
-        const cid =
-          target.getAttribute("data-conv-id") || state.activeConversationId;
-        const mode: ExecutionMode =
-          action === "approve-retry-turbo" ? "turbo" : "accept-edits";
-        if (cid) {
-          state = {
-            ...state,
-            inFlightByConv: { ...state.inFlightByConv, [cid]: true },
-          };
-          renderFullShell();
-          await client.retryTurnWithMode(cid, mode);
-        }
-        break;
-      }
-      case "toggle-diff-drawer": {
-        const nextOpen = !state.diffDrawerOpen;
-        state = { ...state, diffDrawerOpen: nextOpen };
-        if (nextOpen) {
+        case "refresh-diff": {
           await loadGitDiff();
+          renderFullShell();
+          break;
         }
-        renderFullShell();
-        break;
-      }
-      case "refresh-diff": {
-        await loadGitDiff();
-        renderFullShell();
-        break;
-      }
-      case "filter-diff-file": {
-        const fp = target.getAttribute("data-file-path") || "";
-        diffFileFilter = fp ? fp : null;
-        await loadGitDiff();
-        renderFullShell();
-        break;
-      }
-      case "set-layout": {
-        const layout = target.getAttribute("data-layout") as InterfaceLayout;
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          interface_layout: layout,
-        });
-        state = {
-          ...state,
-          settings: saved,
-          diffDrawerOpen:
-            layout === "knowledge-work" ? false : state.diffDrawerOpen,
-        };
-        renderFullShell();
-        break;
-      }
-      case "set-queue-mode": {
-        const qm = target.getAttribute("data-queue-mode") as QueueMode;
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          queue_mode: qm,
-        });
-        state = { ...state, settings: saved };
-        renderFullShell();
-        break;
-      }
-      case "set-send-key": {
-        const sk = target.getAttribute("data-send-key") as SendKey;
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          send_key: sk,
-        });
-        state = { ...state, settings: saved };
-        renderFullShell();
-        break;
-      }
-      case "toggle-sandbox": {
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          sandbox_enabled: !state.settings.sandbox_enabled,
-        });
-        state = { ...state, settings: saved };
-        renderFullShell();
-        break;
-      }
-      case "toggle-session-remote": {
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          remote_control_on_session: !state.settings.remote_control_on_session,
-        });
-        state = { ...state, settings: saved };
-        renderFullShell();
-        break;
-      }
-      case "remote-daemon": {
-        const op = target.getAttribute("data-remote-op") as
-          | "status"
-          | "start"
-          | "stop";
-        try {
-          const res = await client.remoteControl(op);
-          state = { ...state, remoteStatus: res };
-        } catch (err) {
+        case "filter-diff-file": {
+          const fp = target.getAttribute("data-file-path") || "";
+          diffFileFilter = fp ? fp : null;
+          await loadGitDiff();
+          renderFullShell();
+          break;
+        }
+        case "set-layout": {
+          const layout = target.getAttribute("data-layout") as InterfaceLayout;
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            interface_layout: layout,
+          });
           state = {
             ...state,
-            remoteStatus: {
-              running: false,
-              raw_output: err instanceof Error ? err.message : String(err),
-            },
+            settings: saved,
+            diffDrawerOpen:
+              layout === "knowledge-work" ? false : state.diffDrawerOpen,
           };
+          renderFullShell();
+          break;
         }
-        renderFullShell();
-        break;
-      }
-      case "refresh-models": {
-        const models = await client.refreshModels();
-        state = { ...state, models };
-        renderFullShell();
-        break;
-      }
-      case "check-usage": {
-        settingsAux.usageText = "Fetching quota from agy usage...";
-        renderFullShell();
-        try {
-          settingsAux.usageText = await client.getUsage();
-        } catch (err) {
-          settingsAux.usageText =
-            err instanceof Error ? err.message : String(err);
+        case "set-queue-mode": {
+          const qm = target.getAttribute("data-queue-mode") as QueueMode;
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            queue_mode: qm,
+          });
+          state = { ...state, settings: saved };
+          renderFullShell();
+          break;
         }
-        renderFullShell();
-        break;
+        case "set-send-key": {
+          const sk = target.getAttribute("data-send-key") as SendKey;
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            send_key: sk,
+          });
+          state = { ...state, settings: saved };
+          renderFullShell();
+          break;
+        }
+        case "toggle-sandbox": {
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            sandbox_enabled: !state.settings.sandbox_enabled,
+          });
+          state = { ...state, settings: saved };
+          renderFullShell();
+          break;
+        }
+        case "toggle-session-remote": {
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            remote_control_on_session: !state.settings.remote_control_on_session,
+          });
+          state = { ...state, settings: saved };
+          renderFullShell();
+          break;
+        }
+        case "remote-daemon": {
+          const op = target.getAttribute("data-remote-op") as
+            | "status"
+            | "start"
+            | "stop";
+          try {
+            const res = await client.remoteControl(op);
+            state = { ...state, remoteStatus: res };
+          } catch (err) {
+            state = {
+              ...state,
+              remoteStatus: {
+                running: false,
+                raw_output: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
+          renderFullShell();
+          break;
+        }
+        case "refresh-models": {
+          const models = await client.refreshModels();
+          state = { ...state, models };
+          renderFullShell();
+          break;
+        }
+        case "check-usage": {
+          settingsAux.usageText = "Fetching quota from agy usage...";
+          renderFullShell();
+          try {
+            settingsAux.usageText = await client.getUsage();
+          } catch (err) {
+            settingsAux.usageText =
+              err instanceof Error ? err.message : String(err);
+          }
+          renderFullShell();
+          break;
+        }
+        case "save-agy-path": {
+          const inp = root.querySelector<HTMLInputElement>("#settings-agy-path");
+          const val = inp?.value.trim() || null;
+          const saved = await client.saveAppSettings({
+            ...state.settings,
+            agy_path: val,
+          });
+          const refreshed = await client.getBootstrapState();
+          state = {
+            ...state,
+            settings: saved,
+            agyHealth: refreshed.agy_health,
+            models: refreshed.models,
+          };
+          renderFullShell();
+          break;
+        }
+        case "cli-maint": {
+          const op = target.getAttribute("data-maint-op") as
+            | "list"
+            | "compact";
+          settingsAux.maintenanceText = `Running agy conversations ${op}...`;
+          renderFullShell();
+          try {
+            settingsAux.maintenanceText =
+              await client.conversationsMaintenance(op);
+          } catch (err) {
+            settingsAux.maintenanceText =
+              err instanceof Error ? err.message : String(err);
+          }
+          renderFullShell();
+          break;
+        }
       }
-      case "save-agy-path": {
-        const inp = root.querySelector<HTMLInputElement>("#settings-agy-path");
-        const val = inp?.value.trim() || null;
-        const saved = await client.saveAppSettings({
-          ...state.settings,
-          agy_path: val,
-        });
-        const refreshed = await client.getBootstrapState();
+    } catch (err) {
+      if (state.activeConversationId) {
         state = {
           ...state,
-          settings: saved,
-          agyHealth: refreshed.agy_health,
-          models: refreshed.models,
+          lastErrorByConv: {
+            ...state.lastErrorByConv,
+            [state.activeConversationId]:
+              err instanceof Error ? err.message : String(err),
+          },
         };
         renderFullShell();
-        break;
-      }
-      case "cli-maint": {
-        const op = target.getAttribute("data-maint-op") as "list" | "compact";
-        settingsAux.maintenanceText = `Running agy conversations ${op}...`;
-        renderFullShell();
-        try {
-          settingsAux.maintenanceText =
-            await client.conversationsMaintenance(op);
-        } catch (err) {
-          settingsAux.maintenanceText =
-            err instanceof Error ? err.message : String(err);
-        }
-        renderFullShell();
-        break;
       }
     }
   };
@@ -889,7 +1079,6 @@ export async function mountApp(
       ta.style.height = "auto";
       ta.style.height = `${Math.min(170, ta.scrollHeight)}px`;
 
-      // Update Send vs Stop button appearance cleanly without clobbering textarea focus
       const sendBtn = root.querySelector<HTMLButtonElement>(
         "[data-action='send-or-stop']",
       );
@@ -902,7 +1091,6 @@ export async function mountApp(
         sendBtn.textContent = showStop ? "■" : "→";
       }
 
-      // Check `/` slash command or `@` file mention trigger
       if (draftText.startsWith("/") && !draftText.includes(" ")) {
         const q = draftText.toLowerCase();
         popover = {
@@ -923,7 +1111,12 @@ export async function mountApp(
         const activeConv = state.conversations.find(
           (c) => c.local_id === state.activeConversationId,
         );
-        const projId = activeConv?.project_id ?? state.activeProjectId;
+        const projId = activeConv ? activeConv.project_id : state.activeProjectId;
+        if (!projId) {
+          popover = { kind: "none" };
+          refreshPopoverSlot();
+          return;
+        }
         try {
           const files = await client.listProjectFiles(projId, query, 15);
           popover = { kind: "files", atIndex: lastAt, files };
@@ -945,117 +1138,127 @@ export async function mountApp(
     const el = e.target as HTMLElement | null;
     if (!el) return;
 
-    if (
-      el.id === "composer-model-select" ||
-      el.id === "composer-mode-select"
-    ) {
-      const modelSel = root.querySelector<HTMLSelectElement>(
-        "#composer-model-select",
-      );
-      const modeSel = root.querySelector<HTMLSelectElement>(
-        "#composer-mode-select",
-      );
-      if (!modelSel || !modeSel) return;
-      const chosenModel = modelSel.value;
-      const chosenOpt = modelSel.selectedOptions[0];
-      const chosenEffort =
-        chosenOpt?.getAttribute("data-effort") ||
-        state.settings.default_effort;
-      const chosenMode = modeSel.value as ExecutionMode;
-
-      if (state.activeConversationId) {
-        const updated = await client.updateConversationConfig(
-          state.activeConversationId,
-          chosenModel,
-          chosenEffort,
-          chosenMode,
+    try {
+      if (
+        el.id === "composer-model-select" ||
+        el.id === "composer-mode-select"
+      ) {
+        const modelSel = root.querySelector<HTMLSelectElement>(
+          "#composer-model-select",
         );
-        state = {
-          ...state,
-          conversations: state.conversations.map((c) =>
-            c.local_id === updated.local_id ? updated : c,
-          ),
-        };
+        const modeSel = root.querySelector<HTMLSelectElement>(
+          "#composer-mode-select",
+        );
+        if (!modelSel || !modeSel) return;
+        const chosenModel = modelSel.value;
+        const chosenOpt = modelSel.selectedOptions[0];
+        const chosenEffort =
+          chosenOpt?.getAttribute("data-effort") ||
+          state.settings.default_effort;
+        const chosenMode = modeSel.value as ExecutionMode;
+
+        // Scope composer dropdown changes to the active conversation so global defaults stay intact
+        if (state.activeConversationId) {
+          const updated = await client.updateConversationConfig(
+            state.activeConversationId,
+            chosenModel,
+            chosenEffort,
+            chosenMode,
+          );
+          state = {
+            ...state,
+            conversations: state.conversations.map((c) =>
+              c.local_id === updated.local_id ? updated : c,
+            ),
+          };
+        } else {
+          const savedSettings = await client.saveAppSettings({
+            ...state.settings,
+            default_model: chosenModel,
+            default_effort: chosenEffort,
+            default_mode: chosenMode,
+          });
+          state = { ...state, settings: savedSettings };
+        }
+        return;
       }
-      const savedSettings = await client.saveAppSettings({
-        ...state.settings,
-        default_model: chosenModel,
-        default_effort: chosenEffort,
-        default_mode: chosenMode,
-      });
-      state = { ...state, settings: savedSettings };
-      return;
-    }
 
-    if (el.id === "settings-default-mode") {
-      const val = (el as HTMLSelectElement).value as ExecutionMode;
-      const saved = await client.saveAppSettings({
-        ...state.settings,
-        default_mode: val,
-      });
-      state = { ...state, settings: saved };
-      renderFullShell();
-      return;
-    }
+      if (el.id === "settings-default-mode") {
+        const val = (el as HTMLSelectElement).value as ExecutionMode;
+        const saved = await client.saveAppSettings({
+          ...state.settings,
+          default_mode: val,
+        });
+        state = { ...state, settings: saved };
+        renderFullShell();
+        return;
+      }
 
-    if (el.id === "settings-default-model") {
-      const val = (el as HTMLSelectElement).value;
-      const entry = state.models.find((m) => m.id === val);
-      const saved = await client.saveAppSettings({
-        ...state.settings,
-        default_model: val,
-        default_effort: entry?.effort || state.settings.default_effort,
-      });
-      state = { ...state, settings: saved };
-      renderFullShell();
+      if (el.id === "settings-default-model") {
+        const val = (el as HTMLSelectElement).value;
+        const entry = state.models.find((m) => m.id === val);
+        const saved = await client.saveAppSettings({
+          ...state.settings,
+          default_model: val,
+          default_effort: entry?.effort || state.settings.default_effort,
+        });
+        state = { ...state, settings: saved };
+        renderFullShell();
+      }
+    } catch {
+      // handled safely
     }
   };
 
   const onKeyDown = async (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      if (popover.kind !== "none") {
-        popover = { kind: "none" };
-        refreshPopoverSlot();
-        return;
+    try {
+      if (e.key === "Escape") {
+        if (popover.kind !== "none") {
+          popover = { kind: "none" };
+          refreshPopoverSlot();
+          return;
+        }
+        if (state.settingsOpen) {
+          state = { ...state, settingsOpen: false };
+          renderFullShell();
+          return;
+        }
       }
-      if (state.settingsOpen) {
-        state = { ...state, settingsOpen: false };
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        state = { ...state, sidebarCollapsed: !state.sidebarCollapsed };
         renderFullShell();
         return;
       }
-    }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      state = { ...state, sidebarCollapsed: !state.sidebarCollapsed };
-      renderFullShell();
-      return;
-    }
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-      e.preventDefault();
-      await createConversationForProject(state.activeProjectId);
-      renderFullShell(true);
-      return;
-    }
-
-    if ((e.ctrlKey || e.metaKey) && e.key === ",") {
-      e.preventDefault();
-      state = { ...state, settingsOpen: !state.settingsOpen };
-      renderFullShell();
-      return;
-    }
-
-    const active = document.activeElement;
-    if (active && active.id === "composer-input" && e.key === "Enter") {
-      const wantsCtrl = state.settings.send_key === "ctrl-enter";
-      if (wantsCtrl && (e.ctrlKey || e.metaKey)) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        await handleSendOrStop();
-      } else if (!wantsCtrl && !e.shiftKey) {
-        e.preventDefault();
-        await handleSendOrStop();
+        await createConversationForProject(state.activeProjectId);
+        renderFullShell(true);
+        return;
       }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        state = { ...state, settingsOpen: !state.settingsOpen };
+        renderFullShell();
+        return;
+      }
+
+      const active = document.activeElement;
+      if (active && active.id === "composer-input" && e.key === "Enter") {
+        const wantsCtrl = state.settings.send_key === "ctrl-enter";
+        if (wantsCtrl && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          await handleSendOrStop();
+        } else if (!wantsCtrl && !e.shiftKey) {
+          e.preventDefault();
+          await handleSendOrStop();
+        }
+      }
+    } catch {
+      // handled safely
     }
   };
 
@@ -1065,6 +1268,7 @@ export async function mountApp(
   window.addEventListener("keydown", onKeyDown);
 
   return () => {
+    disposed = true;
     batcher.cancel();
     unlisten();
     root.removeEventListener("click", onClick);

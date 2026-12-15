@@ -59,6 +59,7 @@ export interface StepRecord {
   text: string;
   tool_name: string | null;
   tool_params_json: string | null;
+  tool_output?: string | null;
   error_message: string | null;
   duration_seconds: number | null;
 }
@@ -126,6 +127,10 @@ export type FrontendStreamEvent =
       type: "session_bound";
       local_id: string;
       agy_conversation_id: string;
+    }
+  | {
+      type: "conversation_updated";
+      conversation: ConversationMeta;
     }
   | {
       type: "step_delta";

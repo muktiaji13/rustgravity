@@ -2,8 +2,11 @@ use crate::models::{AgyHealth, ModelEntry, RemoteControlStatus};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
 
 pub fn configure_no_window(cmd: &mut Command) {
     #[cfg(windows)]
@@ -12,7 +15,17 @@ pub fn configure_no_window(cmd: &mut Command) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Inside a Linux chroot (where unshare/bwrap is blocked), gnome-keyring-daemon is not
+        // unlocked by LightDM/GDM PAM, so D-Bus keyring tokens either time out or land in the
+        // volatile RAM session collection lost on reboot. Unsetting DBUS_SESSION_BUS_ADDRESS
+        // switches `agy` to its built-in persistent file-based token storage.
+        if crate::linux_env::is_bwrap_sandbox_blocked() {
+            cmd.env_remove("DBUS_SESSION_BUS_ADDRESS");
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cmd;
     }
@@ -235,12 +248,14 @@ pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
             binary_path: Some(bin.to_string_lossy().to_string()),
             version: None,
             install_hint,
+            authenticated: true,
         },
         None => AgyHealth {
             found: false,
             binary_path: None,
             version: None,
             install_hint,
+            authenticated: false,
         },
     }
 }
@@ -260,11 +275,153 @@ pub fn load_cached_or_fallback_models(cache_dir: &Path) -> Vec<ModelEntry> {
 pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
     let mut fast = check_agy_health_fast(explicit_path);
     if let Some(ref bin_str) = fast.binary_path {
-        fast.version = run_agy_short(Path::new(bin_str), &["--version"], 5)
+        let bin_path = Path::new(bin_str);
+        fast.version = run_agy_short(bin_path, &["--version"], 5).await.ok();
+        fast.authenticated = run_agy_short(bin_path, &["login", "--status"], 8)
             .await
-            .ok();
+            .is_ok();
     }
     fast
+}
+
+struct PendingLogin {
+    child: Child,
+    stdin: ChildStdin,
+    stdout_reader: BufReader<ChildStdout>,
+}
+
+#[derive(Default)]
+pub struct AgyLoginManager {
+    pending: Mutex<Option<PendingLogin>>,
+}
+
+impl AgyLoginManager {
+    pub fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+        }
+    }
+
+    pub async fn cancel(&self) {
+        if let Some(mut prev) = self.pending.lock().await.take() {
+            let _ = prev.child.kill().await;
+        }
+    }
+
+    pub async fn start_no_browser(&self, explicit_path: Option<&str>) -> Result<String, String> {
+        self.cancel().await;
+        let bin = locate_agy_binary(explicit_path)
+            .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+
+        let mut cmd = Command::new(&bin);
+        cmd.args(["login", "--no-browser"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        configure_no_window(&mut cmd);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed spawning agy login: {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed capturing agy login stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed capturing agy login stdout".to_string())?;
+        let mut reader = BufReader::new(stdout);
+
+        let url = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = reader
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|e| format!("Failed reading login URL from agy: {e}"))?;
+                if n == 0 {
+                    return Err("agy login exited before emitting an OAuth URL".to_string());
+                }
+                let cleaned = strip_ansi_and_spinners(&line);
+                for tok in cleaned.split_whitespace() {
+                    if tok.starts_with("https://") || tok.starts_with("http://") {
+                        return Ok(tok.to_string());
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| "Timed out waiting for OAuth URL from agy login --no-browser".to_string())??;
+
+        *self.pending.lock().await = Some(PendingLogin {
+            child,
+            stdin,
+            stdout_reader: reader,
+        });
+        Ok(url)
+    }
+
+    pub async fn complete_no_browser(
+        &self,
+        explicit_path: Option<&str>,
+        code: &str,
+    ) -> Result<AgyHealth, String> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Err("Paste the authorization code or callback URL first.".to_string());
+        }
+        let PendingLogin {
+            mut child,
+            mut stdin,
+            mut stdout_reader,
+        } = self
+            .pending
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| "No active sign-in session. Click 'Sign In' again to generate a fresh link.".to_string())?;
+
+        stdin
+            .write_all(format!("{trimmed}\n").as_bytes())
+            .await
+            .map_err(|e| format!("Failed sending authorization code to agy: {e}"))?;
+        let _ = stdin.flush().await;
+        drop(stdin);
+
+        let mut stderr_pipe = child.stderr.take();
+        let wait_res = tokio::time::timeout(Duration::from_secs(25), async {
+            let mut out_buf = String::new();
+            let _ = stdout_reader.read_to_string(&mut out_buf).await;
+            let mut err_buf = String::new();
+            if let Some(ref mut se) = stderr_pipe {
+                let _ = se.read_to_string(&mut err_buf).await;
+            }
+            let status = child
+                .wait()
+                .await
+                .map_err(|e| format!("Failed waiting for agy login completion: {e}"))?;
+            Ok::<(std::process::ExitStatus, String, String), String>((status, out_buf, err_buf))
+        })
+        .await
+        .map_err(|_| "Timed out verifying Google authorization code".to_string())??;
+
+        let (status, out_buf, err_buf) = wait_res;
+        if !status.success() {
+            let detail = strip_ansi_and_spinners(&format!("{err_buf}\n{out_buf}"))
+                .trim()
+                .to_string();
+            return Err(if detail.is_empty() {
+                format!("Sign-in failed ({status})")
+            } else {
+                detail
+            });
+        }
+
+        Ok(check_agy_health(explicit_path).await)
+    }
 }
 
 pub async fn fetch_models(explicit_path: Option<&str>, cache_dir: &Path) -> Vec<ModelEntry> {
@@ -385,5 +542,53 @@ mod tests {
         assert!(fast.version.is_none());
         let cached = load_cached_or_fallback_models(tmp.path());
         assert!(!cached.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_no_browser_login_flow_exchanges_code_via_stdin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let login_agy = crate::test_support::compile_mock_agy(
+            tmp.path(),
+            "login_agy_mock",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("1.5.31");
+        return;
+    }
+    if args.iter().any(|a| a == "--status") {
+        return; // exit 0 -> authenticated!
+    }
+    let mut out = io::stdout();
+    writeln!(out, "Open this URL in a browser to sign in with Google:").unwrap();
+    writeln!(out, "  https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz").unwrap();
+    write!(out, "Paste the authorization code: ").unwrap();
+    out.flush().unwrap();
+    let mut code = String::new();
+    io::stdin().lock().read_line(&mut code).unwrap();
+    if code.trim() == "4/valid-oauth-code" {
+        writeln!(out, "Signed in successfully!").unwrap();
+        std::process::exit(0);
+    } else {
+        eprintln!("Invalid authorization code");
+        std::process::exit(1);
+    }
+}"#,
+        );
+
+        let mgr = AgyLoginManager::new();
+        let url = mgr
+            .start_no_browser(login_agy.to_str())
+            .await
+            .expect("captured OAuth URL");
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/auth"));
+
+        let health = mgr
+            .complete_no_browser(login_agy.to_str(), "4/valid-oauth-code")
+            .await
+            .expect("completed OAuth sign-in");
+        assert!(health.found);
+        assert!(health.authenticated);
     }
 }

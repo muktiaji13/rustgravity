@@ -90,6 +90,7 @@ export interface AgyHealth {
   binary_path: string | null;
   version: string | null;
   install_hint: string;
+  authenticated?: boolean;
 }
 
 export interface RemoteControlStatus {

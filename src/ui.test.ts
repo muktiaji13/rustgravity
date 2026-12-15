@@ -449,4 +449,61 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       root2.querySelector(".rg-breadcrumb-proj")?.textContent,
     ).toBe("Workspace");
   });
+
+  it("test_in_app_no_browser_login_banner_intercepts_send_and_completes_code_exchange", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client } = createMockClient();
+
+    client.probeAgyHealth = vi.fn().mockResolvedValue({
+      found: true,
+      binary_path: "/home/mukti/.gemini/bin/agy",
+      version: "1.5.31",
+      install_hint: "",
+      authenticated: false,
+    });
+    client.startAgyLogin = vi
+      .fn()
+      .mockResolvedValue("https://accounts.google.com/o/oauth2/auth?state=abc");
+    client.completeAgyLogin = vi.fn().mockResolvedValue({
+      found: true,
+      binary_path: "/home/mukti/.gemini/bin/agy",
+      version: "1.5.31",
+      install_hint: "",
+      authenticated: true,
+    });
+
+    await mountApp(root, client);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(root.textContent).toContain("One-Time Google Sign-In");
+
+    // Attempting to send while unauthenticated intercepts sendChatMessage and starts no-browser login!
+    const textarea = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    textarea.value = "Hello from Nyarch";
+    root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(client.sendChatMessage).not.toHaveBeenCalled();
+    expect(client.startAgyLogin).toHaveBeenCalled();
+    expect(root.textContent).toContain(
+      "https://accounts.google.com/o/oauth2/auth?state=abc",
+    );
+
+    const codeInput = root.querySelector<HTMLInputElement>(
+      "#agy-login-code-input",
+    )!;
+    codeInput.value = "4/mock-oauth-code";
+    root
+      .querySelector<HTMLButtonElement>("[data-action='submit-agy-login']")!
+      .click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(client.completeAgyLogin).toHaveBeenCalledWith("4/mock-oauth-code");
+    expect(root.textContent).not.toContain("One-Time Google Sign-In");
+  });
 });

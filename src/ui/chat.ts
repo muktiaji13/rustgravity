@@ -129,7 +129,18 @@ function renderTurn(
   `;
 }
 
-export function renderChatAreaHtml(state: AppState): string {
+export interface AuthBannerUiState {
+  loginUrl: string | null;
+  codeDraft: string;
+  busy: boolean;
+  error: string | null;
+  copied: boolean;
+}
+
+export function renderChatAreaHtml(
+  state: AppState,
+  authUi?: AuthBannerUiState,
+): string {
   const activeConv = state.conversations.find(
     (c) => c.local_id === state.activeConversationId,
   );
@@ -155,7 +166,52 @@ export function renderChatAreaHtml(state: AppState): string {
         </div>
       </div>
     `
-    : "";
+    : state.agyHealth.authenticated === false
+      ? `
+      <div class="rg-banner-card" style="border-color:rgba(59,130,246,0.45)">
+        <h3 style="margin:0 0 6px;font-size:14px">One-Time Google Sign-In for <code>agy</code> CLI</h3>
+        <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);line-height:1.45">
+          Your local Antigravity projects and conversations are loaded! To send new prompts, sign into <code>agy</code> once below (saved permanently to local disk—no chroot Firefox popup required):
+        </p>
+        ${
+          authUi?.loginUrl
+            ? `
+          <div class="rg-code-block" style="margin-bottom:10px">
+            <pre style="white-space:pre-wrap;word-break:break-all;font-size:11.5px"><code>${escapeHtml(authUi.loginUrl)}</code></pre>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button type="button" class="rg-btn-primary" data-action="copy-login-url">${authUi.copied ? "✓ Link Copied!" : "Copy Login Link"}</button>
+            <button type="button" class="rg-btn-secondary" data-action="open-login-url">Open in Browser</button>
+            <button type="button" class="rg-btn-secondary" data-action="cancel-agy-login">Cancel</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input
+              type="text"
+              id="agy-login-code-input"
+              class="rg-input-field"
+              style="flex:1;min-width:220px"
+              placeholder="Paste authorization code or callback URL here..."
+              value="${escapeHtml(authUi.codeDraft)}"
+            />
+            <button type="button" class="rg-btn-primary" data-action="submit-agy-login"${authUi.busy ? " disabled" : ""}>
+              ${authUi.busy ? "Verifying..." : "Verify & Save"}
+            </button>
+          </div>
+        `
+            : `
+          <button type="button" class="rg-btn-primary" data-action="start-agy-login"${authUi?.busy ? " disabled" : ""}>
+            ${authUi?.busy ? "Generating Login Link..." : "Generate Login Link (No Auto-Firefox)"}
+          </button>
+        `
+        }
+        ${
+          authUi?.error
+            ? `<div style="margin-top:8px;font-size:12px;color:var(--accent-red)">${escapeHtml(authUi.error)}</div>`
+            : ""
+        }
+      </div>
+    `
+      : "";
 
   const transcript = activeConv
     ? state.transcripts[activeConv.local_id]

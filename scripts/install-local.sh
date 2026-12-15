@@ -27,6 +27,9 @@ mkdir -p "$HOME/.local/bin" \
          "$HOME/.local/share/icons/hicolor/256x256/apps"
 
 install -m 0755 "$BIN_SRC" "$HOME/.local/bin/rustgravity"
+if [ -x "$HOME/.gemini/bin/agy" ] && [ ! -e "$HOME/.local/bin/agy" ]; then
+  ln -sf "$HOME/.gemini/bin/agy" "$HOME/.local/bin/agy"
+fi
 install -m 0644 "$REPO_DIR/src-tauri/icons/icon.png" \
   "$HOME/.local/share/icons/hicolor/256x256/apps/rustgravity.png"
 

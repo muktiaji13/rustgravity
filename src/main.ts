@@ -18,7 +18,11 @@ import type {
   QueueMode,
   SendKey,
 } from "./types";
-import { renderChatAreaHtml, stepDomKey } from "./ui/chat";
+import {
+  type AuthBannerUiState,
+  renderChatAreaHtml,
+  stepDomKey,
+} from "./ui/chat";
 import { SLASH_COMMANDS, renderComposerHtml } from "./ui/composer";
 import { renderDiffDrawerHtml } from "./ui/diff_drawer";
 import {
@@ -45,6 +49,13 @@ export async function mountApp(
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
     maintenanceText: "",
+  };
+  const authUi: AuthBannerUiState = {
+    loginUrl: null,
+    codeDraft: "",
+    busy: false,
+    error: null,
+    copied: false,
   };
   const batcher = new StreamBatcher();
 
@@ -97,8 +108,16 @@ export async function mountApp(
         48;
     const prevScroll = oldScroller?.scrollTop ?? 0;
 
+    const liveCodeInput = root.querySelector<HTMLInputElement>(
+      "#agy-login-code-input",
+    );
+    if (liveCodeInput) {
+      authUi.codeDraft = liveCodeInput.value;
+    }
+
     const activeEl = document.activeElement;
     const wasSearchFocused = activeEl?.id === "sidebar-search";
+    const wasLoginCodeFocused = activeEl?.id === "agy-login-code-input";
     const wasComposerFocused = activeEl?.id === "composer-input";
     const oldComposer = wasComposerFocused
       ? (activeEl as HTMLTextAreaElement)
@@ -129,7 +148,7 @@ export async function mountApp(
       <div class="rg-shell">
         ${renderSidebarHtml(state)}
         <main class="rg-center">
-          ${renderChatAreaHtml(state)}
+          ${renderChatAreaHtml(state, authUi)}
           ${renderComposerHtml(state, draftText, renderPopoverHtml())}
         </main>
         ${renderDiffDrawerHtml(state, diffFileFilter)}
@@ -151,6 +170,13 @@ export async function mountApp(
           searchEl.value.length,
           searchEl.value.length,
         );
+      }
+    } else if (wasLoginCodeFocused) {
+      const codeEl = root.querySelector<HTMLInputElement>(
+        "#agy-login-code-input",
+      );
+      if (codeEl) {
+        codeEl.focus();
       }
     } else if (wasComposerFocused || forceComposerFocus) {
       const input = root.querySelector<HTMLTextAreaElement>("#composer-input");
@@ -348,6 +374,23 @@ export async function mountApp(
       popover = { kind: "none" };
       await createConversationForProject(state.activeProjectId);
       renderFullShell(true);
+      return;
+    }
+
+    if (state.agyHealth.found && state.agyHealth.authenticated === false) {
+      if (!authUi.loginUrl && !authUi.busy && client.startAgyLogin) {
+        authUi.busy = true;
+        authUi.error = null;
+        renderFullShell();
+        try {
+          authUi.loginUrl = await client.startAgyLogin();
+        } catch (err) {
+          authUi.error = err instanceof Error ? err.message : String(err);
+        } finally {
+          authUi.busy = false;
+          renderFullShell();
+        }
+      }
       return;
     }
 
@@ -804,6 +847,77 @@ export async function mountApp(
         }
         case "send-or-stop": {
           await handleSendOrStop();
+          break;
+        }
+        case "start-agy-login": {
+          if (client.startAgyLogin && !authUi.busy) {
+            authUi.busy = true;
+            authUi.error = null;
+            authUi.copied = false;
+            renderFullShell();
+            try {
+              authUi.loginUrl = await client.startAgyLogin();
+            } catch (err) {
+              authUi.error = err instanceof Error ? err.message : String(err);
+            } finally {
+              authUi.busy = false;
+              renderFullShell();
+            }
+          }
+          break;
+        }
+        case "copy-login-url": {
+          if (authUi.loginUrl && navigator.clipboard) {
+            await navigator.clipboard.writeText(authUi.loginUrl);
+            authUi.copied = true;
+            renderFullShell();
+          }
+          break;
+        }
+        case "open-login-url": {
+          if (authUi.loginUrl) {
+            await client.openExternalUrl(authUi.loginUrl);
+          }
+          break;
+        }
+        case "cancel-agy-login": {
+          if (client.cancelAgyLogin) {
+            await client.cancelAgyLogin();
+          }
+          authUi.loginUrl = null;
+          authUi.codeDraft = "";
+          authUi.error = null;
+          authUi.busy = false;
+          renderFullShell();
+          break;
+        }
+        case "submit-agy-login": {
+          const codeEl = root.querySelector<HTMLInputElement>(
+            "#agy-login-code-input",
+          );
+          if (codeEl) {
+            authUi.codeDraft = codeEl.value;
+          }
+          if (client.completeAgyLogin && !authUi.busy) {
+            authUi.busy = true;
+            authUi.error = null;
+            renderFullShell();
+            try {
+              const health = await client.completeAgyLogin(authUi.codeDraft);
+              state = { ...state, agyHealth: health };
+              authUi.loginUrl = null;
+              authUi.codeDraft = "";
+              const liveModels = await client.refreshModels();
+              if (liveModels.length > 0) {
+                state = { ...state, models: liveModels };
+              }
+            } catch (err) {
+              authUi.error = err instanceof Error ? err.message : String(err);
+            } finally {
+              authUi.busy = false;
+              renderFullShell(true);
+            }
+          }
           break;
         }
         case "remove-queued": {

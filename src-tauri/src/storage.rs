@@ -84,6 +84,10 @@ impl Storage {
         self.root.join("conversations_index.json")
     }
 
+    fn dismissed_agy_ids_path(&self) -> PathBuf {
+        self.root.join("dismissed_agy_ids.json")
+    }
+
     fn transcript_path(&self, local_id: &str) -> Result<PathBuf, String> {
         validate_id(local_id)?;
         Ok(self.root.join("transcripts").join(format!("{local_id}.json")))
@@ -286,10 +290,97 @@ impl Storage {
         let t_path = self.transcript_path(local_id)?;
         let _guard = self.io_lock.lock().map_err(|_| "Storage lock poisoned".to_string())?;
         let mut convs: Vec<ConversationMeta> = self.read_json_or_recover(&self.conversations_path())?;
+        let removed_agy_id = convs
+            .iter()
+            .find(|c| c.local_id == local_id)
+            .and_then(|c| c.agy_conversation_id.clone());
         convs.retain(|c| c.local_id != local_id);
         self.write_json_atomic(&self.conversations_path(), &convs)?;
+        if let Some(agy_id) = removed_agy_id {
+            let mut dismissed: Vec<String> =
+                self.read_json_or_recover(&self.dismissed_agy_ids_path())?;
+            if !dismissed.contains(&agy_id) {
+                dismissed.push(agy_id);
+                let _ = self.write_json_atomic(&self.dismissed_agy_ids_path(), &dismissed);
+            }
+        }
         if t_path.exists() {
             let _ = fs::remove_file(t_path);
+        }
+        Ok(())
+    }
+
+    pub fn merge_imported_state(
+        &self,
+        imported_projects: Vec<Project>,
+        imported_convs: Vec<ConversationMeta>,
+    ) -> Result<(), String> {
+        let _guard = self.io_lock.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+        let dismissed: Vec<String> = self.read_json_or_recover(&self.dismissed_agy_ids_path())?;
+        let mut projects: Vec<Project> = self.read_json_or_recover(&self.projects_path())?;
+        let mut convs: Vec<ConversationMeta> =
+            self.read_json_or_recover(&self.conversations_path())?;
+
+        let mut project_id_remap = std::collections::HashMap::<String, String>::new();
+        let mut projects_dirty = false;
+
+        for ip in imported_projects {
+            if let Some(existing) = projects
+                .iter()
+                .find(|p| p.id == ip.id || p.path == ip.path)
+            {
+                if existing.id != ip.id {
+                    project_id_remap.insert(ip.id, existing.id.clone());
+                }
+            } else {
+                projects.push(ip);
+                projects_dirty = true;
+            }
+        }
+
+        let mut convs_dirty = false;
+        for mut ic in imported_convs {
+            if let Some(ref agy_id) = ic.agy_conversation_id {
+                if dismissed.contains(agy_id) {
+                    continue;
+                }
+            }
+            if let Some(ref pid) = ic.project_id {
+                if let Some(remapped) = project_id_remap.get(pid) {
+                    ic.project_id = Some(remapped.clone());
+                }
+            }
+
+            if let Some(existing) = convs.iter_mut().find(|c| {
+                c.local_id == ic.local_id
+                    || (c.agy_conversation_id.is_some()
+                        && c.agy_conversation_id == ic.agy_conversation_id)
+            }) {
+                if ic.updated_at_ms > existing.updated_at_ms {
+                    existing.updated_at_ms = ic.updated_at_ms;
+                    convs_dirty = true;
+                }
+                if existing.project_id.is_none() && ic.project_id.is_some() {
+                    existing.project_id = ic.project_id;
+                    convs_dirty = true;
+                }
+                if (existing.title == "New Conversation" || existing.title.trim().is_empty())
+                    && !ic.title.trim().is_empty()
+                {
+                    existing.title = ic.title;
+                    convs_dirty = true;
+                }
+            } else {
+                convs.push(ic);
+                convs_dirty = true;
+            }
+        }
+
+        if projects_dirty {
+            self.write_json_atomic(&self.projects_path(), &projects)?;
+        }
+        if convs_dirty {
+            self.write_json_atomic(&self.conversations_path(), &convs)?;
         }
         Ok(())
     }

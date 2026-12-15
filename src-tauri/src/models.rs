@@ -177,12 +177,18 @@ pub struct ModelEntry {
     pub effort: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyHealth {
     pub found: bool,
     pub binary_path: Option<String>,
     pub version: Option<String>,
     pub install_hint: String,
+    #[serde(default = "default_true")]
+    pub authenticated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

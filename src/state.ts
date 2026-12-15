@@ -59,6 +59,7 @@ export function createInitialState(): AppState {
       binary_path: null,
       version: null,
       install_hint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      authenticated: true,
     },
     remoteStatus: null,
     gitDiff: null,

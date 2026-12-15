@@ -1,6 +1,10 @@
 use crate::agy_cli::{
     check_agy_health, check_agy_health_fast, fetch_models, fetch_usage,
     load_cached_or_fallback_models, manage_remote_control, run_conversations_maintenance,
+    AgyLoginManager,
+};
+use crate::antigravity_sync::{
+    discover_gemini_dirs, load_brain_transcript_from_dirs, sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary,
@@ -16,10 +20,15 @@ use tauri::State;
 pub struct AppContext {
     pub storage: Arc<Storage>,
     pub sessions: SessionManager,
+    pub login: AgyLoginManager,
 }
 
 #[tauri::command]
 pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<BootstrapState, String> {
+    // Sync existing local Antigravity projects & conversation summaries (~/.gemini/) automatically
+    let gemini_dirs = discover_gemini_dirs();
+    let _ = sync_local_antigravity_state(&ctx.storage, &gemini_dirs);
+
     let settings = ctx.storage.load_settings()?;
     let projects = ctx.storage.list_projects()?;
     let conversations = ctx.storage.list_conversations()?;
@@ -33,6 +42,31 @@ pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<Bootstrap
         models,
         agy_health,
     })
+}
+
+#[tauri::command]
+pub async fn start_agy_login_cmd(ctx: State<'_, AppContext>) -> Result<String, String> {
+    let settings = ctx.storage.load_settings()?;
+    ctx.login
+        .start_no_browser(settings.agy_path.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn complete_agy_login_cmd(
+    ctx: State<'_, AppContext>,
+    code: String,
+) -> Result<AgyHealth, String> {
+    let settings = ctx.storage.load_settings()?;
+    ctx.login
+        .complete_no_browser(settings.agy_path.as_deref(), &code)
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_agy_login_cmd(ctx: State<'_, AppContext>) -> Result<(), String> {
+    ctx.login.cancel().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -147,7 +181,20 @@ pub async fn get_conversation_transcript(
     ctx: State<'_, AppContext>,
     local_id: String,
 ) -> Result<Transcript, String> {
-    ctx.storage.load_transcript(&local_id)
+    let local_transcript = ctx.storage.load_transcript(&local_id)?;
+    if !local_transcript.turns.is_empty() {
+        return Ok(local_transcript);
+    }
+    if let Ok(Some(meta)) = ctx.storage.get_conversation(&local_id) {
+        if let Some(agy_id) = meta.agy_conversation_id {
+            let gemini_dirs = discover_gemini_dirs();
+            if let Some(imported) = load_brain_transcript_from_dirs(&gemini_dirs, &local_id, &agy_id)
+            {
+                return Ok(imported);
+            }
+        }
+    }
+    Ok(local_transcript)
 }
 
 #[tauri::command]

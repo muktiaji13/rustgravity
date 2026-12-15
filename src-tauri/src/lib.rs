@@ -1,4 +1,5 @@
 pub mod agy_cli;
+pub mod antigravity_sync;
 pub mod commands;
 pub mod linux_env;
 pub mod models;
@@ -64,12 +65,19 @@ pub fn run() {
                     let _ = app_handle.emit("agy://stream", event);
                 }),
             );
-            app.manage(AppContext { storage, sessions });
+            app.manage(AppContext {
+                storage,
+                sessions,
+                login: agy_cli::AgyLoginManager::new(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
             commands::probe_agy_health_cmd,
+            commands::start_agy_login_cmd,
+            commands::complete_agy_login_cmd,
+            commands::cancel_agy_login_cmd,
             commands::save_app_settings,
             commands::add_project_folder,
             commands::remove_project_folder,

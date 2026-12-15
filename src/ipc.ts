@@ -19,6 +19,9 @@ import type {
 export interface ApiClient {
   getBootstrapState(): Promise<BootstrapState>;
   probeAgyHealth?(): Promise<AgyHealth>;
+  startAgyLogin?(): Promise<string>;
+  completeAgyLogin?(code: string): Promise<AgyHealth>;
+  cancelAgyLogin?(): Promise<void>;
   saveAppSettings(settings: AppSettings): Promise<AppSettings>;
   addProjectFolder(path: string): Promise<Project>;
   pickProjectFolderDialog(): Promise<string | null>;
@@ -71,6 +74,10 @@ export function createTauriApiClient(): ApiClient {
   return {
     getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
     probeAgyHealth: () => invoke<AgyHealth>("probe_agy_health_cmd"),
+    startAgyLogin: () => invoke<string>("start_agy_login_cmd"),
+    completeAgyLogin: (code) =>
+      invoke<AgyHealth>("complete_agy_login_cmd", { code }),
+    cancelAgyLogin: () => invoke<void>("cancel_agy_login_cmd"),
     saveAppSettings: (settings) =>
       invoke<AppSettings>("save_app_settings", { settings }),
     addProjectFolder: (path) =>

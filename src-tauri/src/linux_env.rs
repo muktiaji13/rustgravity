@@ -64,13 +64,25 @@ fn detect_x11_display_zero() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
+pub fn is_bwrap_sandbox_blocked() -> bool {
+    use std::sync::OnceLock;
+    static BLOCKED: OnceLock<bool> = OnceLock::new();
+    *BLOCKED.get_or_init(|| !probe_bwrap_sandbox_usable())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_bwrap_sandbox_blocked() -> bool {
+    false
+}
+
 pub fn configure_linux_gui_env() {
     #[cfg(target_os = "linux")]
     {
         let need_sandbox_probe =
             std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none();
         let sandbox_usable = if need_sandbox_probe {
-            probe_bwrap_sandbox_usable()
+            !is_bwrap_sandbox_blocked()
         } else {
             true
         };

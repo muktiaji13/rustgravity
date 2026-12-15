@@ -43,3 +43,24 @@ StartupWMClass=rustgravity
 EOF
 
 echo "Installed successfully: $HOME/.local/bin/rustgravity"
+
+if [ -d "/mnt/hdd/home/mukti" ] && [ -w "/mnt/hdd/home/mukti" ] && [ "$HOME" != "/mnt/hdd/home/mukti" ]; then
+  mkdir -p /mnt/hdd/home/mukti/.local/bin \
+           /mnt/hdd/home/mukti/.local/share/applications \
+           /mnt/hdd/home/mukti/.local/share/icons/hicolor/256x256/apps
+  install -m 0755 "$BIN_SRC" /mnt/hdd/home/mukti/.local/bin/rustgravity
+  install -m 0644 "$REPO_DIR/src-tauri/icons/icon.png" \
+    /mnt/hdd/home/mukti/.local/share/icons/hicolor/256x256/apps/rustgravity.png
+  cat > /mnt/hdd/home/mukti/.local/share/applications/rustgravity.desktop <<HDD_EOF
+[Desktop Entry]
+Type=Application
+Name=RustGravity
+Comment=Unofficial lightweight desktop UI for Google Antigravity CLI (agy)
+Exec=/home/mukti/.local/bin/rustgravity
+Icon=rustgravity
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=rustgravity
+HDD_EOF
+  echo "Synced launcher onto HDD home: /mnt/hdd/home/mukti/.local/bin/rustgravity"
+fi

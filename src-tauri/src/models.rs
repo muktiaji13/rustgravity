@@ -166,3 +166,25 @@ pub struct Transcript {
     pub local_id: String,
     pub turns: Vec<TurnRecord>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEntry {
+    pub id: String,
+    pub display_name: String,
+    pub family_label: String,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyHealth {
+    pub found: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub install_hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteControlStatus {
+    pub running: bool,
+    pub raw_output: String,
+}

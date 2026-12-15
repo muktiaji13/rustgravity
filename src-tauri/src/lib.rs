@@ -1,3 +1,4 @@
+pub mod agy_cli;
 pub mod models;
 pub mod storage;
 

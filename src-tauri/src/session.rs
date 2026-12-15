@@ -705,8 +705,19 @@ mod tests {
     use super::*;
     use crate::models::{ExecutionMode, FrontendStreamEvent};
     use crate::storage::Storage;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use tempfile::tempdir;
+
+    async fn wait_turn_done(rx: &mut tokio::sync::mpsc::UnboundedReceiver<FrontendStreamEvent>) {
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+        {
+            if matches!(ev, FrontendStreamEvent::TurnFinished { .. }) {
+                return;
+            }
+        }
+        panic!("timed out waiting for TurnFinished");
+    }
 
     #[tokio::test]
     async fn test_warm_session_handles_two_turns_without_respawn() {
@@ -739,17 +750,18 @@ mod tests {
             )
             .unwrap();
 
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let events_clone = events.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mgr = SessionManager::new(
             store.clone(),
-            Arc::new(move |e| events_clone.lock().unwrap().push(e)),
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
         );
 
         mgr.send_turn(conv.local_id.clone(), "Turn 1".into(), None)
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        wait_turn_done(&mut rx).await;
         let pid1 = mgr
             .active_pid(&conv.local_id)
             .await
@@ -758,7 +770,7 @@ mod tests {
         mgr.send_turn(conv.local_id.clone(), "Turn 2".into(), None)
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        wait_turn_done(&mut rx).await;
         let pid2 = mgr
             .active_pid(&conv.local_id)
             .await

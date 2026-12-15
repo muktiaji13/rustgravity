@@ -1,6 +1,7 @@
 import { escapeHtml } from "../markdown";
 import type { AppState } from "../state";
 import type { ExecutionMode } from "../types";
+import { ICONS } from "./icons";
 
 export interface SlashCommandItem {
   cmd: string;
@@ -8,6 +9,7 @@ export interface SlashCommandItem {
 }
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: "/usage", desc: "Show server quota (%) and local token usage stats" },
   { cmd: "/compact", desc: "Summarize conversation context to save memory" },
   { cmd: "/plan", desc: "Build a step-by-step plan before executing" },
   { cmd: "/boost", desc: "Run deep multi-perspective reasoning on a task" },
@@ -17,10 +19,10 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
 ];
 
 export const MODE_OPTIONS: Array<{ value: ExecutionMode; label: string }> = [
-  { value: "request-review", label: "🛡 Request Review" },
-  { value: "accept-edits", label: "✎ Accept Edits" },
-  { value: "plan", label: "📋 Plan" },
-  { value: "turbo", label: "⚡ Turbo" },
+  { value: "request-review", label: "Request Review" },
+  { value: "accept-edits", label: "Accept Edits" },
+  { value: "plan", label: "Plan" },
+  { value: "turbo", label: "Turbo" },
 ];
 
 export function renderComposerHtml(
@@ -48,8 +50,8 @@ export function renderComposerHtml(
           .map(
             (q, idx) => `
           <span class="rg-queue-chip">
-            <span>Queued #${idx + 1}: ${escapeHtml(q.slice(0, 42))}${q.length > 42 ? "…" : ""}</span>
-            <button type="button" class="rg-mini-btn" data-action="remove-queued" data-queue-idx="${idx}" title="Remove">✕</button>
+            <span>Queued #${idx + 1}: ${escapeHtml(q.slice(0, 42))}${q.length > 42 ? "..." : ""}</span>
+            <button type="button" class="rg-mini-btn" data-action="remove-queued" data-queue-idx="${idx}" title="Remove">${ICONS.close}</button>
           </span>
         `,
           )
@@ -105,12 +107,13 @@ export function renderComposerHtml(
         >${escapeHtml(draftText)}</textarea>
         <div class="rg-composer-controls">
           <div class="rg-composer-left">
-            <button type="button" class="rg-icon-btn" data-action="attach-file" title="Attach file reference">＋</button>
+            <button type="button" class="rg-icon-btn" data-action="attach-file" title="Attach file reference">${ICONS.plus}</button>
             <select id="composer-model-select" class="rg-select-pill" title="Select Model & Effort">
               ${modelSelectHtml}
             </select>
           </div>
           <div class="rg-composer-right">
+            <span style="color:var(--text-muted);display:inline-flex;align-items:center" title="Permission Policy">${ICONS.shield}</span>
             <select id="composer-mode-select" class="rg-select-pill" title="Execution & Permission Mode">
               ${modeSelectHtml}
             </select>
@@ -119,7 +122,7 @@ export function renderComposerHtml(
               class="rg-send-circle${showStop ? " is-stop" : ""}"
               data-action="send-or-stop"
               title="${showStop ? "Stop generation" : isBusy && state.settings.queue_mode === "queue" ? "Queue follow-up message" : "Send message"}"
-            >${showStop ? "■" : "→"}</button>
+            >${showStop ? ICONS.stop : ICONS.send}</button>
           </div>
         </div>
       </div>

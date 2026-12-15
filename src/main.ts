@@ -25,6 +25,7 @@ import {
 } from "./ui/chat";
 import { SLASH_COMMANDS, renderComposerHtml } from "./ui/composer";
 import { renderDiffDrawerHtml } from "./ui/diff_drawer";
+import { ICONS } from "./ui/icons";
 import {
   type SettingsAuxOutput,
   renderSettingsModalHtml,
@@ -56,7 +57,10 @@ export async function mountApp(
     busy: false,
     error: null,
     copied: false,
+    hasQueuedSend: false,
   };
+  let pendingPromptAfterLogin: string | null = null;
+  const collapsedProjects: Record<string, boolean> = {};
   const batcher = new StreamBatcher();
 
   function renderPopoverHtml(): string {
@@ -146,7 +150,7 @@ export async function mountApp(
       </header>
 
       <div class="rg-shell">
-        ${renderSidebarHtml(state)}
+        ${renderSidebarHtml(state, collapsedProjects)}
         <main class="rg-center">
           ${renderChatAreaHtml(state, authUi)}
           ${renderComposerHtml(state, draftText, renderPopoverHtml())}
@@ -377,7 +381,27 @@ export async function mountApp(
       return;
     }
 
+    if (trimmed === "/usage" || trimmed === "/quota") {
+      draftText = "";
+      popover = { kind: "none" };
+      state = { ...state, settingsOpen: true, settingsTab: "models" };
+      settingsAux.usageText = "Loading server quota and local token usage...";
+      renderFullShell();
+      try {
+        settingsAux.usageText = await client.getUsage();
+      } catch (err) {
+        settingsAux.usageText =
+          err instanceof Error ? err.message : String(err);
+      }
+      renderFullShell();
+      return;
+    }
+
     if (state.agyHealth.found && state.agyHealth.authenticated === false) {
+      pendingPromptAfterLogin = trimmed;
+      authUi.hasQueuedSend = true;
+      draftText = "";
+      popover = { kind: "none" };
       if (!authUi.loginUrl && !authUi.busy && client.startAgyLogin) {
         authUi.busy = true;
         authUi.error = null;
@@ -389,7 +413,11 @@ export async function mountApp(
         } finally {
           authUi.busy = false;
           renderFullShell();
+          root.querySelector<HTMLInputElement>("#agy-login-code-input")?.focus();
         }
+      } else {
+        renderFullShell();
+        root.querySelector<HTMLInputElement>("#agy-login-code-input")?.focus();
       }
       return;
     }
@@ -728,6 +756,15 @@ export async function mountApp(
           renderFullShell(true);
           break;
         }
+        case "toggle-project-collapse": {
+          e.stopPropagation();
+          const pid = target.getAttribute("data-project-id");
+          if (pid) {
+            collapsedProjects[pid] = !collapsedProjects[pid];
+            renderFullShell();
+          }
+          break;
+        }
         case "select-project": {
           const pid = target.getAttribute("data-project-id");
           const firstProjConv = state.conversations.find(
@@ -888,6 +925,8 @@ export async function mountApp(
           authUi.codeDraft = "";
           authUi.error = null;
           authUi.busy = false;
+          authUi.hasQueuedSend = false;
+          pendingPromptAfterLogin = null;
           renderFullShell();
           break;
         }
@@ -907,9 +946,29 @@ export async function mountApp(
               state = { ...state, agyHealth: health };
               authUi.loginUrl = null;
               authUi.codeDraft = "";
+              authUi.hasQueuedSend = false;
               const liveModels = await client.refreshModels();
               if (liveModels.length > 0) {
                 state = { ...state, models: liveModels };
+              }
+              const toDispatch = pendingPromptAfterLogin;
+              pendingPromptAfterLogin = null;
+              authUi.busy = false;
+              if (toDispatch && health.authenticated !== false) {
+                let convId = state.activeConversationId;
+                if (!convId) {
+                  convId = await createConversationForProject(
+                    state.activeProjectId,
+                  );
+                }
+                const result = submitComposerPrompt(state, convId, toDispatch);
+                state = result.nextState;
+                if (result.dispatchNow) {
+                  await dispatchPromptToBackend(convId, result.dispatchNow);
+                } else {
+                  renderFullShell(true);
+                }
+                break;
               }
             } catch (err) {
               authUi.error = err instanceof Error ? err.message : String(err);
@@ -1202,7 +1261,7 @@ export async function mountApp(
       if (sendBtn) {
         const showStop = isBusy && draftText.trim().length === 0;
         sendBtn.classList.toggle("is-stop", showStop);
-        sendBtn.textContent = showStop ? "■" : "→";
+        sendBtn.innerHTML = showStop ? ICONS.stop : ICONS.send;
       }
 
       if (draftText.startsWith("/") && !draftText.includes(" ")) {
@@ -1361,6 +1420,13 @@ export async function mountApp(
       }
 
       const active = document.activeElement;
+      if (active && active.id === "agy-login-code-input" && e.key === "Enter") {
+        e.preventDefault();
+        root
+          .querySelector<HTMLButtonElement>("[data-action='submit-agy-login']")
+          ?.click();
+        return;
+      }
       if (active && active.id === "composer-input" && e.key === "Enter") {
         const wantsCtrl = state.settings.send_key === "ctrl-enter";
         if (wantsCtrl && (e.ctrlKey || e.metaKey)) {

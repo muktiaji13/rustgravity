@@ -561,6 +561,135 @@ pub fn load_brain_transcript_from_dirs(
     })
 }
 
+fn format_num(mut n: u64) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    let mut groups = Vec::new();
+    while n > 0 {
+        groups.push((n % 1000) as u16);
+        n /= 1000;
+    }
+    groups.reverse();
+    let mut out = groups[0].to_string();
+    for g in &groups[1..] {
+        out.push_str(&format!(",{g:03}"));
+    }
+    out
+}
+
+pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
+    let cutoff_24h_ms = now_ms().saturating_sub(24 * 3600 * 1000);
+    let mut day_in: u64 = 0;
+    let mut day_out: u64 = 0;
+    let mut day_cache: u64 = 0;
+    let mut all_in: u64 = 0;
+    let mut all_out: u64 = 0;
+    let mut all_cache: u64 = 0;
+    let mut by_model: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    let mut seen_convs = std::collections::HashSet::<String>::new();
+
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let brain_root = dir.join(sub).join("brain");
+            let Ok(entries) = fs::read_dir(&brain_root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let conv_name = entry.file_name().to_string_lossy().to_string();
+                let tr_path = entry
+                    .path()
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                if !tr_path.is_file() || !seen_convs.insert(conv_name) {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&tr_path) else {
+                    continue;
+                };
+                for line in text.lines() {
+                    if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(line) else {
+                        continue;
+                    };
+                    let it = val.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let ot = val.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let ct = val
+                        .get("cache_read_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    if it == 0 && ot == 0 && ct == 0 {
+                        continue;
+                    }
+                    all_in += it;
+                    all_out += ot;
+                    all_cache += ct;
+
+                    let model_name = val
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("other")
+                        .to_string();
+                    let rec = by_model.entry(model_name).or_insert((0, 0, 0));
+                    rec.0 += it;
+                    rec.1 += ot;
+                    rec.2 += ct;
+
+                    let ts_ms = val
+                        .get("created_at")
+                        .and_then(Value::as_str)
+                        .and_then(parse_timestamp_ms)
+                        .unwrap_or(0);
+                    if ts_ms >= cutoff_24h_ms {
+                        day_in += it;
+                        day_out += ot;
+                        day_cache += ct;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut models_vec: Vec<(String, (u64, u64, u64))> = by_model.into_iter().collect();
+    models_vec.sort_by(|a, b| (b.1 .0 + b.1 .1).cmp(&(a.1 .0 + a.1 .1)));
+
+    let mut lines = vec![
+        "=== Local Token Usage (from ~/.gemini transcripts) ===".to_string(),
+        format!(
+            "Last 24h : {} input | {} output | {} cache_read ({} direct I/O)",
+            format_num(day_in),
+            format_num(day_out),
+            format_num(day_cache),
+            format_num(day_in + day_out)
+        ),
+        format!(
+            "All-Time : {} input | {} output | {} cache_read ({} direct I/O)",
+            format_num(all_in),
+            format_num(all_out),
+            format_num(all_cache),
+            format_num(all_in + all_out)
+        ),
+    ];
+
+    if !models_vec.is_empty() {
+        lines.push("Top Models (Direct Input + Output):".to_string());
+        for (m, (i, o, c)) in models_vec.into_iter().take(6) {
+            lines.push(format!(
+                "  {:<32} in: {:>11} | out: {:>10} | cache: {:>13}",
+                m,
+                format_num(i),
+                format_num(o),
+                format_num(c)
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

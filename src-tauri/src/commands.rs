@@ -4,7 +4,8 @@ use crate::agy_cli::{
     AgyLoginManager,
 };
 use crate::antigravity_sync::{
-    discover_gemini_dirs, load_brain_transcript_from_dirs, sync_local_antigravity_state,
+    discover_gemini_dirs, load_brain_transcript_from_dirs, summarize_local_token_usage,
+    sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary,
@@ -283,7 +284,17 @@ pub async fn remote_control_cmd(
 #[tauri::command]
 pub async fn get_usage_cmd(ctx: State<'_, AppContext>) -> Result<String, String> {
     let settings = ctx.storage.load_settings()?;
-    fetch_usage(settings.agy_path.as_deref()).await
+    let server_quota = match fetch_usage(settings.agy_path.as_deref()).await {
+        Ok(q) => format!("=== Server Account Quota (agy usage) ===\n{q}"),
+        Err(err) => format!(
+            "=== Server Account Quota (agy usage) ===\nUnavailable until signed into agy CLI ({err})\nTip: Google Antigravity reports remaining quota as rolling 5-hour & weekly percentages (%) rather than fixed remaining token integers."
+        ),
+    };
+    let gemini_dirs = discover_gemini_dirs();
+    let local_summary = tokio::task::spawn_blocking(move || summarize_local_token_usage(&gemini_dirs))
+        .await
+        .unwrap_or_default();
+    Ok(format!("{server_quota}\n\n{local_summary}"))
 }
 
 #[tauri::command]

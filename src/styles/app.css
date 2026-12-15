@@ -41,6 +41,24 @@ button {
   border: none;
 }
 
+.rg-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+
+.rg-sticky-top-slot {
+  padding: 10px 20px 0;
+  flex-shrink: 0;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.rg-sticky-top-inner {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
 /* Top Menu & Header Bar */
 .rg-menubar {
   height: 28px;

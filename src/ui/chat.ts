@@ -1,6 +1,7 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { type AppState, formatRelativeAge } from "../state";
 import type { StepRecord, TurnRecord } from "../types";
+import { ICONS } from "./icons";
 
 export function stepDomKey(
   turnId: string,
@@ -20,14 +21,14 @@ function renderStep(turnId: string, step: StepRecord): string {
         : "";
   const dur =
     step.duration_seconds != null
-      ? ` · ${step.duration_seconds.toFixed(1)}s`
+      ? ` - ${step.duration_seconds.toFixed(1)}s`
       : "";
 
   if (step.kind === "thinking") {
     return `
       <details class="rg-step-card"${step.status === "active" ? " open" : ""}>
         <summary>
-          <span>💭 Thinking${escapeHtml(dur)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.thinking}<span>Thinking${escapeHtml(dur)}</span></span>
           <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(step.text)}</div>
@@ -48,7 +49,7 @@ function renderStep(turnId: string, step: StepRecord): string {
     return `
       <details class="rg-step-card"${step.kind === "permission-denied" ? " open" : ""}>
         <summary>
-          <span>🔧 Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.tool}<span>Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span></span>
           <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(bodyParts || "Running...")}</div>
@@ -76,10 +77,11 @@ function renderTurn(
     isLatest && hasPermissionBlock
       ? `
       <div class="rg-permission-card">
-        <div class="rg-permission-title">
-          🛡 Permission required (${escapeHtml(
+        <div class="rg-permission-title" style="display:flex;align-items:center;gap:6px">
+          ${ICONS.shield}
+          <span>Permission required (${escapeHtml(
             turn.denied_actions.join(", ") || "Tool execution blocked in Request Review",
-          )})
+          )})</span>
         </div>
         <div style="font-size:12px;color:var(--text-secondary)">
           Approve this turn to continue on the same Antigravity session:
@@ -105,7 +107,7 @@ function renderTurn(
     .join("\n");
 
   const tokensInfo = turn.usage
-    ? ` · ${turn.usage.total_tokens.toLocaleString()} tokens`
+    ? ` | ${turn.usage.total_tokens.toLocaleString()} tokens`
     : "";
 
   return `
@@ -118,10 +120,11 @@ function renderTurn(
           <button
             type="button"
             class="rg-mini-btn"
+            style="display:inline-flex;align-items:center;gap:4px"
             data-action="copy-turn"
             data-turn-text="${escapeHtml(assistantText)}"
             title="Copy response"
-          >❐ Copy</button>
+          >${ICONS.copy}<span>Copy</span></button>
           <span>${escapeHtml(formatRelativeAge(turn.created_at_ms))}${escapeHtml(tokensInfo)}</span>
         </div>
       </div>
@@ -135,6 +138,7 @@ export interface AuthBannerUiState {
   busy: boolean;
   error: string | null;
   copied: boolean;
+  hasQueuedSend?: boolean;
 }
 
 export function renderChatAreaHtml(
@@ -154,61 +158,81 @@ export function renderChatAreaHtml(
   const breadcrumbProj = activeProj ? activeProj.name : "Workspace";
   const breadcrumbConv = activeConv ? activeConv.title : "New Conversation";
 
-  const missingCliCard = !state.agyHealth.found
+  const stickyTopCard = !state.agyHealth.found
     ? `
-      <div class="rg-banner-card">
-        <h3>Antigravity CLI (<code>agy</code>) Not Found</h3>
-        <p style="margin:0 0 8px;color:var(--text-secondary)">
-          RustGravity requires Google's official <code>agy</code> CLI binary. Install it or set a custom path in Settings → Storage:
-        </p>
-        <div class="rg-code-block">
-          <pre><code>${escapeHtml(state.agyHealth.install_hint)}</code></pre>
+      <div class="rg-sticky-top-slot">
+        <div class="rg-sticky-top-inner">
+          <div class="rg-banner-card" style="margin-bottom:10px">
+            <h3 style="margin:0 0 6px;font-size:13.5px">Antigravity CLI (<code>agy</code>) Not Found</h3>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:12px">
+              RustGravity requires Google's official <code>agy</code> CLI binary. Install it or set a custom path in Settings &gt; Storage:
+            </p>
+            <div class="rg-code-block">
+              <pre><code>${escapeHtml(state.agyHealth.install_hint)}</code></pre>
+            </div>
+          </div>
         </div>
       </div>
     `
     : state.agyHealth.authenticated === false
       ? `
-      <div class="rg-banner-card" style="border-color:rgba(59,130,246,0.45)">
-        <h3 style="margin:0 0 6px;font-size:14px">One-Time Google Sign-In for <code>agy</code> CLI</h3>
-        <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);line-height:1.45">
-          Your local Antigravity projects and conversations are loaded! To send new prompts, sign into <code>agy</code> once below (saved permanently to local disk—no chroot Firefox popup required):
-        </p>
-        ${
-          authUi?.loginUrl
-            ? `
-          <div class="rg-code-block" style="margin-bottom:10px">
-            <pre style="white-space:pre-wrap;word-break:break-all;font-size:11.5px"><code>${escapeHtml(authUi.loginUrl)}</code></pre>
+      <div class="rg-sticky-top-slot">
+        <div class="rg-sticky-top-inner">
+          <div class="rg-banner-card" style="margin-bottom:10px;border-color:rgba(59,130,246,0.5)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px">
+                ${ICONS.key}
+                <span>One-Time Google Sign-In for <code>agy</code> CLI</span>
+              </div>
+              ${
+                !authUi?.loginUrl
+                  ? `<button type="button" class="rg-btn-primary" data-action="start-agy-login"${authUi?.busy ? " disabled" : ""}>
+                      ${authUi?.busy ? "Generating Link..." : "Sign In (Copy Link / Paste Code)"}
+                    </button>`
+                  : ""
+              }
+            </div>
+            <p style="margin:6px 0 8px;font-size:12px;color:var(--text-secondary);line-height:1.45">
+              ${
+                authUi?.hasQueuedSend
+                  ? "Sign in once below and your message will be sent automatically (token is saved permanently to local disk):"
+                  : "Projects and chat history are loaded. Sign in once to send new messages (saved permanently to local disk):"
+              }
+            </p>
+            ${
+              authUi?.loginUrl
+                ? `
+              <div class="rg-code-block" style="margin-bottom:8px">
+                <pre style="white-space:pre-wrap;word-break:break-all;font-size:11px;max-height:68px;overflow-y:auto"><code>${escapeHtml(authUi.loginUrl)}</code></pre>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <button type="button" class="rg-btn-primary" data-action="copy-login-url">${authUi.copied ? `${ICONS.check} <span>Link Copied</span>` : `${ICONS.copy} <span>Copy Login Link</span>`}</button>
+                <button type="button" class="rg-btn-secondary" data-action="open-login-url">Open in Browser</button>
+                <button type="button" class="rg-btn-secondary" data-action="cancel-agy-login">Cancel</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <input
+                  type="text"
+                  id="agy-login-code-input"
+                  class="rg-input-field"
+                  style="flex:1;min-width:220px"
+                  placeholder="Paste authorization code or callback URL here..."
+                  value="${escapeHtml(authUi.codeDraft)}"
+                />
+                <button type="button" class="rg-btn-primary" data-action="submit-agy-login"${authUi.busy ? " disabled" : ""}>
+                  ${authUi.busy ? "Verifying..." : "Verify & Save"}
+                </button>
+              </div>
+            `
+                : ""
+            }
+            ${
+              authUi?.error
+                ? `<div style="margin-top:8px;font-size:12px;color:var(--accent-red)">${escapeHtml(authUi.error)}</div>`
+                : ""
+            }
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-            <button type="button" class="rg-btn-primary" data-action="copy-login-url">${authUi.copied ? "✓ Link Copied!" : "Copy Login Link"}</button>
-            <button type="button" class="rg-btn-secondary" data-action="open-login-url">Open in Browser</button>
-            <button type="button" class="rg-btn-secondary" data-action="cancel-agy-login">Cancel</button>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input
-              type="text"
-              id="agy-login-code-input"
-              class="rg-input-field"
-              style="flex:1;min-width:220px"
-              placeholder="Paste authorization code or callback URL here..."
-              value="${escapeHtml(authUi.codeDraft)}"
-            />
-            <button type="button" class="rg-btn-primary" data-action="submit-agy-login"${authUi.busy ? " disabled" : ""}>
-              ${authUi.busy ? "Verifying..." : "Verify & Save"}
-            </button>
-          </div>
-        `
-            : `
-          <button type="button" class="rg-btn-primary" data-action="start-agy-login"${authUi?.busy ? " disabled" : ""}>
-            ${authUi?.busy ? "Generating Login Link..." : "Generate Login Link (No Auto-Firefox)"}
-          </button>
-        `
-        }
-        ${
-          authUi?.error
-            ? `<div style="margin-top:8px;font-size:12px;color:var(--accent-red)">${escapeHtml(authUi.error)}</div>`
-            : ""
-        }
+        </div>
       </div>
     `
       : "";
@@ -249,7 +273,7 @@ export function renderChatAreaHtml(
       <div class="rg-breadcrumb">
         ${
           state.sidebarCollapsed
-            ? `<button type="button" class="rg-icon-btn" data-action="toggle-sidebar" title="Expand sidebar (Ctrl+B)">◧</button>`
+            ? `<button type="button" class="rg-icon-btn" data-action="toggle-sidebar" title="Expand sidebar (Ctrl+B)">${ICONS.panelLeft}</button>`
             : ""
         }
         <span class="rg-breadcrumb-proj">${escapeHtml(breadcrumbProj)}</span>
@@ -259,15 +283,16 @@ export function renderChatAreaHtml(
       <div class="rg-header-actions">
         ${
           showDiffButton
-            ? `<button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Files Changed (Git Diff)">◨</button>`
+            ? `<button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Files Changed (Git Diff)">${ICONS.panelRight}</button>`
             : ""
         }
       </div>
     </div>
 
+    ${stickyTopCard}
+
     <div class="rg-chat-scroll" id="chat-scroll-container">
       <div class="rg-chat-column">
-        ${missingCliCard}
         ${bodyHtml}
         ${errorBanner}
       </div>

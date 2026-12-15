@@ -505,5 +505,12 @@ describe("RustGravity Antigravity 2.0 UI", () => {
 
     expect(client.completeAgyLogin).toHaveBeenCalledWith("4/mock-oauth-code");
     expect(root.textContent).not.toContain("One-Time Google Sign-In");
+    // The intercepted prompt must automatically dispatch once sign-in completes!
+    expect(client.sendChatMessage).toHaveBeenCalledWith(
+      "conv-1",
+      "Hello from Nyarch",
+    );
+    // Verify zero emojis exist anywhere in the rendered DOM text
+    expect(/[\u{1F300}-\u{1FAFF}]/u.test(root.textContent || "")).toBe(false);
   });
 });

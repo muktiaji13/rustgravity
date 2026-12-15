@@ -1,7 +1,7 @@
 {
   "name": "rustgravity",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Unofficial lightweight desktop UI client for Google Antigravity CLI (agy)",
   "type": "module",
   "scripts": {

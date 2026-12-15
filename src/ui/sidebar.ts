@@ -1,6 +1,7 @@
 import { escapeHtml } from "../markdown";
 import { type AppState, formatRelativeAge } from "../state";
 import type { ConversationMeta, Project } from "../types";
+import { ICONS } from "./icons";
 
 function renderConversationRow(
   conv: ConversationMeta,
@@ -11,7 +12,7 @@ function renderConversationRow(
   const age = formatRelativeAge(conv.updated_at_ms);
   const pinLabel = conv.pinned ? "Unpin" : "Pin";
   const sub = projectBadge
-    ? `<div class="rg-conv-sub">📁 ${escapeHtml(projectBadge)}</div>`
+    ? `<div class="rg-conv-sub" style="display:flex;align-items:center;gap:4px">${ICONS.folder}<span>${escapeHtml(projectBadge)}</span></div>`
     : "";
 
   return `
@@ -23,16 +24,19 @@ function renderConversationRow(
       <div class="rg-conv-meta">
         <span class="rg-conv-age">${escapeHtml(age)}</span>
         <span class="rg-conv-actions">
-          <button type="button" class="rg-mini-btn" data-action="pin-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="${pinLabel}">${conv.pinned ? "★" : "☆"}</button>
-          <button type="button" class="rg-mini-btn" data-action="rename-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="Rename">✎</button>
-          <button type="button" class="rg-mini-btn" data-action="delete-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="Delete">✕</button>
+          <button type="button" class="rg-mini-btn" data-action="pin-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="${pinLabel}">${conv.pinned ? ICONS.starFilled : ICONS.star}</button>
+          <button type="button" class="rg-mini-btn" data-action="rename-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="Rename">${ICONS.edit}</button>
+          <button type="button" class="rg-mini-btn" data-action="delete-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="Delete">${ICONS.close}</button>
         </span>
       </div>
     </div>
   `;
 }
 
-export function renderSidebarHtml(state: AppState): string {
+export function renderSidebarHtml(
+  state: AppState,
+  collapsedProjects: Record<string, boolean> = {},
+): string {
   const query = state.searchQuery.trim().toLowerCase();
   const projectMap = new Map<string, Project>(
     state.projects.map((p) => [p.id, p]),
@@ -68,18 +72,28 @@ export function renderSidebarHtml(state: AppState): string {
     .map((proj) => {
       const convs = filteredConvs.filter((c) => c.project_id === proj.id);
       const activeProj = state.activeProjectId === proj.id ? " is-active" : "";
+      const isCollapsed = !query && Boolean(collapsedProjects[proj.id]);
       return `
         <div class="rg-project-group">
           <div class="rg-project-row${activeProj}">
+            <button type="button" class="rg-mini-btn" data-action="toggle-project-collapse" data-project-id="${escapeHtml(proj.id)}" title="${isCollapsed ? "Expand" : "Collapse"}">
+              ${isCollapsed ? ICONS.chevronRight : ICONS.chevronDown}
+            </button>
             <button type="button" class="rg-project-label" data-action="select-project" data-project-id="${escapeHtml(proj.id)}" title="${escapeHtml(proj.path)}">
-              <span>📁</span>
+              ${ICONS.folder}
               <span>${escapeHtml(proj.name)}</span>
             </button>
-            <button type="button" class="rg-mini-btn" data-action="new-project-conv" data-project-id="${escapeHtml(proj.id)}" title="New chat in ${escapeHtml(proj.name)}">+</button>
+            <button type="button" class="rg-mini-btn" data-action="new-project-conv" data-project-id="${escapeHtml(proj.id)}" title="New chat in ${escapeHtml(proj.name)}">${ICONS.plus}</button>
           </div>
-          ${convs
-            .map((c) => renderConversationRow(c, state.activeConversationId, null))
-            .join("")}
+          ${
+            isCollapsed
+              ? ""
+              : convs
+                  .map((c) =>
+                    renderConversationRow(c, state.activeConversationId, null),
+                  )
+                  .join("")
+          }
         </div>
       `;
     })
@@ -104,10 +118,10 @@ export function renderSidebarHtml(state: AppState): string {
             <span class="rg-logo-glyph">A</span>
             <span>RustGravity</span>
           </span>
-          <button type="button" class="rg-icon-btn" data-action="toggle-sidebar" title="Collapse sidebar (Ctrl+B)">◧</button>
+          <button type="button" class="rg-icon-btn" data-action="toggle-sidebar" title="Collapse sidebar (Ctrl+B)">${ICONS.panelLeft}</button>
         </div>
         <button type="button" class="rg-new-conv-btn" data-action="new-conversation">
-          <span>＋</span>
+          ${ICONS.plus}
           <span>New Conversation</span>
         </button>
         <input
@@ -127,11 +141,11 @@ export function renderSidebarHtml(state: AppState): string {
 
         <div class="rg-section-header">
           <span>Projects</span>
-          <button type="button" class="rg-icon-btn" data-action="add-project" title="Add Project Folder">📁+</button>
+          <button type="button" class="rg-icon-btn" data-action="add-project" title="Add Project Folder">${ICONS.folderPlus}</button>
         </div>
         ${
           projectsHtml ||
-          `<div style="padding:4px 10px;font-size:11.5px;color:var(--text-muted)">Click 📁+ to add a workspace folder</div>`
+          `<div style="padding:4px 10px;font-size:11.5px;color:var(--text-muted)">Click Add Project above to register a workspace folder</div>`
         }
 
         ${ungroupedHtml}
@@ -139,7 +153,7 @@ export function renderSidebarHtml(state: AppState): string {
 
       <div class="rg-sidebar-footer">
         <button type="button" class="rg-settings-trigger" data-action="open-settings">
-          <span>⚙</span>
+          ${ICONS.settings}
           <span>Settings</span>
         </button>
       </div>

@@ -1,5 +1,6 @@
 import { escapeHtml } from "../markdown";
 import type { AppState } from "../state";
+import { ICONS } from "./icons";
 
 export function renderDiffDrawerHtml(
   state: AppState,
@@ -56,8 +57,8 @@ export function renderDiffDrawerHtml(
       <div class="rg-drawer-header">
         <span>Files Changed</span>
         <div style="display:flex;gap:4px">
-          <button type="button" class="rg-icon-btn" data-action="refresh-diff" title="Refresh Git Status">↻</button>
-          <button type="button" class="rg-icon-btn" data-action="toggle-diff-drawer" title="Close panel">✕</button>
+          <button type="button" class="rg-icon-btn" data-action="refresh-diff" title="Refresh Git Status">${ICONS.refresh}</button>
+          <button type="button" class="rg-icon-btn" data-action="toggle-diff-drawer" title="Close panel">${ICONS.close}</button>
         </div>
       </div>
       ${bodyHtml}

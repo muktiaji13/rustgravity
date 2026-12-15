@@ -1,6 +1,7 @@
 import { escapeHtml } from "../markdown";
 import type { AppState, SettingsTab } from "../state";
 import { MODE_OPTIONS } from "./composer";
+import { ICONS } from "./icons";
 
 export interface SettingsAuxOutput {
   usageText: string;
@@ -42,7 +43,7 @@ export function renderSettingsModalHtml(
           data-action="set-layout"
           data-layout="knowledge-work"
         >
-          <div class="rg-layout-card-title">💼 Knowledge Work</div>
+          <div class="rg-layout-card-title" style="display:flex;align-items:center;gap:7px">${ICONS.book}<span>Knowledge Work</span></div>
           <div class="rg-layout-card-desc">Simplified 2-panel interface for research, writing, and everyday tasks.</div>
         </button>
         <button
@@ -51,7 +52,7 @@ export function renderSettingsModalHtml(
           data-action="set-layout"
           data-layout="software-engineering"
         >
-          <div class="rg-layout-card-title">🛠 Software Engineering</div>
+          <div class="rg-layout-card-title" style="display:flex;align-items:center;gap:7px">${ICONS.code}<span>Software Engineering</span></div>
           <div class="rg-layout-card-desc">Full developer interface with Git Files Changed drawer and workspace tools.</div>
         </button>
       </div>
@@ -63,7 +64,7 @@ export function renderSettingsModalHtml(
             <div style="font-weight:500">This computer (Default Mode)</div>
             <div style="font-size:11.5px;color:var(--text-muted)">Controls default permission policy for new conversations.</div>
           </div>
-          <select id="settings-default-mode" class="rg-select-pill" style="background:var(--bg-pill)">
+          <select id="settings-default-mode" class="rg-select-pill" style="background-color:var(--bg-pill)">
             ${modeOpts}
           </select>
         </div>
@@ -135,20 +136,20 @@ export function renderSettingsModalHtml(
     contentHtml = `
       <h2 style="margin:0 0 6px;font-size:18px">Models &amp; Quota</h2>
       <p style="margin:0 0 16px;color:var(--text-muted);font-size:12.5px">
-        Models discovered directly from your authenticated <code>agy</code> CLI.
+        Models discovered from your authenticated <code>agy</code> CLI plus local token consumption analytics.
       </p>
       <div class="rg-settings-group">
         <div class="rg-settings-row">
           <div>Default Model</div>
-          <select id="settings-default-model" class="rg-select-pill" style="background:var(--bg-pill)">${modelOpts}</select>
+          <select id="settings-default-model" class="rg-select-pill" style="background-color:var(--bg-pill)">${modelOpts}</select>
         </div>
         <div class="rg-settings-row">
           <div>Refresh Catalog from <code>agy models</code></div>
           <button type="button" class="rg-btn-secondary" data-action="refresh-models">Refresh Models</button>
         </div>
         <div class="rg-settings-row">
-          <div>Account Quota (<code>agy usage</code>)</div>
-          <button type="button" class="rg-btn-secondary" data-action="check-usage">Check Usage</button>
+          <div>Quota &amp; Local Token Usage (<code>agy usage</code>)</div>
+          <button type="button" class="rg-btn-primary" data-action="check-usage">Check Quota &amp; Tokens</button>
         </div>
       </div>
       ${
@@ -214,7 +215,7 @@ export function renderSettingsModalHtml(
         Manage registered workspace directories. Removing a project preserves its chat transcripts.
       </p>
       <div style="margin-bottom:12px">
-        <button type="button" class="rg-btn-primary" data-action="add-project">+ Add Project Folder</button>
+        <button type="button" class="rg-btn-primary" data-action="add-project">${ICONS.plus} <span>Add Project Folder</span></button>
       </div>
       <div class="rg-settings-group">
         ${rows || `<div class="rg-settings-row"><span style="color:var(--text-muted)">No projects registered yet.</span></div>`}
@@ -225,7 +226,7 @@ export function renderSettingsModalHtml(
       <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
       <div class="rg-settings-group" style="padding:14px 16px">
         <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-          RustGravity v0.1.0 — Unofficial Desktop UI for Google Antigravity CLI
+          RustGravity v0.1.3 - Unofficial Desktop UI for Google Antigravity CLI
         </div>
         <p style="margin:6px 0;color:var(--text-secondary)">
           Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (MuktOS / BANYUX / Nyarch) and Windows.
@@ -255,7 +256,7 @@ export function renderSettingsModalHtml(
           </div>
         </nav>
         <div class="rg-modal-body">
-          <button type="button" class="rg-icon-btn rg-modal-close" data-action="close-settings" title="Close (Esc)">✕</button>
+          <button type="button" class="rg-icon-btn rg-modal-close" data-action="close-settings" title="Close (Esc)">${ICONS.close}</button>
           ${contentHtml}
         </div>
       </div>

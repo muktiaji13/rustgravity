@@ -188,3 +188,16 @@ pub struct RemoteControlStatus {
     pub running: bool,
     pub raw_output: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFileChange {
+    pub status: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiffSummary {
+    pub files: Vec<GitFileChange>,
+    pub diff_text: String,
+    pub is_git_repo: bool,
+}

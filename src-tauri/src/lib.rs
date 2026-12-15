@@ -1,6 +1,8 @@
 pub mod agy_cli;
 pub mod models;
+pub mod protocol;
 pub mod storage;
+pub mod workspace;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

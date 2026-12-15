@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR"
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 TARGET_DIR="${CARGO_TARGET_DIR:-/mnt/hdd/home/mukti/.cache/rustgravity-build/target}"
 OUT_DIR="/mnt/hdd/home/mukti/.cache/rustgravity-build/release-assets"
 if [ ! -d "/mnt/hdd/home/mukti" ]; then
@@ -12,9 +12,9 @@ if [ ! -d "/mnt/hdd/home/mukti" ]; then
 fi
 
 BIN_SRC="$TARGET_DIR/release/rustgravity"
-if [ ! -f "$BIN_SRC" ]; then
+if [ "${SKIP_BUILD:-0}" != "1" ] || [ ! -f "$BIN_SRC" ]; then
   ./scripts/env-hdd.sh npm run build
-  ./scripts/env-hdd.sh cargo build --release --manifest-path src-tauri/Cargo.toml
+  ./scripts/env-hdd.sh cargo build --offline --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 fi
 
 rm -rf "$OUT_DIR"

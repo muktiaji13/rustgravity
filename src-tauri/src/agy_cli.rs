@@ -176,6 +176,9 @@ pub fn locate_agy_binary(explicit_path: Option<&str>) -> Option<PathBuf> {
         if let Some(local_app) = dirs::data_local_dir() {
             well_known.push(local_app.join("Programs").join("agy").join("agy.exe"));
         }
+    } else {
+        well_known.push(PathBuf::from("/usr/local/bin/agy"));
+        well_known.push(PathBuf::from("/usr/bin/agy"));
     }
 
     well_known.into_iter().find(|p| p.is_file())
@@ -349,17 +352,11 @@ mod tests {
     #[tokio::test]
     async fn test_fetch_models_caches_and_falls_back() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = tmp.path().join("fake-agy.sh");
-        std::fs::write(
-            &fake,
-            b"#!/bin/sh\necho 'gemini-4-neon-low   Gemini 4 Neon (Low)'\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let fake = crate::test_support::compile_mock_agy(
+            tmp.path(),
+            "fake_agy_models",
+            r#"fn main() { println!("gemini-4-neon-low   Gemini 4 Neon (Low)"); }"#,
+        );
         let res = fetch_models(fake.to_str(), tmp.path()).await;
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].id, "gemini-4-neon-low");
@@ -369,17 +366,15 @@ mod tests {
     #[tokio::test]
     async fn test_nonzero_exit_returns_err_and_fast_bootstrap_skips_subprocess() {
         let tmp = tempfile::tempdir().unwrap();
-        let fail_agy = tmp.path().join("fail-agy.sh");
-        std::fs::write(
-            &fail_agy,
-            b"#!/bin/sh\necho 'spinner fragment'\necho 'fatal auth error' >&2\nexit 1\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fail_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let fail_agy = crate::test_support::compile_mock_agy(
+            tmp.path(),
+            "fail_agy_auth",
+            r#"fn main() {
+                println!("spinner fragment");
+                eprintln!("fatal auth error");
+                std::process::exit(1);
+            }"#,
+        );
 
         let err = fetch_usage(fail_agy.to_str()).await.unwrap_err();
         assert!(err.contains("fatal auth error"));

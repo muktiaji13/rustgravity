@@ -1,10 +1,13 @@
 [package]
 name = "rustgravity"
-version = "0.1.0"
+version = "0.1.1"
 description = "Unofficial lightweight desktop UI client for Google Antigravity CLI (agy)"
 authors = ["Mukti"]
 license = "GPL-3.0-or-later"
 edition = "2021"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
 name = "rustgravity_lib"

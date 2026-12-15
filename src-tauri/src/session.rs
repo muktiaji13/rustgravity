@@ -798,17 +798,23 @@ mod tests {
     #[tokio::test]
     async fn test_warm_session_handles_two_turns_without_respawn() {
         let dir = tempdir().unwrap();
-        let fake_agy = dir.path().join("fake-agy.sh");
-        std::fs::write(
-            &fake_agy,
-            "#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"agy-123\",\"init\":{}}'\nwhile IFS= read -r line; do\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"ok\"}}'\n  echo '{\"event\":\"result\",\"result\":{\"conversation_id\":\"agy-123\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\ndone\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let fake_agy = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_warm",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    writeln!(out, "{{\"event\":\"init\",\"conversation_id\":\"agy-123\",\"init\":{{}}}}").unwrap();
+    out.flush().unwrap();
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        if line.is_err() { break; }
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"ok\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-123\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+}"#,
+        );
 
         let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
         let mut settings = store.load_settings().unwrap();
@@ -858,13 +864,11 @@ mod tests {
     #[tokio::test]
     async fn test_unexpected_child_exit_emits_error_and_unlocks_turn() {
         let dir = tempdir().unwrap();
-        let crash_agy = dir.path().join("crash-agy.sh");
-        std::fs::write(&crash_agy, "#!/bin/sh\nexit 1\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&crash_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let crash_agy = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "crash_agy",
+            r#"fn main() { std::process::exit(1); }"#,
+        );
         let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
         let mut s = store.load_settings().unwrap();
         s.agy_path = Some(crash_agy.to_string_lossy().to_string());
@@ -932,17 +936,30 @@ mod tests {
     #[tokio::test]
     async fn test_immediate_interrupt_replaces_active_turn_and_finalizes_steps_and_emits_meta() {
         let dir = tempdir().unwrap();
-        let script = dir.path().join("slow-then-fast-agy.sh");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"agy-imm\",\"init\":{}}'\nIFS= read -r first_line\nif echo \"$first_line\" | grep -q 'SLOW'; then\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"hmm\"}}'\n  sleep 10\nelse\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"quick\"}}'\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"thinking\"}}'\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Done!\"}}'\n  echo '{\"event\":\"result\",\"result\":{\"conversation_id\":\"agy-imm\",\"status\":\"SUCCESS\",\"response\":\"Done!\"}}'\nfi\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "slow_then_fast_agy",
+            r#"use std::io::{self, BufRead, Write};
+use std::time::Duration;
+fn main() {
+    let mut out = io::stdout();
+    writeln!(out, "{{\"event\":\"init\",\"conversation_id\":\"agy-imm\",\"init\":{{}}}}").unwrap();
+    out.flush().unwrap();
+    let mut first_line = String::new();
+    let _ = io::stdin().lock().read_line(&mut first_line);
+    if first_line.contains("SLOW") {
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"hmm\"}}}}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+    } else {
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"quick\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"thinking\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Done!\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-imm\",\"status\":\"SUCCESS\",\"response\":\"Done!\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+}"#,
+        );
 
         let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
         let mut s = store.load_settings().unwrap();

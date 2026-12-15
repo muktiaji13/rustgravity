@@ -7,8 +7,8 @@ cd "$REPO_DIR"
 echo "[1/3] Building frontend production bundle..."
 ./scripts/env-hdd.sh npm run build
 
-echo "[2/3] Compiling optimized release binary on HDD..."
-./scripts/env-hdd.sh cargo build --offline --release --manifest-path src-tauri/Cargo.toml
+echo "[2/3] Compiling optimized release binary on HDD (with embedded custom-protocol assets)..."
+./scripts/env-hdd.sh cargo build --offline --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
 TARGET_DIR="${CARGO_TARGET_DIR:-/mnt/hdd/home/mukti/.cache/rustgravity-build/target}"
 if [ ! -f "$TARGET_DIR/release/rustgravity" ] && [ -f "$REPO_DIR/src-tauri/target/release/rustgravity" ]; then

@@ -1144,36 +1144,38 @@ pub fn inspect_conversation_overview(
             ) else {
                 continue;
             };
-            if let Ok(mut stmt) = conn.prepare(
+            let Ok(mut stmt) = conn.prepare(
                 "SELECT conversation_id, title, agent_name, status, last_modified_time
                  FROM conversation_summaries
                  WHERE parent_conversation_id = ?1 AND killed = 0
                  ORDER BY last_modified_time DESC LIMIT 40",
-            ) {
-                if let Ok(rows) = stmt.query_map([agy_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1).unwrap_or_default(),
-                        row.get::<_, String>(2).unwrap_or_default(),
-                        row.get::<_, String>(3).unwrap_or_default(),
-                        row.get::<_, String>(4).unwrap_or_default(),
-                    ))
-                }) {
-                    for (cid, title, agent_name, status, last_mod) in rows.flatten() {
-                        let ts_ms = parse_timestamp_ms(&last_mod).unwrap_or(0);
-                        subagent_map.entry(cid.clone()).or_insert(SubagentSummaryItem {
-                            conversation_id: cid,
-                            title: if title.trim().is_empty() {
-                                "Subagent".to_string()
-                            } else {
-                                title
-                            },
-                            agent_name,
-                            status,
-                            updated_at_ms: ts_ms,
-                        });
-                    }
-                }
+            ) else {
+                continue;
+            };
+            let Ok(rows) = stmt.query_map([agy_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1).unwrap_or_default(),
+                    row.get::<_, String>(2).unwrap_or_default(),
+                    row.get::<_, String>(3).unwrap_or_default(),
+                    row.get::<_, String>(4).unwrap_or_default(),
+                ))
+            }) else {
+                continue;
+            };
+            for (cid, title, agent_name, status, last_mod) in rows.flatten() {
+                let ts_ms = parse_timestamp_ms(&last_mod).unwrap_or(0);
+                subagent_map.entry(cid.clone()).or_insert(SubagentSummaryItem {
+                    conversation_id: cid,
+                    title: if title.trim().is_empty() {
+                        "Subagent".to_string()
+                    } else {
+                        title
+                    },
+                    agent_name,
+                    status,
+                    updated_at_ms: ts_ms,
+                });
             }
         }
     }

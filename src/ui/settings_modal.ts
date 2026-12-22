@@ -233,7 +233,7 @@ export function renderSettingsModalHtml(
       <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
       <div class="rg-settings-group" style="padding:14px 16px">
         <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-          RustGravity v0.1.3 - Unofficial Desktop UI for Google Antigravity CLI
+          RustGravity v0.1.4 - Unofficial Desktop UI for Google Antigravity CLI
         </div>
         <p style="margin:6px 0;color:var(--text-secondary)">
           Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (MuktOS / Nyarch / Ubuntu / Debian) and Windows.

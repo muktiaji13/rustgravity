@@ -19,6 +19,7 @@ jobs:
             bundle_files: |
               src-tauri/target/release/bundle/deb/*.deb
               src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/rustgravity-*-linux-x86_64.tar.gz
           - platform: windows-latest
             target_args: "--bundles nsis,msi"
             bundle_files: |
@@ -70,8 +71,42 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npx tauri build ${{ matrix.target_args }}
 
+      - name: Package portable Linux .tar.gz archive
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          STAGE="src-tauri/target/release/bundle/rustgravity-${VER}-linux-x86_64"
+          mkdir -p "$STAGE"
+          install -m 0755 src-tauri/target/release/rustgravity "$STAGE/rustgravity"
+          install -m 0644 src-tauri/icons/icon.png "$STAGE/rustgravity.png"
+          install -m 0644 LICENSE "$STAGE/LICENSE"
+          install -m 0644 README.md "$STAGE/README.md"
+          tar -C src-tauri/target/release/bundle -czf "src-tauri/target/release/bundle/rustgravity-${VER}-linux-x86_64.tar.gz" "rustgravity-${VER}-linux-x86_64"
+
       - name: Upload installers to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           overwrite_files: true
           files: ${{ matrix.bundle_files }}
+
+  publish-checksums:
+    needs: release-bundles
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Generate and upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist-sums
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --dir dist-sums --clobber
+          (
+            cd dist-sums
+            rm -f SHA256SUMS.txt
+            sha256sum * > SHA256SUMS.txt
+          )
+      - name: Upload SHA256SUMS.txt to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          overwrite_files: true
+          files: dist-sums/SHA256SUMS.txt

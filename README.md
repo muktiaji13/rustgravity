@@ -9,9 +9,9 @@ Built with **Rust + Tauri v2** and a zero-framework Vanilla TypeScript dark matt
 [![Latest Release](https://img.shields.io/github/v/release/muktiaji13/rustgravity?style=flat-square&color=3b82f6&label=release)](https://github.com/muktiaji13/rustgravity/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-22c55e?style=flat-square)](LICENSE)
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
-[![Website](https://img.shields.io/badge/website-GitHub%20Pages-0ea5e9?style=flat-square)](https://rustdesk.mukutist.my.id/)
+[![Website](https://img.shields.io/badge/website-GitHub%20Pages-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Website**](https://rustdesk.mukutist.my.id/) · [**Download v0.1.3**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Features**](#features) · [**Install**](#download--install) · [**Build from Source**](#build-from-source) · [**FAQ**](#faq)
+[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.1.3**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Features**](#features) · [**Install**](#download--install) · [**Build from Source**](#build-from-source) · [**FAQ**](#faq)
 
 <br/>
 
@@ -157,7 +157,7 @@ RustGravity exposes four execution modes in the composer (**Request Review**, **
 
 ## Project Links
 
-- **Landing Page (GitHub Pages):** [https://rustdesk.mukutist.my.id/](https://rustdesk.mukutist.my.id/)
+- **Landing Page (GitHub Pages):** [https://rustgravity.mukutist.my.id/](https://rustgravity.mukutist.my.id/)
 - **Source Repository:** [https://github.com/muktiaji13/rustgravity](https://github.com/muktiaji13/rustgravity)
 - **Releases & Changelog:** [https://github.com/muktiaji13/rustgravity/releases](https://github.com/muktiaji13/rustgravity/releases)
 - **Report Issues:** [https://github.com/muktiaji13/rustgravity/issues](https://github.com/muktiaji13/rustgravity/issues)

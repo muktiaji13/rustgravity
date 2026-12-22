@@ -1,14 +1,17 @@
 use crate::agy_cli::configure_no_window;
-use crate::models::{GitDiffSummary, GitFileChange};
+use crate::models::{FilePreviewContent, GitDiffSummary, GitFileChange};
 use ignore::WalkBuilder;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 const MAX_WORKSPACE_FILES_HARD_CAP: usize = 2000;
 const MAX_DIFF_BYTES: usize = 128 * 1024;
+const MAX_FILE_PREVIEW_BYTES: usize = 256 * 1024;
 const WORKSPACE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 fn workspace_files_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, Vec<String>)>> {
@@ -176,6 +179,63 @@ pub async fn inspect_git_changes(
     })
 }
 
+pub fn read_workspace_file_preview(root: &Path, rel_path: &str) -> Result<FilePreviewContent, String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+    let rel = Path::new(trimmed);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Unsafe relative file path rejected: {trimmed}"));
+            }
+        }
+    }
+
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| format!("Failed resolving workspace root: {e}"))?;
+    let canon_target = fs::canonicalize(canon_root.join(rel))
+        .map_err(|e| format!("File not found ({trimmed}): {e}"))?;
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Err(format!("File access outside workspace rejected: {trimmed}"));
+    }
+
+    let size_bytes = fs::metadata(&canon_target).map(|m| m.len()).unwrap_or(0);
+    let file = File::open(&canon_target)
+        .map_err(|e| format!("Failed opening {trimmed}: {e}"))?;
+    let mut buf = Vec::with_capacity(MAX_FILE_PREVIEW_BYTES.min(size_bytes as usize + 1));
+    file.take((MAX_FILE_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {trimmed}: {e}"))?;
+
+    let truncated = buf.len() > MAX_FILE_PREVIEW_BYTES;
+    if truncated {
+        buf.truncate(MAX_FILE_PREVIEW_BYTES);
+    }
+    if buf.iter().take(4096).any(|&b| b == 0) {
+        return Ok(FilePreviewContent {
+            path: trimmed.to_string(),
+            content: "[Binary file preview omitted]".to_string(),
+            truncated: false,
+            size_bytes,
+        });
+    }
+
+    let mut content = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        content.push_str("\n\n... [Preview truncated at 256 KiB] ...");
+    }
+
+    Ok(FilePreviewContent {
+        path: trimmed.to_string(),
+        content,
+        truncated,
+        size_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +311,20 @@ mod tests {
         let summary = inspect_git_changes(repo.path(), Some("new.txt")).await.unwrap();
         assert!(summary.files.iter().any(|f| f.path == "new.txt"));
         assert!(summary.diff_text.contains("+staged-line2"));
+    }
+
+    #[test]
+    fn test_read_workspace_file_preview_reads_file_and_blocks_traversal() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/hello.txt"), "line1\nline2\n").unwrap();
+
+        let ok = read_workspace_file_preview(dir.path(), "src/hello.txt").unwrap();
+        assert_eq!(ok.path, "src/hello.txt");
+        assert!(ok.content.contains("line2"));
+        assert!(!ok.truncated);
+
+        assert!(read_workspace_file_preview(dir.path(), "../etc/passwd").is_err());
+        assert!(read_workspace_file_preview(dir.path(), "/etc/passwd").is_err());
     }
 }

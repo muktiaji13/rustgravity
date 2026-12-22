@@ -1,19 +1,22 @@
 use crate::agy_cli::{
     check_agy_health, check_agy_health_fast, fetch_models, fetch_usage_snapshot,
-    load_cached_or_fallback_models, load_cached_usage, manage_remote_control,
-    run_conversations_maintenance, AgyLoginManager,
+    load_cached_or_fallback_models, load_cached_usage, logout_agy, manage_remote_control,
+    run_conversations_maintenance, toggle_agy_plugin, AgyLoginManager, SleepInhibitorManager,
 };
 use crate::antigravity_sync::{
-    discover_gemini_dirs, load_brain_transcript_from_dirs, summarize_local_token_usage,
-    sync_local_antigravity_state,
+    compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
+    load_brain_transcript_from_dirs, read_brain_item_preview, scan_customizations,
+    summarize_local_token_usage, sync_local_antigravity_state,
 };
 use crate::models::{
-    AgyHealth, AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary,
-    ModelEntry, Project, QuotaSnapshot, RemoteControlStatus, SyncStateResult, Transcript,
+    AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
+    CustomizationsSnapshot, ExecutionMode, FilePreviewContent, GitDiffSummary, ModelEntry,
+    Project, QuotaSnapshot, RemoteControlStatus, SyncStateResult, TokenAnalyticsSnapshot,
+    Transcript,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
-use crate::workspace::{inspect_git_changes, list_workspace_files};
+use crate::workspace::{inspect_git_changes, list_workspace_files, read_workspace_file_preview};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
@@ -22,6 +25,7 @@ pub struct AppContext {
     pub storage: Arc<Storage>,
     pub sessions: SessionManager,
     pub login: AgyLoginManager,
+    pub sleep_inhibitor: SleepInhibitorManager,
 }
 
 #[tauri::command]
@@ -34,6 +38,7 @@ pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<Bootstrap
     }
 
     let settings = ctx.storage.load_settings()?;
+    ctx.sleep_inhibitor.apply(settings.prevent_sleep).await;
     let projects = ctx.storage.list_projects()?;
     let conversations = ctx.storage.list_conversations()?;
     let agy_health = check_agy_health_fast(settings.agy_path.as_deref());
@@ -103,6 +108,7 @@ pub async fn save_app_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     ctx.storage.save_settings(&settings)?;
+    ctx.sleep_inhibitor.apply(settings.prevent_sleep).await;
     ctx.storage.load_settings()
 }
 
@@ -228,6 +234,10 @@ pub async fn prewarm_session_cmd(
     ctx: State<'_, AppContext>,
     local_id: String,
 ) -> Result<(), String> {
+    let settings = ctx.storage.load_settings()?;
+    if !settings.auto_prewarm {
+        return Ok(());
+    }
     ctx.sessions.prewarm(local_id).await
 }
 
@@ -360,6 +370,98 @@ pub async fn conversations_maintenance_cmd(
 ) -> Result<String, String> {
     let settings = ctx.storage.load_settings()?;
     run_conversations_maintenance(settings.agy_path.as_deref(), &action).await
+}
+
+#[tauri::command]
+pub async fn logout_agy_cmd(ctx: State<'_, AppContext>) -> Result<AgyHealth, String> {
+    let settings = ctx.storage.load_settings()?;
+    logout_agy(settings.agy_path.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn get_token_analytics_cmd() -> Result<TokenAnalyticsSnapshot, String> {
+    tokio::task::spawn_blocking(|| compute_local_token_analytics(&discover_gemini_dirs()))
+        .await
+        .map_err(|e| format!("Token analytics task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_customizations_cmd(
+    force_refresh: Option<bool>,
+) -> Result<CustomizationsSnapshot, String> {
+    let force = force_refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || scan_customizations(&discover_gemini_dirs(), force))
+        .await
+        .map_err(|e| format!("Customizations scan failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn toggle_agy_plugin_cmd(
+    ctx: State<'_, AppContext>,
+    plugin_name: String,
+    enabled: bool,
+) -> Result<CustomizationsSnapshot, String> {
+    let settings = ctx.storage.load_settings()?;
+    toggle_agy_plugin(settings.agy_path.as_deref(), &plugin_name, enabled).await?;
+    tokio::task::spawn_blocking(|| scan_customizations(&discover_gemini_dirs(), true))
+        .await
+        .map_err(|e| format!("Customizations refresh failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn clear_local_caches_cmd(ctx: State<'_, AppContext>) -> Result<(), String> {
+    ctx.storage.clear_ui_caches()
+}
+
+#[tauri::command]
+pub async fn get_conversation_overview_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+) -> Result<ConversationOverview, String> {
+    let agy_id = ctx
+        .storage
+        .get_conversation(&local_id)?
+        .and_then(|c| c.agy_conversation_id);
+    let Some(id) = agy_id else {
+        return Ok(ConversationOverview::default());
+    };
+    tokio::task::spawn_blocking(move || inspect_conversation_overview(&discover_gemini_dirs(), &id))
+        .await
+        .map_err(|e| format!("Overview inspection failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn read_conversation_brain_item_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+    kind: String,
+    filename: String,
+) -> Result<FilePreviewContent, String> {
+    let agy_id = ctx
+        .storage
+        .get_conversation(&local_id)?
+        .and_then(|c| c.agy_conversation_id)
+        .ok_or_else(|| "Conversation has no bound brain directory".to_string())?;
+    tokio::task::spawn_blocking(move || {
+        read_brain_item_preview(&discover_gemini_dirs(), &agy_id, &kind, &filename)
+    })
+    .await
+    .map_err(|e| format!("Brain item preview failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_project_file_cmd(
+    ctx: State<'_, AppContext>,
+    project_id: Option<String>,
+    rel_path: String,
+) -> Result<FilePreviewContent, String> {
+    let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) else {
+        return Err("Select a workspace project to preview files".to_string());
+    };
+    let root = resolve_project_root(&ctx.storage, Some(&pid))?;
+    tokio::task::spawn_blocking(move || read_workspace_file_preview(&root, &rel_path))
+        .await
+        .map_err(|e| format!("File preview failed: {e}"))?
 }
 
 fn resolve_project_root(storage: &Storage, project_id: Option<&str>) -> Result<PathBuf, String> {

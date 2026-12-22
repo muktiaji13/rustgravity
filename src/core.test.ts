@@ -9,6 +9,11 @@ import {
   onTurnFinishedDequeue,
   submitComposerPrompt,
 } from "./state";
+import {
+  formatTokenAnalyticsMarkdownTable,
+  parseTokenAnalyticsFromRawText,
+} from "./ui/token_analytics";
+import { THEME_PRESETS } from "./ui/theme_audio";
 
 describe("renderSafeMarkdown", () => {
   it("test_sanitizes_xss_payloads_while_preserving_fenced_code", () => {
@@ -95,5 +100,33 @@ describe("Queue mode reducer", () => {
     expect(d1.dispatchNext).toBe("follow up 1");
     expect(d1.nextState.inFlightByConv["c1"]).toBe(true);
     expect(d1.nextState.queuedPromptsByConv["c1"]).toEqual(["follow up 2"]);
+  });
+});
+
+describe("Token Analytics parser and theme presets", () => {
+  it("parses raw agy usage text into structured 24h, all-time, and Top Models rows", () => {
+    const raw = [
+      "=== Server Account Quota (agy usage) ===",
+      "Gemini Models\tWeekly Limit Remaining\t63%\t2026-12-26T22:01:42Z",
+      "",
+      "=== Local Token Usage (from ~/.gemini transcripts) ===",
+      "Last 24h : 11,233,862 input | 935,830 output | 127,471,991 cache_read (12,169,692 direct I/O)",
+      "All-Time : 204,383,666 input | 23,323,419 output | 3,672,565,192 cache_read (227,707,085 direct I/O)",
+      "Top Models (Direct Input + Output):",
+      "  gemini-4-carbon-high             in:  74,156,182 | out: 10,063,232 | cache: 1,772,562,444",
+      "  gemini-4-hydrogen-xhigh          in:  64,295,824 | out:  6,652,140 | cache: 1,022,552,269",
+    ].join("\n");
+
+    const parsed = parseTokenAnalyticsFromRawText(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.last_24h.input_tokens).toBe(11_233_862);
+    expect(parsed!.last_24h.direct_io_tokens).toBe(12_169_692);
+    expect(parsed!.all_time.cache_read_tokens).toBe(3_672_565_192);
+    expect(parsed!.models).toHaveLength(2);
+    expect(parsed!.models[0].model).toBe("gemini-4-carbon-high");
+    expect(parsed!.models[0].direct_io_tokens).toBe(84_219_414);
+    const md = formatTokenAnalyticsMarkdownTable(parsed!);
+    expect(md).toContain("| gemini-4-carbon-high |");
+    expect(THEME_PRESETS.some((p) => p.id === "default-dark")).toBe(true);
   });
 });

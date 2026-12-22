@@ -250,6 +250,9 @@ pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
             version: None,
             install_hint,
             authenticated: true,
+            account_email: None,
+            detected_name: None,
+            plan_label: None,
         },
         None => AgyHealth {
             found: false,
@@ -257,6 +260,9 @@ pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
             version: None,
             install_hint,
             authenticated: false,
+            account_email: None,
+            detected_name: None,
+            plan_label: None,
         },
     }
 }
@@ -273,16 +279,177 @@ pub fn load_cached_or_fallback_models(cache_dir: &Path) -> Vec<ModelEntry> {
     fallback_models()
 }
 
+pub fn parse_email_from_cli_output(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(pos) = lower.find("signed in as") {
+            let after = line[pos + "signed in as".len()..]
+                .trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+            if let Some(token) = after.split_whitespace().next() {
+                let cleaned = token.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | '(' | ')' | '<' | '>'));
+                if cleaned.contains('@') && !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_remote_instance_name(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().starts_with("instance name:") {
+            let rest = trimmed["instance name:".len()..].trim();
+            let before_paren = rest.split(" (").next().unwrap_or(rest).trim();
+            if !before_paren.is_empty() {
+                return Some(before_paren.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_configured_remote_hostname() -> Option<String> {
+    let home = dirs::home_dir()?;
+    let cfg_path = home.join(".gemini").join("config").join("config.json");
+    let bytes = fs::read(cfg_path).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let user_settings = val.get("userSettings")?;
+    for key in ["remoteControlHostname", "cliRemoteControlHostname"] {
+        if let Some(s) = user_settings.get(key).and_then(serde_json::Value::as_str) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn detect_local_display_name(fallback_email: Option<&str>) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["config", "--global", "user.name"]).kill_on_drop(true);
+    configure_no_window(&mut cmd);
+    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+        if out.status.success() {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    for key in ["USER", "USERNAME"] {
+        if let Ok(v) = env::var(key) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    fallback_email
+        .and_then(|e| e.split('@').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
     let mut fast = check_agy_health_fast(explicit_path);
     if let Some(ref bin_str) = fast.binary_path {
         let bin_path = Path::new(bin_str);
         fast.version = run_agy_short(bin_path, &["--version"], 5).await.ok();
-        fast.authenticated = run_agy_short(bin_path, &["login", "--status"], 8)
-            .await
-            .is_ok();
+        match run_agy_short(bin_path, &["login", "--status"], 8).await {
+            Ok(status_out) => {
+                fast.authenticated = true;
+                let email = parse_email_from_cli_output(&status_out);
+                fast.detected_name = detect_local_display_name(email.as_deref()).await;
+                fast.account_email = email;
+                fast.plan_label = Some("Google Antigravity (Google OAuth)".to_string());
+            }
+            Err(_) => {
+                fast.authenticated = false;
+                fast.account_email = None;
+                fast.plan_label = None;
+                fast.detected_name = detect_local_display_name(None).await;
+            }
+        }
     }
     fast
+}
+
+pub async fn logout_agy(explicit_path: Option<&str>) -> Result<AgyHealth, String> {
+    let bin = locate_agy_binary(explicit_path)
+        .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+    let _ = run_agy_short(&bin, &["logout"], 10).await?;
+    Ok(check_agy_health(explicit_path).await)
+}
+
+pub async fn toggle_agy_plugin(
+    explicit_path: Option<&str>,
+    plugin_name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let trimmed = plugin_name.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@'))
+    {
+        return Err(format!("Invalid plugin name: {plugin_name}"));
+    }
+    let bin = locate_agy_binary(explicit_path)
+        .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+    let verb = if enabled { "enable" } else { "disable" };
+    run_agy_short(&bin, &["plugin", verb, trimmed], 15).await
+}
+
+#[derive(Default)]
+pub struct SleepInhibitorManager {
+    child: Mutex<Option<Child>>,
+}
+
+impl SleepInhibitorManager {
+    pub fn new() -> Self {
+        Self {
+            child: Mutex::new(None),
+        }
+    }
+
+    pub async fn apply(&self, enable: bool) {
+        let mut slot = self.child.lock().await;
+        if !enable {
+            if let Some(mut existing) = slot.take() {
+                let _ = existing.kill().await;
+            }
+            return;
+        }
+        if slot.is_some() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut cmd = Command::new("systemd-inhibit");
+            cmd.args([
+                "--what=idle:sleep",
+                "--who=RustGravity",
+                "--why=Prevent_sleep_while_RustGravity_is_running",
+                "sleep",
+                "2147483647",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+            if let Ok(child) = cmd.spawn() {
+                *slot = Some(child);
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        self.apply(false).await;
+    }
 }
 
 struct PendingLogin {
@@ -458,9 +625,13 @@ pub async fn manage_remote_control(
         && !lower.contains("inactive")
         && !lower.contains("stopped")
         && !lower.contains("failed");
+    let instance_name = parse_remote_instance_name(&raw_output).or_else(read_configured_remote_hostname);
+    let signed_in_email = parse_email_from_cli_output(&raw_output);
     Ok(RemoteControlStatus {
         running,
         raw_output,
+        instance_name,
+        signed_in_email,
     })
 }
 
@@ -740,5 +911,28 @@ fn main() {
             Some("2026-12-26T22:01:42Z")
         );
         assert!(snap.groups[1].buckets[0].disabled);
+    }
+
+    #[test]
+    fn test_parse_email_and_remote_instance_name() {
+        assert_eq!(
+            parse_email_from_cli_output("Signed in as fikorahmadika@gmail.com (Google OAuth)."),
+            Some("fikorahmadika@gmail.com".to_string())
+        );
+        let remote = "Daemon status: active\nInstance name: mukti-radiant (find it at https://antigravity.google.com)\nSigned in as: user@example.com";
+        assert_eq!(
+            parse_remote_instance_name(remote),
+            Some("mukti-radiant".to_string())
+        );
+        assert_eq!(
+            parse_email_from_cli_output(remote),
+            Some("user@example.com".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_toggle_agy_plugin_rejects_unsafe_names() {
+        assert!(toggle_agy_plugin(None, "bad name; rm -rf", true).await.is_err());
+        assert!(toggle_agy_plugin(None, "", false).await.is_err());
     }
 }

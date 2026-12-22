@@ -1,6 +1,6 @@
 [package]
 name = "rustgravity"
-version = "0.1.5"
+version = "0.2.0"
 description = "Unofficial lightweight desktop UI client for Google Antigravity CLI (agy)"
 authors = ["Mukti"]
 license = "GPL-3.0-or-later"

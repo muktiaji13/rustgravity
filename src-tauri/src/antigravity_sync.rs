@@ -1,6 +1,9 @@
 use crate::models::{
-    ConversationMeta, ExecutionMode, Project, StepKind, StepRecord, StepStatus, Transcript,
-    TurnRecord, UsageStats,
+    BrainArtifactItem, BrainTaskLogItem, ConversationMeta, ConversationOverview,
+    CustomizationPluginItem, CustomizationRuleItem, CustomizationSkillItem, CustomizationsSnapshot,
+    ExecutionMode, FilePreviewContent, ModelTokenRow, Project, StepKind, StepRecord, StepStatus,
+    SubagentSummaryItem, TokenAnalyticsSnapshot, TokenWindowTotals, Transcript, TurnRecord,
+    UsageStats,
 };
 use crate::storage::{normalize_canonical_path, now_ms, Storage};
 use rusqlite::{Connection, OpenFlags};
@@ -11,9 +14,11 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_BRAIN_PREVIEW_BYTES: usize = 256 * 1024;
+const CUSTOMIZATIONS_CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 struct FileTokenRecord {
@@ -30,6 +35,13 @@ fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, (u64, u64, Vec<TurnReco
 fn token_usage_cache() -> &'static Mutex<HashMap<PathBuf, FileTokenRecord>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, FileTokenRecord>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn customizations_cache(
+) -> &'static Mutex<Option<(Instant, Vec<PathBuf>, CustomizationsSnapshot)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PathBuf>, CustomizationsSnapshot)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
 }
 
 fn file_len_and_mtime_ms(meta: &fs::Metadata) -> (u64, u64) {
@@ -650,7 +662,7 @@ fn format_num(mut n: u64) -> String {
     out
 }
 
-pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
+pub fn compute_local_token_analytics(gemini_dirs: &[PathBuf]) -> TokenAnalyticsSnapshot {
     let cutoff_24h_ms = now_ms().saturating_sub(24 * 3600 * 1000);
     let mut day_in: u64 = 0;
     let mut day_out: u64 = 0;
@@ -759,40 +771,558 @@ pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
         }
     }
 
+    let all_direct = all_in + all_out;
     let mut models_vec: Vec<(String, (u64, u64, u64))> = by_model.into_iter().collect();
     models_vec.sort_by(|a, b| (b.1 .0 + b.1 .1).cmp(&(a.1 .0 + a.1 .1)));
+    let models = models_vec
+        .into_iter()
+        .take(15)
+        .map(|(model, (i, o, c))| {
+            let direct = i + o;
+            let share_fraction = if all_direct > 0 {
+                direct as f64 / all_direct as f64
+            } else {
+                0.0
+            };
+            ModelTokenRow {
+                model,
+                input_tokens: i,
+                output_tokens: o,
+                cache_read_tokens: c,
+                direct_io_tokens: direct,
+                share_fraction,
+            }
+        })
+        .collect();
 
+    TokenAnalyticsSnapshot {
+        fetched_at_ms: now_ms(),
+        scanned_conversations: seen_convs.len(),
+        last_24h: TokenWindowTotals {
+            input_tokens: day_in,
+            output_tokens: day_out,
+            cache_read_tokens: day_cache,
+            direct_io_tokens: day_in + day_out,
+        },
+        all_time: TokenWindowTotals {
+            input_tokens: all_in,
+            output_tokens: all_out,
+            cache_read_tokens: all_cache,
+            direct_io_tokens: all_direct,
+        },
+        models,
+    }
+}
+
+pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
+    let snap = compute_local_token_analytics(gemini_dirs);
     let mut lines = vec![
         "=== Local Token Usage (from ~/.gemini transcripts) ===".to_string(),
         format!(
             "Last 24h : {} input | {} output | {} cache_read ({} direct I/O)",
-            format_num(day_in),
-            format_num(day_out),
-            format_num(day_cache),
-            format_num(day_in + day_out)
+            format_num(snap.last_24h.input_tokens),
+            format_num(snap.last_24h.output_tokens),
+            format_num(snap.last_24h.cache_read_tokens),
+            format_num(snap.last_24h.direct_io_tokens)
         ),
         format!(
             "All-Time : {} input | {} output | {} cache_read ({} direct I/O)",
-            format_num(all_in),
-            format_num(all_out),
-            format_num(all_cache),
-            format_num(all_in + all_out)
+            format_num(snap.all_time.input_tokens),
+            format_num(snap.all_time.output_tokens),
+            format_num(snap.all_time.cache_read_tokens),
+            format_num(snap.all_time.direct_io_tokens)
         ),
     ];
 
-    if !models_vec.is_empty() {
+    if !snap.models.is_empty() {
         lines.push("Top Models (Direct Input + Output):".to_string());
-        for (m, (i, o, c)) in models_vec.into_iter().take(6) {
+        for m in snap.models.iter().take(6) {
             lines.push(format!(
                 "  {:<32} in: {:>11} | out: {:>10} | cache: {:>13}",
-                m,
-                format_num(i),
-                format_num(o),
-                format_num(c)
+                m.model,
+                format_num(m.input_tokens),
+                format_num(m.output_tokens),
+                format_num(m.cache_read_tokens)
             ));
         }
     }
     lines.join("\n")
+}
+
+fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
+    let mut name = fallback_name.to_string();
+    let mut desc = String::new();
+    let normalized = raw.replace("\r\n", "\n");
+    if let Some(after_start) = normalized.strip_prefix("---\n") {
+        if let Some(end_idx) = after_start.find("\n---") {
+            let fm = &after_start[..end_idx];
+            for line in fm.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                    if key == "name" && !val.is_empty() {
+                        name = val;
+                    } else if key == "description" && !val.is_empty() {
+                        desc = val;
+                    }
+                }
+            }
+            if desc.is_empty() {
+                let body = &after_start[end_idx + 4..];
+                desc = body
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with('#'))
+                    .unwrap_or("")
+                    .to_string();
+            }
+            return (name, truncate_chars(&desc, 220));
+        }
+    }
+    desc = normalized
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("")
+        .to_string();
+    (name, truncate_chars(&desc, 220))
+}
+
+fn collect_skills_from_root(
+    skills_dir: &Path,
+    scope: &str,
+    seen: &mut std::collections::HashSet<String>,
+    out_skills: &mut Vec<CustomizationSkillItem>,
+    skills_tokens: &mut usize,
+) {
+    let Ok(entries) = fs::read_dir(skills_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let skill_md = p.join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&skill_md) else {
+            continue;
+        };
+        let fallback_name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("skill");
+        let (name, description) = parse_skill_frontmatter(&raw, fallback_name);
+        if !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let est = (raw.len() + 3) / 4;
+        *skills_tokens += est;
+        out_skills.push(CustomizationSkillItem {
+            name,
+            description,
+            scope: scope.to_string(),
+            estimated_tokens: est,
+        });
+    }
+}
+
+pub fn scan_customizations(
+    gemini_dirs: &[PathBuf],
+    force_refresh: bool,
+) -> CustomizationsSnapshot {
+    if !force_refresh {
+        if let Ok(guard) = customizations_cache().lock() {
+            if let Some((ts, ref cached_dirs, ref snap)) = *guard {
+                if ts.elapsed() < CUSTOMIZATIONS_CACHE_TTL && cached_dirs.as_slice() == gemini_dirs {
+                    return snap.clone();
+                }
+            }
+        }
+    }
+
+    let mut rules_tokens: usize = 0;
+    let mut skills_tokens: usize = 0;
+    let mut mcp_tokens: usize = 0;
+    let mut rules = Vec::new();
+    let mut skills = Vec::new();
+    let mut plugins = Vec::new();
+    let mut seen_skills = std::collections::HashSet::<String>::new();
+    let mut seen_rules = std::collections::HashSet::<String>::new();
+    let mut seen_plugins = std::collections::HashSet::<String>::new();
+
+    for dir in gemini_dirs {
+        let agents_md = dir.join("AGENTS.md");
+        if agents_md.is_file() && seen_rules.insert("user_global".to_string()) {
+            if let Ok(text) = fs::read_to_string(&agents_md) {
+                let est = (text.len() + 3) / 4;
+                rules_tokens += est;
+                let preview = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("AGENTS.md workspace instructions");
+                rules.push(CustomizationRuleItem {
+                    name: "user_global".to_string(),
+                    scope: "Global".to_string(),
+                    preview: truncate_chars(preview, 180),
+                    estimated_tokens: est,
+                });
+            }
+        }
+
+        collect_skills_from_root(
+            &dir.join("config").join("skills"),
+            "Global",
+            &mut seen_skills,
+            &mut skills,
+            &mut skills_tokens,
+        );
+        collect_skills_from_root(
+            &dir.join("antigravity").join("builtin").join("skills"),
+            "Built-in",
+            &mut seen_skills,
+            &mut skills,
+            &mut skills_tokens,
+        );
+
+        let mcp_cfg = dir.join("config").join("mcp_config.json");
+        if let Ok(meta) = fs::metadata(&mcp_cfg) {
+            mcp_tokens += ((meta.len() as usize) + 3) / 4;
+        }
+        let mcp_dir = dir.join("antigravity").join("mcp");
+        if let Ok(servers) = fs::read_dir(&mcp_dir) {
+            for srv in servers.flatten() {
+                if srv.path().is_dir() {
+                    if let Ok(files) = fs::read_dir(srv.path()) {
+                        for f in files.flatten() {
+                            if let Ok(m) = fs::metadata(f.path()) {
+                                if m.is_file() {
+                                    mcp_tokens += ((m.len() as usize) + 3) / 4;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let cfg_path = dir.join("config").join("config.json");
+        if let Ok(bytes) = fs::read(&cfg_path) {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(plugin_map) = val.get("plugins").and_then(Value::as_object) {
+                    for (name, obj) in plugin_map {
+                        if !seen_plugins.insert(name.clone()) {
+                            continue;
+                        }
+                        let enabled = obj
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let version = obj
+                            .get("installedFrom")
+                            .and_then(|f| f.get("version"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        let source = obj
+                            .get("installedFrom")
+                            .and_then(|f| f.get("marketplace"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Global")
+                            .to_string();
+                        let mut desc = format!("Antigravity plugin ({name})");
+                        let manifest_candidates = [
+                            dir.join("config").join("plugins").join(name).join(".claude-plugin").join("plugin.json"),
+                            dir.join("config").join("plugins").join(name).join("plugin.json"),
+                        ];
+                        for mc in &manifest_candidates {
+                            if let Ok(mb) = fs::read(mc) {
+                                if let Ok(mv) = serde_json::from_slice::<Value>(&mb) {
+                                    if let Some(d) = mv.get("description").and_then(Value::as_str) {
+                                        if !d.trim().is_empty() {
+                                            desc = truncate_chars(d.trim(), 180);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        plugins.push(CustomizationPluginItem {
+                            name: name.clone(),
+                            version,
+                            description: desc,
+                            source,
+                            enabled,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let snap = CustomizationsSnapshot {
+        rules_tokens,
+        skills_tokens,
+        mcp_tokens,
+        token_budget: 20_000,
+        skills,
+        rules,
+        plugins,
+    };
+    if let Ok(mut guard) = customizations_cache().lock() {
+        *guard = Some((Instant::now(), gemini_dirs.to_vec(), snap.clone()));
+    }
+    snap
+}
+
+fn is_safe_segment(s: &str) -> bool {
+    !s.is_empty() && !s.contains('/') && !s.contains('\\') && !s.contains("..") && !s.contains('\0')
+}
+
+fn locate_newest_brain_dir(gemini_dirs: &[PathBuf], agy_id: &str) -> Option<PathBuf> {
+    if !is_safe_segment(agy_id) {
+        return None;
+    }
+    let mut best: Option<(u64, PathBuf)> = None;
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let candidate = dir.join(sub).join("brain").join(agy_id);
+            if let Ok(meta) = fs::metadata(&candidate) {
+                if meta.is_dir() {
+                    let (_, mtime_ms) = file_len_and_mtime_ms(&meta);
+                    if best.as_ref().map(|(t, _)| mtime_ms >= *t).unwrap_or(true) {
+                        best = Some((mtime_ms, candidate));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn format_artifact_display_title(filename: &str) -> String {
+    let stem = filename
+        .strip_suffix(".md")
+        .or_else(|| filename.strip_suffix(".txt"))
+        .unwrap_or(filename);
+    stem.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn inspect_conversation_overview(
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+) -> ConversationOverview {
+    if !is_safe_segment(agy_id) {
+        return ConversationOverview::default();
+    }
+
+    let mut subagent_map: HashMap<String, SubagentSummaryItem> = HashMap::new();
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let db_path = dir.join(sub).join("conversation_summaries.db");
+            if !db_path.is_file() {
+                continue;
+            }
+            let Ok(conn) = Connection::open_with_flags(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) else {
+                continue;
+            };
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT conversation_id, title, agent_name, status, last_modified_time
+                 FROM conversation_summaries
+                 WHERE parent_conversation_id = ?1 AND killed = 0
+                 ORDER BY last_modified_time DESC LIMIT 40",
+            ) {
+                if let Ok(rows) = stmt.query_map([agy_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1).unwrap_or_default(),
+                        row.get::<_, String>(2).unwrap_or_default(),
+                        row.get::<_, String>(3).unwrap_or_default(),
+                        row.get::<_, String>(4).unwrap_or_default(),
+                    ))
+                }) {
+                    for (cid, title, agent_name, status, last_mod) in rows.flatten() {
+                        let ts_ms = parse_timestamp_ms(&last_mod).unwrap_or(0);
+                        subagent_map.entry(cid.clone()).or_insert(SubagentSummaryItem {
+                            conversation_id: cid,
+                            title: if title.trim().is_empty() {
+                                "Subagent".to_string()
+                            } else {
+                                title
+                            },
+                            agent_name,
+                            status,
+                            updated_at_ms: ts_ms,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut subagents: Vec<SubagentSummaryItem> = subagent_map.into_values().collect();
+    subagents.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+
+    let mut brain_tasks = Vec::new();
+    let mut artifacts = Vec::new();
+    if let Some(brain_dir) = locate_newest_brain_dir(gemini_dirs, agy_id) {
+        if let Ok(entries) = fs::read_dir(&brain_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if fname.starts_with('.') || fname.ends_with(".metadata.json") {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&p) else {
+                    continue;
+                };
+                let (_, mut mtime_ms) = file_len_and_mtime_ms(&meta);
+                let mut summary = String::new();
+                let meta_sidecar = brain_dir.join(format!("{fname}.metadata.json"));
+                if let Ok(mbytes) = fs::read(&meta_sidecar) {
+                    if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
+                        if let Some(s) = mval.get("summary").and_then(Value::as_str) {
+                            summary = truncate_chars(s.trim(), 160);
+                        }
+                        if let Some(upd) = mval.get("updatedAt").and_then(Value::as_str) {
+                            if let Some(parsed) = parse_timestamp_ms(upd) {
+                                mtime_ms = parsed;
+                            }
+                        }
+                    }
+                }
+                artifacts.push(BrainArtifactItem {
+                    title: format_artifact_display_title(&fname),
+                    is_markdown: fname.ends_with(".md") || fname.ends_with(".markdown"),
+                    filename: fname,
+                    summary,
+                    updated_at_ms: mtime_ms,
+                });
+            }
+        }
+        artifacts.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+
+        let tasks_dir = brain_dir.join(".system_generated").join("tasks");
+        if let Ok(entries) = fs::read_dir(&tasks_dir) {
+            let mut raw_logs = Vec::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if !fname.ends_with(".log") && !fname.ends_with(".txt") {
+                    continue;
+                }
+                if let Ok(meta) = fs::metadata(&p) {
+                    let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
+                    raw_logs.push((mtime_ms, len, fname, p));
+                }
+            }
+            raw_logs.sort_by(|a, b| b.0.cmp(&a.0));
+            for (mtime_ms, size_bytes, fname, p) in raw_logs.into_iter().take(40) {
+                let preview_line = File::open(&p)
+                    .ok()
+                    .and_then(|f| {
+                        let mut buf = Vec::with_capacity(512);
+                        f.take(512).read_to_end(&mut buf).ok()?;
+                        let text = String::from_utf8_lossy(&buf);
+                        text.lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .map(|l| truncate_chars(l, 120))
+                    })
+                    .unwrap_or_else(|| "Task log".to_string());
+                let id = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&fname)
+                    .to_string();
+                brain_tasks.push(BrainTaskLogItem {
+                    id,
+                    filename: fname,
+                    updated_at_ms: mtime_ms,
+                    size_bytes,
+                    preview_line,
+                });
+            }
+        }
+    }
+
+    ConversationOverview {
+        subagents,
+        brain_tasks,
+        artifacts,
+    }
+}
+
+pub fn read_brain_item_preview(
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    kind: &str,
+    filename: &str,
+) -> Result<FilePreviewContent, String> {
+    if !is_safe_segment(agy_id) || !is_safe_segment(filename) {
+        return Err("Invalid brain identifier or filename".to_string());
+    }
+    let brain_dir = locate_newest_brain_dir(gemini_dirs, agy_id)
+        .ok_or_else(|| format!("Brain directory not found for {agy_id}"))?;
+    let target = match kind {
+        "artifact" => brain_dir.join(filename),
+        "task" => brain_dir.join(".system_generated").join("tasks").join(filename),
+        other => return Err(format!("Unsupported brain item kind: {other}")),
+    };
+    if !target.is_file() {
+        return Err(format!("Item not found: {filename}"));
+    }
+    let size_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    let file = File::open(&target).map_err(|e| format!("Failed opening {filename}: {e}"))?;
+    let mut buf = Vec::with_capacity(MAX_BRAIN_PREVIEW_BYTES.min(size_bytes as usize + 1));
+    file.take((MAX_BRAIN_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {filename}: {e}"))?;
+    let truncated = buf.len() > MAX_BRAIN_PREVIEW_BYTES;
+    if truncated {
+        buf.truncate(MAX_BRAIN_PREVIEW_BYTES);
+    }
+    if buf.iter().take(4096).any(|&b| b == 0) {
+        return Ok(FilePreviewContent {
+            path: filename.to_string(),
+            content: "[Binary file preview omitted]".to_string(),
+            truncated: false,
+            size_bytes,
+        });
+    }
+    let mut content = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        content.push_str("\n\n... [Preview truncated at 256 KiB] ...");
+    }
+    Ok(FilePreviewContent {
+        path: filename.to_string(),
+        content,
+        truncated,
+        size_bytes,
+    })
 }
 
 #[cfg(test)]
@@ -1037,5 +1567,78 @@ mod tests {
                 .iter()
                 .any(|s| s.kind == StepKind::AgentResponse && s.text == "Tail answer loaded cleanly.")
         }));
+    }
+
+    #[test]
+    fn test_compute_analytics_customizations_and_brain_overview() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let cfg = gemini.join("config");
+        let skill_dir = cfg.join("skills").join("code-humanizer");
+        let brain_dir = gemini.join("antigravity").join("brain").join("conv-ov");
+        let tasks_dir = brain_dir.join(".system_generated").join("tasks");
+        let logs_dir = brain_dir.join(".system_generated").join("logs");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+
+        std::fs::write(gemini.join("AGENTS.md"), "# Global Rules\nAlways test.").unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: code-humanizer\ndescription: Clean structural refactors.\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.join("config.json"),
+            r#"{"plugins":{"context7":{"enabled":true,"installedFrom":{"marketplace":"partners","version":"1.0.1"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            logs_dir.join("transcript.jsonl"),
+            r#"{"created_at":"2026-12-22T10:00:00Z","model":"gemini-4-carbon-high","input_tokens":500,"output_tokens":100,"cache_read_tokens":2000}"#,
+        )
+        .unwrap();
+        std::fs::write(brain_dir.join("my-plan.md"), "# My Plan\nDetails").unwrap();
+        std::fs::write(
+            brain_dir.join("my-plan.md.metadata.json"),
+            r#"{"summary":"Plan summary","updatedAt":"2026-12-22T12:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(tasks_dir.join("task-42.log"), "Running cargo test\nok 12 passed").unwrap();
+
+        let analytics = compute_local_token_analytics(std::slice::from_ref(&gemini));
+        assert_eq!(analytics.all_time.input_tokens, 500);
+        assert_eq!(analytics.all_time.output_tokens, 100);
+        assert_eq!(analytics.models.len(), 1);
+        assert_eq!(analytics.models[0].model, "gemini-4-carbon-high");
+
+        let custom = scan_customizations(std::slice::from_ref(&gemini), true);
+        assert_eq!(custom.skills.len(), 1);
+        assert_eq!(custom.skills[0].name, "code-humanizer");
+        assert_eq!(custom.rules.len(), 1);
+        assert_eq!(custom.plugins.len(), 1);
+        assert_eq!(custom.plugins[0].name, "context7");
+
+        let overview = inspect_conversation_overview(std::slice::from_ref(&gemini), "conv-ov");
+        assert_eq!(overview.artifacts.len(), 1);
+        assert_eq!(overview.artifacts[0].summary, "Plan summary");
+        assert_eq!(overview.brain_tasks.len(), 1);
+        assert_eq!(overview.brain_tasks[0].id, "task-42");
+
+        let art = read_brain_item_preview(
+            std::slice::from_ref(&gemini),
+            "conv-ov",
+            "artifact",
+            "my-plan.md",
+        )
+        .unwrap();
+        assert!(art.content.contains("# My Plan"));
+        assert!(read_brain_item_preview(
+            std::slice::from_ref(&gemini),
+            "conv-ov",
+            "artifact",
+            "../secret.txt",
+        )
+        .is_err());
     }
 }

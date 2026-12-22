@@ -708,4 +708,288 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       root.querySelector("#composer-model-trigger")?.textContent,
     ).toContain("Gemini Carbon");
   });
+
+  it("renders Antigravity Settings parity tabs, clickable Account profile, and Token Analytics table", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client } = createMockClient();
+
+    client.probeAgyHealth = vi.fn().mockResolvedValue({
+      found: true,
+      binary_path: "/usr/bin/agy",
+      version: "1.6.0",
+      install_hint: "",
+      authenticated: true,
+      account_email: "fikorahmadika@gmail.com",
+      detected_name: "Mukti",
+      plan_label: "Google Antigravity (Google OAuth)",
+    });
+    client.remoteControl = vi.fn().mockResolvedValue({
+      running: true,
+      raw_output: "Daemon status: active",
+      instance_name: "mukti-radiant",
+      signed_in_email: "fikorahmadika@gmail.com",
+    });
+    client.getTokenAnalytics = vi.fn().mockResolvedValue({
+      fetched_at_ms: Date.now(),
+      scanned_conversations: 42,
+      last_24h: {
+        input_tokens: 11_233_862,
+        output_tokens: 935_830,
+        cache_read_tokens: 127_471_991,
+        direct_io_tokens: 12_169_692,
+      },
+      all_time: {
+        input_tokens: 204_383_666,
+        output_tokens: 23_323_419,
+        cache_read_tokens: 3_672_565_192,
+        direct_io_tokens: 227_707_085,
+      },
+      models: [
+        {
+          model: "gemini-4-carbon-high",
+          input_tokens: 74_156_182,
+          output_tokens: 10_063_232,
+          cache_read_tokens: 1_772_562_444,
+          direct_io_tokens: 84_219_414,
+          share_fraction: 0.37,
+        },
+      ],
+    });
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules_tokens: 4639,
+      skills_tokens: 19734,
+      mcp_tokens: 11,
+      token_budget: 20000,
+      skills: [
+        {
+          name: "code-humanizer",
+          description: "Structural cleanup skill",
+          scope: "Global",
+          estimated_tokens: 520,
+        },
+      ],
+      rules: [
+        {
+          name: "user_global",
+          scope: "Global",
+          preview: "Operating policy",
+          estimated_tokens: 4639,
+        },
+      ],
+      plugins: [
+        {
+          name: "context7",
+          version: "1.0.1",
+          description: "Docs lookup plugin",
+          source: "antigravity-plugins-partners",
+          enabled: true,
+        },
+      ],
+    });
+    client.toggleAgyPlugin = vi.fn().mockResolvedValue({
+      rules_tokens: 4639,
+      skills_tokens: 19734,
+      mcp_tokens: 11,
+      token_budget: 20000,
+      skills: [],
+      rules: [],
+      plugins: [
+        {
+          name: "context7",
+          version: "1.0.1",
+          description: "Docs lookup plugin",
+          source: "antigravity-plugins-partners",
+          enabled: false,
+        },
+      ],
+    });
+    client.logoutAgy = vi.fn().mockResolvedValue({
+      found: true,
+      binary_path: "/usr/bin/agy",
+      version: "1.6.0",
+      install_hint: "",
+      authenticated: false,
+      account_email: null,
+      detected_name: "Mukti",
+      plan_label: null,
+    });
+
+    await mountApp(root, client);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    root.querySelector<HTMLButtonElement>("[data-action='open-settings']")!.click();
+    expect(root.textContent).toContain("Application");
+    expect(root.textContent).toContain("Appearance");
+    expect(root.textContent).toContain("Shortcuts");
+    expect(root.textContent).toContain("Notifications");
+    expect(root.textContent).toContain("Browser");
+    expect(root.textContent).toContain("Conversations");
+
+    // Bottom-left clickable Profile card shows email & opens Account tab
+    const accountCard = root.querySelector<HTMLButtonElement>(
+      ".rg-modal-account-btn[data-settings-tab='account']",
+    )!;
+    expect(accountCard.textContent).toContain("Mukti");
+    expect(accountCard.textContent).toContain("fikorahmadika@gmail.com");
+    accountCard.click();
+    expect(root.textContent).toContain("Your plan: Google Antigravity");
+    root.querySelector<HTMLButtonElement>("[data-action='logout-agy']")!.click();
+    await Promise.resolve();
+    expect(client.logoutAgy).toHaveBeenCalled();
+
+    // Conversations (Customizations) shows token bars + live plugin toggle
+    root.querySelector<HTMLButtonElement>("[data-settings-tab='conversations']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.textContent).toContain("code-humanizer");
+    expect(root.textContent).toContain("context7");
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-agy-plugin']")!.click();
+    await Promise.resolve();
+    expect(client.toggleAgyPlugin).toHaveBeenCalledWith("context7", false);
+
+    // Models & Quota renders structured Token Analytics table
+    root.querySelector<HTMLButtonElement>("[data-settings-tab='models']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    const table = root.querySelector("table.rg-analytics-table");
+    expect(table).not.toBeNull();
+    expect(table!.textContent).toContain("gemini-4-carbon-high");
+    expect(table!.textContent).toContain("84,219,414");
+    expect(root.textContent).toContain("227.7M");
+    expect(/[\u{1F300}-\u{1FAFF}]/u.test(root.textContent || "")).toBe(false);
+  });
+
+  it("keeps floating Overview persistent until conversation switch or Right Side Panel opens live Background Task", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+
+    client.getConversationOverview = vi.fn().mockResolvedValue({
+      subagents: [],
+      brain_tasks: [],
+      artifacts: [
+        {
+          filename: "design-plan.md",
+          title: "Design Plan",
+          summary: "Architecture overview",
+          updated_at_ms: Date.now(),
+          is_markdown: true,
+        },
+      ],
+    });
+    client.readConversationBrainItem = vi.fn().mockResolvedValue({
+      path: "design-plan.md",
+      content: "# Design Plan\nVerified content",
+      truncated: false,
+      size_bytes: 32,
+    });
+
+    const boot = await client.getBootstrapState();
+    boot.conversations.push({
+      local_id: "conv-2",
+      agy_conversation_id: null,
+      project_id: "proj-1",
+      title: "Second Conversation",
+      pinned: false,
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now() - 5000,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      last_usage: null,
+    });
+
+    await mountApp(root, client);
+
+    // Top-right ⋮ menu opens and closes cleanly on outside click
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-conv-menu']")!.click();
+    expect(root.querySelector(".rg-conv-more-menu")).not.toBeNull();
+    root.querySelector(".rg-chat-scroll")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(root.querySelector(".rg-conv-more-menu")).toBeNull();
+
+    // Opening Overview renders persistent panel
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-overview-panel']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector(".rg-overview-floating")).not.toBeNull();
+    expect(root.textContent).toContain("Design Plan");
+
+    // Clicking inside chat or typing MUST NOT close Overview!
+    root.querySelector(".rg-chat-scroll")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const composer = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    composer.value = "Drafting while overview stays open";
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(root.querySelector(".rg-overview-floating")).not.toBeNull();
+
+    // Live command running appears under Background Tasks inside Overview
+    emit({
+      type: "turn_started",
+      local_id: "conv-1",
+      turn_id: "turn-cmd",
+      pid: 333,
+    });
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "turn-cmd",
+      step: {
+        step_index: 1,
+        kind: "tool",
+        status: "active",
+        text: "",
+        tool_name: "run_command",
+        tool_params_json: JSON.stringify({ CommandLine: "cargo test --lib" }),
+        tool_output: "compiling...",
+        error_message: null,
+        duration_seconds: null,
+      },
+      delta: null,
+    });
+
+    const taskBtn = root.querySelector<HTMLButtonElement>(
+      ".rg-overview-floating [data-action='inspect-task'][data-task-id='live:turn-cmd:1:tool']",
+    )!;
+    expect(taskBtn).not.toBeNull();
+    expect(taskBtn.textContent).toContain("running");
+
+    // Clicking the live Background Task closes Overview, opens Right Side Panel (Tasks), and streams output live!
+    taskBtn.click();
+    expect(root.querySelector(".rg-overview-floating")).toBeNull();
+    expect(root.querySelector(".rg-drawer")).not.toBeNull();
+    expect(root.querySelector("#right-panel-task-output")?.textContent).toContain("compiling...");
+
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "turn-cmd",
+      step: {
+        step_index: 1,
+        kind: "tool",
+        status: "done",
+        text: "",
+        tool_name: "run_command",
+        tool_params_json: JSON.stringify({ CommandLine: "cargo test --lib" }),
+        tool_output: "compiling...\ntest result: ok. 12 passed",
+        error_message: null,
+        duration_seconds: 1.8,
+      },
+      delta: null,
+    });
+    expect(root.querySelector("#right-panel-task-output")?.textContent).toContain("test result: ok. 12 passed");
+
+    // Clicking an Artifact inside Overview (after reopening Overview) loads its Markdown in Right Side Panel
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-overview-panel']")!.click();
+    expect(root.querySelector(".rg-overview-floating")).not.toBeNull();
+    // Switching conversation automatically closes Overview
+    root.querySelector<HTMLElement>("[data-action='select-conv'][data-conv-id='conv-2']")!.click();
+    await Promise.resolve();
+    expect(root.querySelector(".rg-overview-floating")).toBeNull();
+    vi.unstubAllGlobals();
+  });
 });

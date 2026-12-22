@@ -3,6 +3,7 @@ import { type ApiClient, createTauriApiClient } from "./ipc";
 import { escapeHtml, renderSafeMarkdown } from "./markdown";
 import {
   type AppState,
+  type RightPanelTab,
   type SettingsTab,
   applyStreamEventToTranscript,
   createInitialState,
@@ -32,13 +33,28 @@ import {
   renderModelPickerHtml,
   resolveInitialModelSubmenu,
 } from "./ui/composer";
-import { renderDiffDrawerHtml } from "./ui/diff_drawer";
 import { ICONS } from "./ui/icons";
+import {
+  extractConversationTasks,
+  renderConvMoreMenuHtml,
+  renderFloatingOverviewHtml,
+} from "./ui/overview_panel";
+import { renderRightPanelHtml } from "./ui/right_panel";
 import {
   type SettingsAuxOutput,
   renderSettingsModalHtml,
 } from "./ui/settings_modal";
 import { renderSidebarHtml } from "./ui/sidebar";
+import {
+  THEME_PRESETS,
+  applyAppearanceToDom,
+  playAgentChime,
+  triggerAgentNotification,
+} from "./ui/theme_audio";
+import {
+  formatTokenAnalyticsMarkdownTable,
+  parseTokenAnalyticsFromRawText,
+} from "./ui/token_analytics";
 
 type PopoverState =
   | { kind: "none" }
@@ -64,7 +80,9 @@ export async function mountApp(
   const stoppedByUser: Record<string, boolean> = {};
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
+    usageLoading: false,
     maintenanceText: "",
+    accountStatusText: "",
   };
   const authUi: AuthBannerUiState = {
     loginUrl: null,
@@ -170,10 +188,10 @@ export async function mountApp(
           <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi)}</div>
           <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy)}</div>
         </main>
-        <div id="diff-drawer-slot">${renderDiffDrawerHtml(state, diffFileFilter)}</div>
+        <div id="diff-drawer-slot">${renderRightPanelHtml(state, diffFileFilter)}</div>
       </div>
 
-      <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux)}</div>
+      <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux, authUi)}</div>
     `;
 
     const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
@@ -291,7 +309,305 @@ export async function mountApp(
       renderFullShell();
       return;
     }
-    slot.innerHTML = renderSettingsModalHtml(state, settingsAux);
+    const activeEl = document.activeElement as HTMLInputElement | null;
+    const focusId = activeEl?.id || "";
+    const keepFocus = [
+      "settings-shortcuts-search",
+      "settings-skills-search",
+      "settings-profile-name",
+      "settings-browser-domains",
+      "settings-agy-path",
+      "agy-login-code-input",
+      "settings-sound-volume",
+    ].includes(focusId);
+    const selStart =
+      keepFocus && typeof activeEl?.selectionStart === "number"
+        ? activeEl.selectionStart
+        : null;
+    const selEnd =
+      keepFocus && typeof activeEl?.selectionEnd === "number"
+        ? activeEl.selectionEnd
+        : null;
+
+    slot.innerHTML = renderSettingsModalHtml(state, settingsAux, authUi);
+
+    if (keepFocus) {
+      const nextEl = root.querySelector<HTMLInputElement>(`#${focusId}`);
+      if (nextEl) {
+        nextEl.focus();
+        if (
+          selStart !== null &&
+          selEnd !== null &&
+          typeof nextEl.setSelectionRange === "function"
+        ) {
+          nextEl.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
+  }
+
+  function refreshHeaderIndicators(): void {
+    const ovBtn = root.querySelector<HTMLElement>(
+      "[data-action='toggle-overview-panel']",
+    );
+    if (ovBtn) {
+      ovBtn.classList.toggle(
+        "is-active",
+        state.overviewOpen && !state.diffDrawerOpen,
+      );
+      const activeConv = state.conversations.find(
+        (c) => c.local_id === state.activeConversationId,
+      );
+      const transcript = activeConv
+        ? state.transcripts[activeConv.local_id]
+        : undefined;
+      const overview = activeConv
+        ? state.overviewByConv[activeConv.local_id]
+        : undefined;
+      const hasRunningTask = extractConversationTasks(
+        transcript,
+        overview,
+      ).some((t) => t.status === "active");
+      let dot = ovBtn.querySelector<HTMLElement>(".rg-dot-corner");
+      if (hasRunningTask && !dot) {
+        dot = document.createElement("span");
+        dot.className = "rg-live-dot rg-dot-corner";
+        ovBtn.appendChild(dot);
+      } else if (!hasRunningTask && dot) {
+        dot.remove();
+      }
+    }
+    const rightBtn = root.querySelector<HTMLElement>(
+      "[data-action='toggle-diff-drawer']",
+    );
+    if (rightBtn) {
+      rightBtn.classList.toggle("is-active", state.diffDrawerOpen);
+    }
+    const moreBtn = root.querySelector<HTMLElement>(
+      "[data-action='toggle-conv-menu']",
+    );
+    if (moreBtn) {
+      moreBtn.classList.toggle("is-active", state.convMenuOpen);
+    }
+  }
+
+  function refreshConvMoreMenuOnly(): void {
+    const wrap = root.querySelector<HTMLElement>("#conv-more-menu-slot");
+    if (!wrap) {
+      refreshHeaderIndicators();
+      return;
+    }
+    const existing = wrap.querySelector(".rg-conv-more-menu");
+    if (existing) {
+      existing.remove();
+    }
+    const menuHtml = renderConvMoreMenuHtml(state).trim();
+    if (menuHtml) {
+      wrap.insertAdjacentHTML("beforeend", menuHtml);
+    }
+    refreshHeaderIndicators();
+  }
+
+  function refreshOverviewOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#overview-panel-slot");
+    if (slot) {
+      slot.innerHTML = renderFloatingOverviewHtml(state);
+    }
+    refreshHeaderIndicators();
+  }
+
+  function refreshRightPanelOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#diff-drawer-slot");
+    if (!slot) {
+      renderFullShell();
+      return;
+    }
+    const activeEl = document.activeElement as HTMLInputElement | null;
+    const wasFilesFilter = activeEl?.id === "right-files-filter";
+    const selStart = wasFilesFilter ? activeEl.selectionStart : null;
+    const selEnd = wasFilesFilter ? activeEl.selectionEnd : null;
+
+    slot.innerHTML = renderRightPanelHtml(state, diffFileFilter);
+    refreshHeaderIndicators();
+
+    if (wasFilesFilter) {
+      const nextFilter = root.querySelector<HTMLInputElement>(
+        "#right-files-filter",
+      );
+      if (nextFilter) {
+        nextFilter.focus();
+        if (selStart !== null && selEnd !== null) {
+          nextFilter.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
+  }
+
+  async function saveAndApplySettings(next: AppState["settings"]): Promise<void> {
+    state = { ...state, settings: next };
+    applyAppearanceToDom(state.settings);
+    const saved = await client.saveAppSettings(next);
+    if (!disposed) {
+      state = { ...state, settings: saved };
+      applyAppearanceToDom(state.settings);
+    }
+  }
+
+  async function loadConversationOverview(convId: string | null): Promise<void> {
+    if (!convId || !client.getConversationOverview) {
+      return;
+    }
+    try {
+      const ov = await client.getConversationOverview(convId);
+      if (!disposed) {
+        state = {
+          ...state,
+          overviewByConv: { ...state.overviewByConv, [convId]: ov },
+        };
+        if (state.overviewOpen && !state.diffDrawerOpen) {
+          refreshOverviewOnly();
+        }
+        if (state.diffDrawerOpen && (state.rightPanelTab === "tasks" || state.rightPanelTab === "artifacts")) {
+          refreshRightPanelOnly();
+        }
+      }
+    } catch {
+      // ignore offline/unbacked local chats
+    }
+  }
+
+  async function loadWorkspaceFilesForPanel(): Promise<void> {
+    const activeConv = state.conversations.find(
+      (c) => c.local_id === state.activeConversationId,
+    );
+    const projId = activeConv ? activeConv.project_id : state.activeProjectId;
+    if (!projId) {
+      state = { ...state, workspaceFiles: [] };
+      return;
+    }
+    try {
+      const files = await client.listProjectFiles(projId, "", 200);
+      if (!disposed) {
+        state = { ...state, workspaceFiles: files };
+      }
+    } catch {
+      if (!disposed) {
+        state = { ...state, workspaceFiles: [] };
+      }
+    }
+  }
+
+  async function loadCustomizations(forceRefresh = false): Promise<void> {
+    if (!client.getCustomizations) {
+      return;
+    }
+    try {
+      const snap = await client.getCustomizations(forceRefresh);
+      if (!disposed) {
+        state = { ...state, customizations: snap };
+        if (state.settingsOpen && state.settingsTab === "conversations") {
+          refreshSettingsOnly();
+        }
+        if (state.overviewOpen && !state.diffDrawerOpen) {
+          refreshOverviewOnly();
+        }
+      }
+    } catch {
+      // ignore if ~/.gemini absent
+    }
+  }
+
+  async function loadTokenAnalyticsData(): Promise<void> {
+    settingsAux.usageLoading = true;
+    settingsAux.usageText = "Refreshing server quota and local token analytics...";
+    if (state.settingsOpen && state.settingsTab === "models") {
+      refreshSettingsOnly();
+    }
+    void refreshUsageInBackground();
+    try {
+      const [analyticsRes, rawRes] = await Promise.allSettled([
+        client.getTokenAnalytics ? client.getTokenAnalytics() : Promise.resolve(null),
+        client.getUsage(),
+      ]);
+      if (rawRes.status === "fulfilled") {
+        settingsAux.usageText = rawRes.value;
+      } else {
+        settingsAux.usageText =
+          rawRes.reason instanceof Error
+            ? rawRes.reason.message
+            : String(rawRes.reason);
+      }
+      if (analyticsRes.status === "fulfilled" && analyticsRes.value) {
+        state = { ...state, tokenAnalytics: analyticsRes.value };
+      } else if (rawRes.status === "fulfilled") {
+        const parsed = parseTokenAnalyticsFromRawText(rawRes.value);
+        if (parsed) {
+          state = { ...state, tokenAnalytics: parsed };
+        }
+      }
+    } finally {
+      settingsAux.usageLoading = false;
+      if (!disposed && state.settingsOpen && state.settingsTab === "models") {
+        refreshSettingsOnly();
+      }
+    }
+  }
+
+  async function openRightPanel(tab: RightPanelTab): Promise<void> {
+    state = {
+      ...state,
+      diffDrawerOpen: true,
+      rightPanelTab: tab,
+      overviewOpen: false,
+      convMenuOpen: false,
+    };
+    refreshConvMoreMenuOnly();
+    refreshOverviewOnly();
+    refreshRightPanelOnly();
+
+    const cid = state.activeConversationId;
+    if (tab === "review") {
+      await loadGitDiff();
+      if (!disposed && state.diffDrawerOpen && state.rightPanelTab === "review") {
+        refreshRightPanelOnly();
+      }
+    } else if (tab === "files") {
+      await loadWorkspaceFilesForPanel();
+      if (!disposed && state.diffDrawerOpen && state.rightPanelTab === "files") {
+        refreshRightPanelOnly();
+      }
+    } else if (tab === "tasks") {
+      if (cid && !state.overviewByConv[cid]) {
+        await loadConversationOverview(cid);
+      }
+    } else if (tab === "artifacts") {
+      if (cid && !state.overviewByConv[cid]) {
+        await loadConversationOverview(cid);
+      }
+      const arts = cid ? state.overviewByConv[cid]?.artifacts || [] : [];
+      if (
+        cid &&
+        !state.selectedArtifactPreview &&
+        arts.length > 0 &&
+        client.readConversationBrainItem
+      ) {
+        try {
+          const preview = await client.readConversationBrainItem(
+            cid,
+            "artifact",
+            arts[0].filename,
+          );
+          if (!disposed) {
+            state = { ...state, selectedArtifactPreview: preview };
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!disposed && state.diffDrawerOpen && state.rightPanelTab === "artifacts") {
+        refreshRightPanelOnly();
+      }
+    }
   }
 
   function refreshUsageInBackground(): Promise<void> {
@@ -385,20 +701,9 @@ export async function mountApp(
     modelMenu.activeSubmenu = null;
     popover = { kind: "none" };
     state = { ...state, settingsOpen: true, settingsTab: "models" };
-    settingsAux.usageText = "Refreshing server quota and local token usage...";
     refreshModelMenuSlot();
     refreshPopoverSlot();
-    refreshSettingsOnly();
-    void refreshUsageInBackground();
-    try {
-      settingsAux.usageText = await client.getUsage();
-    } catch (err) {
-      settingsAux.usageText =
-        err instanceof Error ? err.message : String(err);
-    }
-    if (state.settingsOpen && state.settingsTab === "models") {
-      refreshSettingsOnly();
-    }
+    await loadTokenAnalyticsData();
   }
 
   async function ensureTranscriptLoaded(convId: string): Promise<void> {
@@ -426,6 +731,12 @@ export async function mountApp(
       activeConversationId: convId,
       activeProjectId: conv ? conv.project_id : state.activeProjectId,
       loadingTranscriptId: alreadyCached ? null : convId,
+      overviewOpen: false,
+      convMenuOpen: false,
+      selectedTaskId: null,
+      selectedTaskLogPreview: null,
+      selectedArtifactPreview: null,
+      selectedFilePreview: null,
     };
     renderFullShell(true);
     void client.prewarmSession?.(convId);
@@ -438,10 +749,7 @@ export async function mountApp(
       refreshChatAreaOnly();
     }
     if (state.diffDrawerOpen) {
-      await loadGitDiff();
-      if (!disposed && seq === selectSeq) {
-        renderFullShell();
-      }
+      await openRightPanel(state.rightPanelTab);
     }
   }
 
@@ -475,6 +783,11 @@ export async function mountApp(
       conversations: [created, ...state.conversations],
       activeConversationId: created.local_id,
       activeProjectId: projectId,
+      overviewOpen: false,
+      convMenuOpen: false,
+      selectedTaskId: null,
+      selectedTaskLogPreview: null,
+      selectedArtifactPreview: null,
       transcripts: {
         ...state.transcripts,
         [created.local_id]: { local_id: created.local_id, turns: [] },
@@ -641,14 +954,15 @@ export async function mountApp(
   }
 
   function updateStepStatusBadgeDom(domKey: string, status: string): void {
-    const badge = root.querySelector<HTMLElement>(
+    const badges = root.querySelectorAll<HTMLElement>(
       `[data-step-status-key="${domKey}"]`,
     );
-    if (badge) {
-      badge.textContent = status;
+    const label = status === "active" ? "active" : status;
+    badges.forEach((badge) => {
+      badge.textContent = badge.closest("#diff-drawer-slot") && status === "active" ? "running" : label;
       badge.classList.toggle("is-active", status === "active");
       badge.classList.toggle("is-error", status === "error");
-    }
+    });
   }
 
   function handleStreamEvent(ev: FrontendStreamEvent): void {
@@ -773,6 +1087,16 @@ export async function mountApp(
       ) {
         updateStepStatusBadgeDom(domKey, ev.step.status);
         const targetText = formatToolStepBody(ev.step);
+        const liveOutputText =
+          [
+            ev.step.tool_output || "",
+            ev.step.error_message ? `Error: ${ev.step.error_message}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n") ||
+          (ev.step.status === "active"
+            ? "Command is running..."
+            : "(No command stdout/stderr recorded)");
         batcher.enqueue(domKey, targetText, (latestText) => {
           const liveNode = root.querySelector<HTMLElement>(
             `[data-step-key="${domKey}"]`,
@@ -780,9 +1104,25 @@ export async function mountApp(
           if (liveNode) {
             liveNode.textContent = latestText;
           }
+          const rightTerm = root.querySelector<HTMLElement>(
+            `#right-panel-task-output[data-active-task-step-key="${domKey}"]`,
+          );
+          if (rightTerm) {
+            rightTerm.textContent = liveOutputText;
+          }
         });
+        if (state.overviewOpen && !state.diffDrawerOpen) {
+          refreshOverviewOnly();
+        }
       } else {
         refreshChatAreaOnly();
+        if (
+          state.diffDrawerOpen &&
+          state.rightPanelTab === "tasks" &&
+          (ev.step.kind === "tool" || ev.step.kind === "permission-denied")
+        ) {
+          refreshRightPanelOnly();
+        }
       }
       return;
     }
@@ -819,8 +1159,20 @@ export async function mountApp(
         state = dq.nextState;
         refreshChatAreaOnly();
         void refreshUsageInBackground();
-        if (state.diffDrawerOpen && convId === state.activeConversationId) {
-          void loadGitDiff().then(() => renderFullShell());
+        triggerAgentNotification(
+          state.settings,
+          "RustGravity",
+          ev.denied_actions.length > 0
+            ? `Action requires approval (${ev.denied_actions.join(", ")})`
+            : "Agent turn completed",
+        );
+        if (state.overviewOpen || state.diffDrawerOpen) {
+          void loadConversationOverview(convId);
+        }
+        if (state.diffDrawerOpen && state.rightPanelTab === "review" && convId === state.activeConversationId) {
+          void loadGitDiff().then(() => refreshRightPanelOnly());
+        } else if (state.diffDrawerOpen && state.rightPanelTab === "tasks" && convId === state.activeConversationId) {
+          refreshRightPanelOnly();
         }
         if (dq.dispatchNext) {
           void dispatchPromptToBackend(convId, dq.dispatchNext);
@@ -831,6 +1183,16 @@ export async function mountApp(
           inFlightByConv: { ...state.inFlightByConv, [convId]: false },
         };
         refreshChatAreaOnly();
+        if (ev.status === "ERROR") {
+          triggerAgentNotification(
+            state.settings,
+            "RustGravity",
+            ev.error || "Agent turn failed",
+          );
+        }
+        if (state.diffDrawerOpen && state.rightPanelTab === "tasks" && convId === state.activeConversationId) {
+          refreshRightPanelOnly();
+        }
       }
     }
   }
@@ -840,7 +1202,7 @@ export async function mountApp(
   const firstConv = boot.conversations[0] || null;
   state = {
     ...state,
-    settings: boot.settings,
+    settings: { ...state.settings, ...boot.settings },
     projects: boot.projects,
     conversations: boot.conversations,
     models: boot.models,
@@ -852,6 +1214,7 @@ export async function mountApp(
       : boot.projects[0]?.id || null,
     loadingTranscriptId: firstConv ? firstConv.local_id : null,
   };
+  applyAppearanceToDom(state.settings);
 
   const unlisten = await client.onStreamEvent(handleStreamEvent);
   renderFullShell();
@@ -901,6 +1264,22 @@ export async function mountApp(
           refreshSettingsOnly();
         }
       }
+      if (state.agyHealth.found) {
+        try {
+          const remoteSt = await client.remoteControl("status");
+          if (!disposed) {
+            state = { ...state, remoteStatus: remoteSt };
+            const badgeDot = root.querySelector<HTMLElement>(".rg-remote-badge .rg-remote-dot");
+            const badgeLabel = root.querySelector<HTMLElement>(".rg-remote-badge span:last-child");
+            const on = remoteSt.running || state.settings.remote_control_on_session;
+            badgeDot?.classList.toggle("is-on", on);
+            if (badgeLabel) badgeLabel.textContent = `Remote ${on ? "ON" : "OFF"}`;
+            if (state.settingsOpen) refreshSettingsOnly();
+          }
+        } catch {
+          // ignore if daemon status unavailable
+        }
+      }
       void refreshUsageInBackground();
     } catch {
       // Offline / missing CLI already handled by bootstrap health card
@@ -919,7 +1298,11 @@ export async function mountApp(
       const href = anchor.getAttribute("href") || "";
       if (/^https?:\/\//i.test(href)) {
         try {
-          await client.openExternalUrl(href);
+          if (state.settings.link_open_mode === "copy-only" && navigator.clipboard) {
+            await navigator.clipboard.writeText(href);
+          } else {
+            await client.openExternalUrl(href);
+          }
         } catch {
           // ignore
         }
@@ -964,8 +1347,15 @@ export async function mountApp(
     if (tabAttr) {
       state = { ...state, settingsTab: tabAttr };
       refreshSettingsOnly();
-      if (tabAttr === "models" && !state.usageSnapshot) {
-        void refreshUsageInBackground();
+      if (tabAttr === "models") {
+        if (!state.usageSnapshot) {
+          void refreshUsageInBackground();
+        }
+        if (!state.tokenAnalytics) {
+          void loadTokenAnalyticsData();
+        }
+      } else if (tabAttr === "conversations" && !state.customizations) {
+        void loadCustomizations(false);
       }
       return;
     }
@@ -985,8 +1375,50 @@ export async function mountApp(
           break;
         }
         case "open-settings": {
-          state = { ...state, settingsOpen: true };
+          state = { ...state, settingsOpen: true, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
           refreshSettingsOnly();
+          if (state.settingsTab === "models" && !state.tokenAnalytics) {
+            void loadTokenAnalyticsData();
+          } else if (state.settingsTab === "conversations" && !state.customizations) {
+            void loadCustomizations(false);
+          }
+          break;
+        }
+        case "open-project-settings": {
+          const pid = target.getAttribute("data-project-id");
+          state = {
+            ...state,
+            settingsOpen: true,
+            settingsTab: "project-detail",
+            selectedSettingsProjectId: pid,
+          };
+          refreshSettingsOnly();
+          break;
+        }
+        case "settings-project-new-conv": {
+          const pid = target.getAttribute("data-project-id");
+          state = { ...state, settingsOpen: false };
+          await createConversationForProject(pid);
+          renderFullShell(true);
+          break;
+        }
+        case "open-plugins-settings": {
+          state = {
+            ...state,
+            settingsOpen: true,
+            settingsTab: "conversations",
+            convMenuOpen: false,
+          };
+          refreshConvMoreMenuOnly();
+          refreshSettingsOnly();
+          void loadCustomizations(false);
+          break;
+        }
+        case "give-feedback": {
+          await client.openExternalUrl(
+            "https://github.com/muktiaji13/rustgravity/issues",
+          );
           break;
         }
         case "close-settings":
@@ -1383,77 +1815,582 @@ export async function mountApp(
           }
           break;
         }
-        case "toggle-diff-drawer": {
-          const nextOpen = !state.diffDrawerOpen;
-          state = { ...state, diffDrawerOpen: nextOpen };
-          if (nextOpen) {
-            await loadGitDiff();
+        case "toggle-conv-menu": {
+          e.stopPropagation();
+          state = { ...state, convMenuOpen: !state.convMenuOpen };
+          refreshConvMoreMenuOnly();
+          break;
+        }
+        case "toggle-overview-panel": {
+          e.stopPropagation();
+          if (state.diffDrawerOpen) {
+            state = {
+              ...state,
+              diffDrawerOpen: false,
+              overviewOpen: true,
+              convMenuOpen: false,
+            };
+          } else {
+            state = {
+              ...state,
+              overviewOpen: !state.overviewOpen,
+              convMenuOpen: false,
+            };
+          }
+          refreshConvMoreMenuOnly();
+          refreshRightPanelOnly();
+          refreshOverviewOnly();
+          if (state.overviewOpen) {
+            void loadConversationOverview(state.activeConversationId);
+            void loadGitDiff().then(() => {
+              if (!disposed && state.overviewOpen && !state.diffDrawerOpen) {
+                refreshOverviewOnly();
+              }
+            });
+          }
+          break;
+        }
+        case "close-overview-panel": {
+          state = { ...state, overviewOpen: false };
+          refreshOverviewOnly();
+          break;
+        }
+        case "open-right-tab":
+        case "switch-right-tab": {
+          const tab = (target.getAttribute("data-right-tab") ||
+            "review") as RightPanelTab;
+          await openRightPanel(tab);
+          break;
+        }
+        case "inspect-step-task": {
+          e.preventDefault();
+          e.stopPropagation();
+          const taskId = target.getAttribute("data-task-id");
+          if (taskId) {
+            state = {
+              ...state,
+              selectedTaskId: taskId,
+              selectedTaskLogPreview: null,
+            };
+            await openRightPanel("tasks");
+          }
+          break;
+        }
+        case "inspect-task":
+        case "select-task-item": {
+          const taskId = target.getAttribute("data-task-id");
+          if (taskId) {
+            state = {
+              ...state,
+              selectedTaskId: taskId,
+              selectedTaskLogPreview: null,
+            };
+            await openRightPanel("tasks");
+            if (
+              taskId.startsWith("brain:") &&
+              state.activeConversationId &&
+              client.readConversationBrainItem
+            ) {
+              const fname = taskId.slice("brain:".length);
+              try {
+                const preview = await client.readConversationBrainItem(
+                  state.activeConversationId,
+                  "task",
+                  fname,
+                );
+                if (!disposed) {
+                  state = { ...state, selectedTaskLogPreview: preview };
+                  refreshRightPanelOnly();
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+          break;
+        }
+        case "inspect-artifact": {
+          const fname = target.getAttribute("data-artifact-file");
+          if (fname && state.activeConversationId) {
+            await openRightPanel("artifacts");
+            if (client.readConversationBrainItem) {
+              try {
+                const preview = await client.readConversationBrainItem(
+                  state.activeConversationId,
+                  "artifact",
+                  fname,
+                );
+                if (!disposed) {
+                  state = { ...state, selectedArtifactPreview: preview };
+                  refreshRightPanelOnly();
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+          break;
+        }
+        case "preview-workspace-file": {
+          const fp = target.getAttribute("data-file-path");
+          const activeConv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          const projId = activeConv ? activeConv.project_id : state.activeProjectId;
+          if (fp && client.readProjectFile) {
+            try {
+              const preview = await client.readProjectFile(projId, fp);
+              if (!disposed) {
+                state = { ...state, selectedFilePreview: preview };
+                refreshRightPanelOnly();
+              }
+            } catch (err) {
+              if (!disposed) {
+                state = {
+                  ...state,
+                  selectedFilePreview: {
+                    path: fp,
+                    content: err instanceof Error ? err.message : String(err),
+                    truncated: false,
+                    size_bytes: 0,
+                  },
+                };
+                refreshRightPanelOnly();
+              }
+            }
+          }
+          break;
+        }
+        case "mention-preview-file": {
+          const fp = target.getAttribute("data-file-path");
+          if (fp) {
+            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${fp} `;
+            renderFullShell(true);
+          }
+          break;
+        }
+        case "copy-right-preview": {
+          const txt =
+            state.rightPanelTab === "artifacts"
+              ? state.selectedArtifactPreview?.content
+              : state.rightPanelTab === "files"
+                ? state.selectedFilePreview?.content
+                : "";
+          if (txt && navigator.clipboard) {
+            await navigator.clipboard.writeText(txt);
+          }
+          break;
+        }
+        case "conv-menu-rename": {
+          const cid = state.activeConversationId;
+          const current = state.conversations.find((c) => c.local_id === cid);
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          if (cid && current) {
+            const nextTitle = window.prompt(
+              "Rename conversation:",
+              current.title,
+            );
+            if (nextTitle && nextTitle.trim()) {
+              const updated = await client.renameConversation(cid, nextTitle);
+              state = {
+                ...state,
+                conversations: state.conversations.map((c) =>
+                  c.local_id === cid ? updated : c,
+                ),
+              };
+              renderFullShell();
+            }
+          }
+          break;
+        }
+        case "conv-menu-pin": {
+          const cid = state.activeConversationId;
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          if (cid) {
+            const updated = await client.togglePinConversation(cid);
+            state = {
+              ...state,
+              conversations: state.conversations.map((c) =>
+                c.local_id === cid ? updated : c,
+              ),
+            };
+            renderFullShell();
+          }
+          break;
+        }
+        case "conv-menu-remote": {
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          const op = state.remoteStatus?.running ? "stop" : "start";
+          try {
+            const res = await client.remoteControl(op);
+            state = { ...state, remoteStatus: res };
+          } catch (err) {
+            state = {
+              ...state,
+              remoteStatus: {
+                running: false,
+                raw_output: err instanceof Error ? err.message : String(err),
+              },
+            };
           }
           renderFullShell();
           break;
         }
+        case "conv-menu-copy-markdown": {
+          const cid = state.activeConversationId;
+          const tr = cid ? state.transcripts[cid] : undefined;
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          if (tr && navigator.clipboard) {
+            const md = tr.turns
+              .map((t) => {
+                const ans = t.steps
+                  .filter((s) => s.kind === "agent-response")
+                  .map((s) => s.text)
+                  .join("\n\n");
+                return `## User\n${t.user_text}\n\n## Assistant\n${ans}`;
+              })
+              .join("\n\n---\n\n");
+            await navigator.clipboard.writeText(md);
+          }
+          break;
+        }
+        case "conv-menu-copy-id": {
+          const conv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          const idToCopy = conv?.agy_conversation_id || conv?.local_id || "";
+          if (idToCopy && navigator.clipboard) {
+            await navigator.clipboard.writeText(idToCopy);
+          }
+          break;
+        }
+        case "conv-menu-delete": {
+          const cid = state.activeConversationId;
+          state = { ...state, convMenuOpen: false };
+          if (cid) {
+            await client.deleteConversation(cid);
+            const remaining = state.conversations.filter(
+              (c) => c.local_id !== cid,
+            );
+            const nextActiveConv = remaining[0] || null;
+            state = {
+              ...state,
+              conversations: remaining,
+              activeConversationId: nextActiveConv?.local_id || null,
+              activeProjectId: nextActiveConv
+                ? nextActiveConv.project_id
+                : state.activeProjectId,
+              overviewOpen: false,
+            };
+            if (nextActiveConv) {
+              await ensureTranscriptLoaded(nextActiveConv.local_id);
+            }
+            renderFullShell();
+          }
+          break;
+        }
+        case "toggle-diff-drawer": {
+          const nextOpen = !state.diffDrawerOpen;
+          if (nextOpen) {
+            await openRightPanel(state.rightPanelTab);
+          } else {
+            state = { ...state, diffDrawerOpen: false };
+            refreshRightPanelOnly();
+          }
+          break;
+        }
         case "refresh-diff": {
-          await loadGitDiff();
-          renderFullShell();
+          if (state.rightPanelTab === "review") {
+            await loadGitDiff();
+          } else if (state.rightPanelTab === "files") {
+            await loadWorkspaceFilesForPanel();
+          } else {
+            await loadConversationOverview(state.activeConversationId);
+          }
+          refreshRightPanelOnly();
           break;
         }
         case "filter-diff-file": {
           const fp = target.getAttribute("data-file-path") || "";
           diffFileFilter = fp ? fp : null;
           await loadGitDiff();
-          renderFullShell();
+          refreshRightPanelOnly();
           break;
         }
         case "set-layout": {
           const layout = target.getAttribute("data-layout") as InterfaceLayout;
-          const saved = await client.saveAppSettings({
+          await saveAndApplySettings({
             ...state.settings,
             interface_layout: layout,
           });
-          state = {
-            ...state,
-            settings: saved,
-            diffDrawerOpen:
-              layout === "knowledge-work" ? false : state.diffDrawerOpen,
-          };
+          if (layout === "knowledge-work") {
+            state = { ...state, diffDrawerOpen: false };
+          }
           renderFullShell();
           break;
         }
         case "set-queue-mode": {
           const qm = target.getAttribute("data-queue-mode") as QueueMode;
-          const saved = await client.saveAppSettings({
+          await saveAndApplySettings({
             ...state.settings,
             queue_mode: qm,
           });
-          state = { ...state, settings: saved };
-          renderFullShell();
+          refreshSettingsOnly();
           break;
         }
         case "set-send-key": {
           const sk = target.getAttribute("data-send-key") as SendKey;
-          const saved = await client.saveAppSettings({
+          await saveAndApplySettings({
             ...state.settings,
             send_key: sk,
           });
-          state = { ...state, settings: saved };
-          renderFullShell();
+          refreshSettingsOnly();
           break;
         }
         case "toggle-sandbox": {
-          const saved = await client.saveAppSettings({
+          await saveAndApplySettings({
             ...state.settings,
             sandbox_enabled: !state.settings.sandbox_enabled,
           });
-          state = { ...state, settings: saved };
-          renderFullShell();
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-prevent-sleep": {
+          await saveAndApplySettings({
+            ...state.settings,
+            prevent_sleep: !state.settings.prevent_sleep,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-auto-prewarm": {
+          await saveAndApplySettings({
+            ...state.settings,
+            auto_prewarm: state.settings.auto_prewarm === false,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "copy-remote-url": {
+          if (navigator.clipboard) {
+            await navigator.clipboard.writeText("https://antigravity.google.com");
+          }
+          break;
+        }
+        case "set-conv-steps": {
+          const cs = target.getAttribute("data-conv-steps") as
+            | "default"
+            | "verbose";
+          await saveAndApplySettings({
+            ...state.settings,
+            conversation_steps: cs,
+          });
+          refreshChatAreaOnly();
+          refreshSettingsOnly();
+          break;
+        }
+        case "set-theme-mode": {
+          const tm = target.getAttribute("data-theme-mode") as
+            | "system"
+            | "light"
+            | "dark";
+          const preset =
+            tm === "light"
+              ? THEME_PRESETS.find((p) => p.id === "light")!
+              : THEME_PRESETS[0];
+          await saveAndApplySettings({
+            ...state.settings,
+            theme_mode: tm,
+            theme_preset: preset.id,
+            custom_bg: preset.bg,
+            custom_fg: preset.fg,
+            custom_accent: preset.accent,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "set-contrast": {
+          const c = target.getAttribute("data-contrast") as
+            | "default"
+            | "strong";
+          await saveAndApplySettings({
+            ...state.settings,
+            contrast: c,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-notifications": {
+          const next = state.settings.notifications_enabled === false;
+          if (
+            next &&
+            typeof Notification !== "undefined" &&
+            Notification.permission === "default"
+          ) {
+            void Notification.requestPermission();
+          }
+          await saveAndApplySettings({
+            ...state.settings,
+            notifications_enabled: next,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-sounds": {
+          const next = !state.settings.sound_enabled;
+          await saveAndApplySettings({
+            ...state.settings,
+            sound_enabled: next,
+          });
+          if (next) {
+            playAgentChime(state.settings.sound_volume ?? 80);
+          }
+          refreshSettingsOnly();
+          break;
+        }
+        case "test-sound": {
+          playAgentChime(state.settings.sound_volume ?? 80);
+          break;
+        }
+        case "set-link-open-mode": {
+          const lm = target.getAttribute("data-link-mode") as
+            | "external"
+            | "copy-only";
+          await saveAndApplySettings({
+            ...state.settings,
+            link_open_mode: lm,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "pick-download-dir": {
+          const picked = await client.pickProjectFolderDialog();
+          if (picked && picked.trim()) {
+            await saveAndApplySettings({
+              ...state.settings,
+              download_dir: picked.trim(),
+            });
+            refreshSettingsOnly();
+          }
+          break;
+        }
+        case "save-browser-domains": {
+          const inp = root.querySelector<HTMLInputElement>(
+            "#settings-browser-domains",
+          );
+          await saveAndApplySettings({
+            ...state.settings,
+            browser_allowed_domains: inp?.value.trim() || "",
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "refresh-customizations": {
+          await loadCustomizations(true);
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-agy-plugin": {
+          const pname = target.getAttribute("data-plugin-name");
+          const curEnabled = target.getAttribute("data-plugin-enabled") === "true";
+          if (pname && client.toggleAgyPlugin) {
+            try {
+              const snap = await client.toggleAgyPlugin(pname, !curEnabled);
+              if (!disposed) {
+                state = { ...state, customizations: snap };
+                refreshSettingsOnly();
+              }
+            } catch (err) {
+              settingsAux.accountStatusText =
+                err instanceof Error ? err.message : String(err);
+              refreshSettingsOnly();
+            }
+          }
+          break;
+        }
+        case "save-profile-name": {
+          const inp = root.querySelector<HTMLInputElement>(
+            "#settings-profile-name",
+          );
+          await saveAndApplySettings({
+            ...state.settings,
+            profile_display_name: inp?.value.trim() || "",
+          });
+          settingsAux.accountStatusText = "Profile display name updated.";
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-telemetry": {
+          await saveAndApplySettings({
+            ...state.settings,
+            telemetry_enabled: !state.settings.telemetry_enabled,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "toggle-marketing-emails": {
+          await saveAndApplySettings({
+            ...state.settings,
+            marketing_emails: !state.settings.marketing_emails,
+          });
+          refreshSettingsOnly();
+          break;
+        }
+        case "refresh-account-status": {
+          if (client.probeAgyHealth) {
+            const health = await client.probeAgyHealth();
+            if (!disposed) {
+              state = { ...state, agyHealth: health };
+              settingsAux.accountStatusText = health.authenticated
+                ? `Signed in${health.account_email ? ` as ${health.account_email}` : ""}.`
+                : "Not signed in to agy CLI.";
+              refreshChatAreaOnly();
+              refreshSettingsOnly();
+            }
+          }
+          break;
+        }
+        case "logout-agy": {
+          if (client.logoutAgy) {
+            const health = await client.logoutAgy();
+            if (!disposed) {
+              state = { ...state, agyHealth: health };
+              settingsAux.accountStatusText = "Signed out of agy CLI.";
+              refreshChatAreaOnly();
+              refreshSettingsOnly();
+            }
+          }
+          break;
+        }
+        case "clear-local-caches": {
+          if (client.clearLocalCaches) {
+            await client.clearLocalCaches();
+          }
+          state = { ...state, usageSnapshot: null, tokenAnalytics: null };
+          settingsAux.usageText = "";
+          settingsAux.accountStatusText = "Local caches cleared.";
+          refreshSettingsOnly();
+          break;
+        }
+        case "copy-token-table": {
+          if (state.tokenAnalytics && navigator.clipboard) {
+            await navigator.clipboard.writeText(
+              formatTokenAnalyticsMarkdownTable(state.tokenAnalytics),
+            );
+          }
           break;
         }
         case "toggle-session-remote": {
-          const saved = await client.saveAppSettings({
+          await saveAndApplySettings({
             ...state.settings,
             remote_control_on_session: !state.settings.remote_control_on_session,
           });
-          state = { ...state, settings: saved };
           renderFullShell();
           break;
         }
@@ -1489,15 +2426,7 @@ export async function mountApp(
           break;
         }
         case "check-usage": {
-          settingsAux.usageText = "Fetching quota and token analytics...";
-          refreshSettingsOnly();
-          try {
-            settingsAux.usageText = await client.getUsage();
-          } catch (err) {
-            settingsAux.usageText =
-              err instanceof Error ? err.message : String(err);
-          }
-          refreshSettingsOnly();
+          await loadTokenAnalyticsData();
           break;
         }
         case "save-agy-path": {
@@ -1559,6 +2488,43 @@ export async function mountApp(
         searchQuery: (el as HTMLInputElement).value,
       };
       refreshSidebarOnly();
+      return;
+    }
+
+    if (el.id === "right-files-filter") {
+      state = {
+        ...state,
+        filesFilterQuery: (el as HTMLInputElement).value,
+      };
+      refreshRightPanelOnly();
+      return;
+    }
+
+    if (el.id === "settings-shortcuts-search") {
+      state = {
+        ...state,
+        shortcutsQuery: (el as HTMLInputElement).value,
+      };
+      refreshSettingsOnly();
+      return;
+    }
+
+    if (el.id === "settings-skills-search") {
+      state = {
+        ...state,
+        skillsQuery: (el as HTMLInputElement).value,
+      };
+      refreshSettingsOnly();
+      return;
+    }
+
+    if (el.id === "settings-sound-volume") {
+      const vol = Number((el as HTMLInputElement).value || "80");
+      state = {
+        ...state,
+        settings: { ...state.settings, sound_volume: vol },
+      };
+      refreshSettingsOnly();
       return;
     }
 
@@ -1672,25 +2638,97 @@ export async function mountApp(
 
       if (el.id === "settings-default-mode") {
         const val = (el as HTMLSelectElement).value as ExecutionMode;
-        const saved = await client.saveAppSettings({
+        await saveAndApplySettings({
           ...state.settings,
           default_mode: val,
         });
-        state = { ...state, settings: saved };
-        renderFullShell();
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (el.id === "settings-remote-mode") {
+        const val = (el as HTMLSelectElement).value as ExecutionMode;
+        await saveAndApplySettings({
+          ...state.settings,
+          remote_mode: val,
+        });
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (el.id === "settings-font-family") {
+        const val = (el as HTMLSelectElement).value as
+          | "inter"
+          | "google-sans"
+          | "jetbrains-mono";
+        await saveAndApplySettings({
+          ...state.settings,
+          font_family: val,
+        });
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (el.id === "settings-font-size") {
+        const val = Number((el as HTMLSelectElement).value || "14");
+        await saveAndApplySettings({
+          ...state.settings,
+          font_size: val,
+        });
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (el.id === "settings-theme-preset") {
+        const val = (el as HTMLSelectElement).value;
+        const preset =
+          THEME_PRESETS.find((p) => p.id === val) || THEME_PRESETS[0];
+        await saveAndApplySettings({
+          ...state.settings,
+          theme_mode: preset.mode,
+          theme_preset: preset.id,
+          custom_bg: preset.bg,
+          custom_fg: preset.fg,
+          custom_accent: preset.accent,
+        });
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (
+        el.id === "settings-color-bg" ||
+        el.id === "settings-color-fg" ||
+        el.id === "settings-color-accent"
+      ) {
+        const val = (el as HTMLInputElement).value;
+        const next = { ...state.settings };
+        if (el.id === "settings-color-bg") next.custom_bg = val;
+        if (el.id === "settings-color-fg") next.custom_fg = val;
+        if (el.id === "settings-color-accent") next.custom_accent = val;
+        await saveAndApplySettings(next);
+        refreshSettingsOnly();
+        return;
+      }
+
+      if (el.id === "settings-sound-volume") {
+        const vol = Number((el as HTMLInputElement).value || "80");
+        await saveAndApplySettings({
+          ...state.settings,
+          sound_volume: vol,
+        });
+        refreshSettingsOnly();
         return;
       }
 
       if (el.id === "settings-default-model") {
         const val = (el as HTMLSelectElement).value;
         const entry = state.models.find((m) => m.id === val);
-        const saved = await client.saveAppSettings({
+        await saveAndApplySettings({
           ...state.settings,
           default_model: val,
           default_effort: entry?.effort || state.settings.default_effort,
         });
-        state = { ...state, settings: saved };
-        renderFullShell();
+        refreshSettingsOnly();
       }
     } catch {
       // handled safely
@@ -1706,6 +2744,11 @@ export async function mountApp(
           refreshModelMenuSlot();
           return;
         }
+        if (state.convMenuOpen) {
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          return;
+        }
         if (popover.kind !== "none") {
           popover = { kind: "none" };
           refreshPopoverSlot();
@@ -1718,10 +2761,103 @@ export async function mountApp(
         }
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.shiftKey || e.altKey) &&
+        e.key.toLowerCase() === "b"
+      ) {
+        e.preventDefault();
+        if (state.diffDrawerOpen) {
+          state = { ...state, diffDrawerOpen: false };
+          refreshRightPanelOnly();
+        } else {
+          await openRightPanel(state.rightPanelTab);
+        }
+        return;
+      }
+
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        const cid = state.activeConversationId;
+        if (cid) {
+          const updated = await client.togglePinConversation(cid);
+          state = {
+            ...state,
+            conversations: state.conversations.map((c) =>
+              c.local_id === cid ? updated : c,
+            ),
+          };
+          renderFullShell();
+        }
+        return;
+      }
+
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.key === "ArrowUp" || e.key === "ArrowDown")
+      ) {
+        if (state.conversations.length > 1) {
+          e.preventDefault();
+          const idx = state.conversations.findIndex(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          const delta = e.key === "ArrowUp" ? -1 : 1;
+          const nextIdx =
+            idx < 0
+              ? 0
+              : (idx + delta + state.conversations.length) %
+                state.conversations.length;
+          await selectConversation(state.conversations[nextIdx].local_id);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        state = {
+          ...state,
+          overviewOpen: !state.overviewOpen,
+          diffDrawerOpen: false,
+        };
+        refreshRightPanelOnly();
+        refreshOverviewOnly();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
         e.preventDefault();
         state = { ...state, sidebarCollapsed: !state.sidebarCollapsed };
         renderFullShell();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        root.querySelector<HTMLInputElement>("#sidebar-search")?.focus();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.focus();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+        e.preventDefault();
+        root.querySelector<HTMLButtonElement>("#composer-model-trigger")?.click();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        const cid = state.activeConversationId;
+        if (cid && state.inFlightByConv[cid]) {
+          e.preventDefault();
+          stoppedByUser[cid] = true;
+          await client.stopChatGeneration(cid);
+        }
         return;
       }
 
@@ -1732,9 +2868,13 @@ export async function mountApp(
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "," || e.key === "?")) {
         e.preventDefault();
-        state = { ...state, settingsOpen: !state.settingsOpen };
+        if (e.key === "?") {
+          state = { ...state, settingsOpen: true, settingsTab: "shortcuts" };
+        } else {
+          state = { ...state, settingsOpen: !state.settingsOpen };
+        }
         refreshSettingsOnly();
         return;
       }
@@ -1821,12 +2961,16 @@ export async function mountApp(
   };
 
   const onDocClick = (e: MouseEvent) => {
-    if (!modelMenu.open) return;
     const rawTarget = e.target as HTMLElement | null;
-    if (rawTarget?.closest(".rg-model-picker")) return;
-    modelMenu.open = false;
-    modelMenu.activeSubmenu = null;
-    refreshModelMenuSlot();
+    if (modelMenu.open && !rawTarget?.closest(".rg-model-picker")) {
+      modelMenu.open = false;
+      modelMenu.activeSubmenu = null;
+      refreshModelMenuSlot();
+    }
+    if (state.convMenuOpen && !rawTarget?.closest("#conv-more-menu-slot")) {
+      state = { ...state, convMenuOpen: false };
+      refreshConvMoreMenuOnly();
+    }
   };
 
   root.addEventListener("click", onClick);

@@ -2,16 +2,35 @@ import type {
   AgyHealth,
   AppSettings,
   ConversationMeta,
+  ConversationOverview,
+  CustomizationsSnapshot,
+  FilePreviewContent,
   FrontendStreamEvent,
   GitDiffSummary,
   ModelEntry,
   Project,
   QuotaSnapshot,
   RemoteControlStatus,
+  TokenAnalyticsSnapshot,
   Transcript,
 } from "./types";
 
-export type SettingsTab = "general" | "models" | "storage" | "projects" | "about";
+export type SettingsTab =
+  | "general"
+  | "application"
+  | "appearance"
+  | "shortcuts"
+  | "notifications"
+  | "models"
+  | "browser"
+  | "conversations"
+  | "projects"
+  | "project-detail"
+  | "account"
+  | "storage"
+  | "about";
+
+export type RightPanelTab = "review" | "files" | "tasks" | "artifacts";
 
 export interface AppState {
   settings: AppSettings;
@@ -24,6 +43,8 @@ export interface AppState {
   agyHealth: AgyHealth;
   remoteStatus: RemoteControlStatus | null;
   usageSnapshot: QuotaSnapshot | null;
+  tokenAnalytics: TokenAnalyticsSnapshot | null;
+  customizations: CustomizationsSnapshot | null;
   loadingTranscriptId: string | null;
   gitDiff: GitDiffSummary | null;
   inFlightByConv: Record<string, boolean>;
@@ -33,7 +54,20 @@ export interface AppState {
   sidebarCollapsed: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
+  selectedSettingsProjectId: string | null;
+  shortcutsQuery: string;
+  skillsQuery: string;
+  convMenuOpen: boolean;
+  overviewOpen: boolean;
   diffDrawerOpen: boolean;
+  rightPanelTab: RightPanelTab;
+  workspaceFiles: string[];
+  filesFilterQuery: string;
+  selectedFilePreview: FilePreviewContent | null;
+  selectedTaskId: string | null;
+  selectedTaskLogPreview: FilePreviewContent | null;
+  selectedArtifactPreview: FilePreviewContent | null;
+  overviewByConv: Record<string, ConversationOverview>;
   searchQuery: string;
 }
 
@@ -45,11 +79,32 @@ export function createInitialState(): AppState {
       default_model: "gemini-4-carbon-high",
       default_effort: "high",
       default_mode: "request-review",
+      remote_mode: "request-review",
       sandbox_enabled: false,
       remote_control_on_session: false,
+      prevent_sleep: false,
+      auto_prewarm: true,
       interface_layout: "software-engineering",
       queue_mode: "queue",
       send_key: "enter",
+      conversation_steps: "default",
+      theme_mode: "dark",
+      contrast: "default",
+      font_family: "inter",
+      font_size: 14,
+      theme_preset: "default-dark",
+      custom_bg: "#050608",
+      custom_fg: "#e8eaed",
+      custom_accent: "#3b82f6",
+      notifications_enabled: true,
+      sound_enabled: false,
+      sound_volume: 80,
+      link_open_mode: "external",
+      download_dir: "",
+      browser_allowed_domains: "",
+      profile_display_name: "",
+      telemetry_enabled: false,
+      marketing_emails: false,
     },
     projects: [],
     conversations: [],
@@ -63,9 +118,14 @@ export function createInitialState(): AppState {
       version: null,
       install_hint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
       authenticated: true,
+      account_email: null,
+      detected_name: null,
+      plan_label: null,
     },
     remoteStatus: null,
     usageSnapshot: null,
+    tokenAnalytics: null,
+    customizations: null,
     loadingTranscriptId: null,
     gitDiff: null,
     inFlightByConv: {},
@@ -75,7 +135,20 @@ export function createInitialState(): AppState {
     sidebarCollapsed: false,
     settingsOpen: false,
     settingsTab: "general",
+    selectedSettingsProjectId: null,
+    shortcutsQuery: "",
+    skillsQuery: "",
+    convMenuOpen: false,
+    overviewOpen: false,
     diffDrawerOpen: false,
+    rightPanelTab: "review",
+    workspaceFiles: [],
+    filesFilterQuery: "",
+    selectedFilePreview: null,
+    selectedTaskId: null,
+    selectedTaskLogPreview: null,
+    selectedArtifactPreview: null,
+    overviewByConv: {},
     searchQuery: "",
   };
 }

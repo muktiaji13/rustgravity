@@ -7,7 +7,10 @@ import type {
   AppSettings,
   BootstrapState,
   ConversationMeta,
+  ConversationOverview,
+  CustomizationsSnapshot,
   ExecutionMode,
+  FilePreviewContent,
   FrontendStreamEvent,
   GitDiffSummary,
   ModelEntry,
@@ -15,6 +18,7 @@ import type {
   QuotaSnapshot,
   RemoteControlStatus,
   SyncStateResult,
+  TokenAnalyticsSnapshot,
   Transcript,
 } from "./types";
 
@@ -66,6 +70,24 @@ export interface ApiClient {
   refreshUsageSnapshot?(): Promise<QuotaSnapshot>;
   getUsage(): Promise<string>;
   conversationsMaintenance(action: "list" | "compact"): Promise<string>;
+  logoutAgy?(): Promise<AgyHealth>;
+  getTokenAnalytics?(): Promise<TokenAnalyticsSnapshot>;
+  getCustomizations?(forceRefresh?: boolean): Promise<CustomizationsSnapshot>;
+  toggleAgyPlugin?(
+    pluginName: string,
+    enabled: boolean,
+  ): Promise<CustomizationsSnapshot>;
+  clearLocalCaches?(): Promise<void>;
+  getConversationOverview?(localId: string): Promise<ConversationOverview>;
+  readConversationBrainItem?(
+    localId: string,
+    kind: "artifact" | "task",
+    filename: string,
+  ): Promise<FilePreviewContent>;
+  readProjectFile?(
+    projectId: string | null,
+    relPath: string,
+  ): Promise<FilePreviewContent>;
   onStreamEvent(
     handler: (event: FrontendStreamEvent) => void,
   ): Promise<() => void>;
@@ -167,6 +189,34 @@ export function createTauriApiClient(): ApiClient {
     getUsage: () => invoke<string>("get_usage_cmd"),
     conversationsMaintenance: (action) =>
       invoke<string>("conversations_maintenance_cmd", { action }),
+    logoutAgy: () => invoke<AgyHealth>("logout_agy_cmd"),
+    getTokenAnalytics: () =>
+      invoke<TokenAnalyticsSnapshot>("get_token_analytics_cmd"),
+    getCustomizations: (forceRefresh) =>
+      invoke<CustomizationsSnapshot>("get_customizations_cmd", {
+        forceRefresh: forceRefresh ?? false,
+      }),
+    toggleAgyPlugin: (pluginName, enabled) =>
+      invoke<CustomizationsSnapshot>("toggle_agy_plugin_cmd", {
+        pluginName,
+        enabled,
+      }),
+    clearLocalCaches: () => invoke<void>("clear_local_caches_cmd"),
+    getConversationOverview: (localId) =>
+      invoke<ConversationOverview>("get_conversation_overview_cmd", {
+        localId,
+      }),
+    readConversationBrainItem: (localId, kind, filename) =>
+      invoke<FilePreviewContent>("read_conversation_brain_item_cmd", {
+        localId,
+        kind,
+        filename,
+      }),
+    readProjectFile: (projectId, relPath) =>
+      invoke<FilePreviewContent>("read_project_file_cmd", {
+        projectId,
+        relPath,
+      }),
     async onStreamEvent(handler) {
       if (!isTauriRuntime()) {
         return () => {};

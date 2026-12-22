@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR"
 
-VERSION="0.1.5"
+VERSION="0.2.0"
 TARGET_DIR="${CARGO_TARGET_DIR:-/mnt/hdd/home/mukti/.cache/rustgravity-build/target}"
 OUT_DIR="/mnt/hdd/home/mukti/.cache/rustgravity-build/release-assets"
 if [ ! -d "/mnt/hdd/home/mukti" ]; then

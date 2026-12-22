@@ -13,7 +13,7 @@ Built with **Rust + Tauri v2** and a zero-framework Vanilla TypeScript dark matt
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.1.5**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**RAM Comparison**](#ram--resource-comparison) · [**Features**](#features) · [**Install**](#download--install) · [**FAQ**](#faq)
+[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.0**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**RAM Comparison**](#ram--resource-comparison) · [**Features**](#features) · [**Install**](#download--install) · [**FAQ**](#faq)
 
 <br/>
 
@@ -62,46 +62,44 @@ The result is a fast, crisp **Antigravity CLI** desktop experience designed to s
 - **Organized Sidebar:** `+ New Conversation`, instant conversation/project search filter, **Pinned Conversations** with relative age & workspace badges, and collapsible **Projects** tree.
 - **Rich Streaming Output:** XSS-safe Markdown rendering (DOMPurify + marked), syntax-aware code blocks with `@` quote and `Copy`, collapsible **Thinking** and **Tool Call** cards, and inline **Permission Review** cards (*Approve Accept Edits* / *Approve Turn Turbo*).
 
-### Floating Pill Composer, Model Menu & Analytics
-- **Grouped Model & Thinking Effort Menu:** Antigravity-style popover that groups models by family (`Gemini Neon`, `Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Claude Opus 5.5`, `Claude Sonnet 5.5`, `Orchestrator`) with a cascading **Thinking effort** submenu (`Low`, `Medium`, `High`, `Extra High`) and quick **View Usage** shortcut.
-- **Smart Composer:** File attachment (`+`), `@` `.gitignore`-aware workspace file autocomplete, FIFO follow-up message queueing, and configurable send key (`Enter` / `Ctrl+Enter`).
-- **Slash Commands:** Built-in menu for `/usage`, `/compact`, `/plan`, `/boost`, `/browser`, `/schedule`, and `/clear`.
-- **`/usage` Token & Quota Analytics:** View live server quota percentages alongside local token usage analytics directly inside the app.
-- **Permission Controls:** 4 execution modes (`Request Review`, `Accept Edits`, `Plan`, `Turbo`).
-- **In-App Code Sign-In & Remote Control:** Sticky auto-send sign-in bar for persistent `agy` authentication, plus management for `agy remote-control start | status | stop` and `--remote-control` directly from Settings.
-- **Lazy Git Diff Drawer:** Inspect `git status` and `git diff` on demand inside a collapsible right-hand drawer without wasting idle CPU.
+### Floating Pill Composer, Model Menu & Token Analytics
+- **Grouped Model & Thinking Effort Menu:** Antigravity-style popover that groups models (`Gemini Neon`, `Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Claude Opus 5.5`, `Claude Sonnet 5.5`, grouped `Orchestrator >`) with cascading **Thinking effort** submenus and an instant cached **Usage** hover card (`Weekly limit`, `5h limit`, circular quota rings).
+- **Full Antigravity Settings & Clickable Account Profile:** Includes `General`, `Application` (Prevent sleep via `systemd-inhibit`, Remote Control hostname & QR badge), `Appearance` (Light/Dark/System themes, presets, fonts, step verbosity), `Shortcuts` search, `Notifications` (desktop alerts + completion chime), `Models & Quota`, `Browser`, `Conversations` (`Rules`/`Skills`/`Plugins` with live toggles), and a clickable bottom-left **Profile Card** opening the **`Account`** panel (`Sign In` / `Sign Out`).
+- **Structured Token Analytics Cards & Table:** Displays 24h and All-Time KPI cards alongside a formatted **Top Models Table** (`Direct I/O`, `Input`, `Output`, `Cache Read`, `Share %`, and one-click Markdown export).
+- **Persistent Overview Card & Multi-Tab Right Side Panel:** Top-right header controls (`⋮` menu, persistent **`Overview`** panel, and docked **Right Side Panel** with **`Review`**, **`Files`**, **`Tasks`**, and **`Artifacts`** tabs). Live running agent commands appear automatically under **`Background Tasks`** and stream stdout/stderr in real time when clicked.
+- **Smart Composer & Permissions:** File attachment (`+`), `@` workspace file autocomplete, FIFO follow-up queueing, slash commands (`/usage`, `/compact`, `/plan`, `/boost`, `/browser`, `/schedule`, `/clear`), and 4 execution modes (`Request Review`, `Accept Edits`, `Plan`, `Turbo`).
 
 ---
 
 ## Download & Install
 
-Prebuilt cross-platform installers for **Linux** and **Windows** are published on the [GitHub Releases page](https://github.com/muktiaji13/rustgravity/releases/latest) (latest: **`v0.1.5`**):
+Prebuilt cross-platform installers for **Linux** and **Windows** are published on the [GitHub Releases page](https://github.com/muktiaji13/rustgravity/releases/latest) (latest: **`v0.2.0`**):
 
 | Platform | Package | Download | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.1.5_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/RustGravity_0.1.5_amd64.deb) | 4.3 MB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.1.5_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/RustGravity_0.1.5_amd64.AppImage) | 80.4 MB |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.1.5-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/rustgravity-0.1.5-linux-x86_64.tar.gz) | 5.5 MB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` installer | [`RustGravity_0.1.5_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/RustGravity_0.1.5_x64-setup.exe) | 3.4 MB |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.1.5_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/RustGravity_0.1.5_x64_en-US.msi) | 4.9 MB |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.5/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.0_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_amd64.deb) | 4.3 MB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.0_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_amd64.AppImage) | 80.4 MB |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.0-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/rustgravity-0.2.0-linux-x86_64.tar.gz) | 5.5 MB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` installer | [`RustGravity_0.2.0_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_x64-setup.exe) | 3.4 MB |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.0_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_x64_en-US.msi) | 4.9 MB |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/SHA256SUMS.txt) | < 1 KB |
 
 ### Quick Install
 
 **Debian / Ubuntu:**
 ```bash
-sudo apt install ./RustGravity_0.1.5_amd64.deb
+sudo apt install ./RustGravity_0.2.0_amd64.deb
 rustgravity
 ```
 
 **Linux AppImage:**
 ```bash
-chmod +x RustGravity_0.1.5_amd64.AppImage
-./RustGravity_0.1.5_amd64.AppImage
+chmod +x RustGravity_0.2.0_amd64.AppImage
+./RustGravity_0.2.0_amd64.AppImage
 ```
 
 **Windows 10 / 11:**
-Download and run `RustGravity_0.1.5_x64-setup.exe` or `RustGravity_0.1.5_x64_en-US.msi`.
+Download and run `RustGravity_0.2.0_x64-setup.exe` or `RustGravity_0.2.0_x64_en-US.msi`.
 
 ---
 

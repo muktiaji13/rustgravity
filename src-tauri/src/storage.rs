@@ -479,6 +479,17 @@ impl Storage {
         let _cache = self.cache.lock().map_err(|_| "Storage lock poisoned".to_string())?;
         self.write_json_atomic(&t_path, t, false)
     }
+
+    pub fn clear_ui_caches(&self) -> Result<(), String> {
+        for filename in ["models_cache.json", "usage_cache.json"] {
+            let p = self.root.join(filename);
+            if p.exists() {
+                fs::remove_file(&p)
+                    .map_err(|e| format!("Failed removing cache {}: {e}", p.display()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

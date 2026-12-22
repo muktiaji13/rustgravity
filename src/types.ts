@@ -16,11 +16,32 @@ export interface AppSettings {
   default_model: string;
   default_effort: string;
   default_mode: ExecutionMode;
+  remote_mode?: ExecutionMode;
   sandbox_enabled: boolean;
   remote_control_on_session: boolean;
+  prevent_sleep?: boolean;
+  auto_prewarm?: boolean;
   interface_layout: InterfaceLayout;
   queue_mode: QueueMode;
   send_key: SendKey;
+  conversation_steps?: "default" | "verbose";
+  theme_mode?: "system" | "light" | "dark";
+  contrast?: "default" | "strong";
+  font_family?: "inter" | "google-sans" | "jetbrains-mono";
+  font_size?: number;
+  theme_preset?: string;
+  custom_bg?: string;
+  custom_fg?: string;
+  custom_accent?: string;
+  notifications_enabled?: boolean;
+  sound_enabled?: boolean;
+  sound_volume?: number;
+  link_open_mode?: "external" | "copy-only";
+  download_dir?: string;
+  browser_allowed_domains?: string;
+  profile_display_name?: string;
+  telemetry_enabled?: boolean;
+  marketing_emails?: boolean;
 }
 
 export interface Project {
@@ -91,11 +112,16 @@ export interface AgyHealth {
   version: string | null;
   install_hint: string;
   authenticated?: boolean;
+  account_email?: string | null;
+  detected_name?: string | null;
+  plan_label?: string | null;
 }
 
 export interface RemoteControlStatus {
   running: boolean;
   raw_output: string;
+  instance_name?: string | null;
+  signed_in_email?: string | null;
 }
 
 export interface GitFileChange {
@@ -144,6 +170,99 @@ export interface BootstrapState {
   models: ModelEntry[];
   agy_health: AgyHealth;
   cached_usage?: QuotaSnapshot | null;
+}
+
+export interface TokenWindowTotals {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  direct_io_tokens: number;
+}
+
+export interface ModelTokenRow {
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  direct_io_tokens: number;
+  share_fraction: number;
+}
+
+export interface TokenAnalyticsSnapshot {
+  fetched_at_ms: number;
+  scanned_conversations: number;
+  last_24h: TokenWindowTotals;
+  all_time: TokenWindowTotals;
+  models: ModelTokenRow[];
+}
+
+export interface CustomizationSkillItem {
+  name: string;
+  description: string;
+  scope: string;
+  estimated_tokens: number;
+}
+
+export interface CustomizationRuleItem {
+  name: string;
+  scope: string;
+  preview: string;
+  estimated_tokens: number;
+}
+
+export interface CustomizationPluginItem {
+  name: string;
+  version: string | null;
+  description: string;
+  source: string;
+  enabled: boolean;
+}
+
+export interface CustomizationsSnapshot {
+  rules_tokens: number;
+  skills_tokens: number;
+  mcp_tokens: number;
+  token_budget: number;
+  skills: CustomizationSkillItem[];
+  rules: CustomizationRuleItem[];
+  plugins: CustomizationPluginItem[];
+}
+
+export interface SubagentSummaryItem {
+  conversation_id: string;
+  title: string;
+  agent_name: string;
+  status: string;
+  updated_at_ms: number;
+}
+
+export interface BrainTaskLogItem {
+  id: string;
+  filename: string;
+  updated_at_ms: number;
+  size_bytes: number;
+  preview_line: string;
+}
+
+export interface BrainArtifactItem {
+  filename: string;
+  title: string;
+  summary: string;
+  updated_at_ms: number;
+  is_markdown: boolean;
+}
+
+export interface ConversationOverview {
+  subagents: SubagentSummaryItem[];
+  brain_tasks: BrainTaskLogItem[];
+  artifacts: BrainArtifactItem[];
+}
+
+export interface FilePreviewContent {
+  path: string;
+  content: string;
+  truncated: boolean;
+  size_bytes: number;
 }
 
 export type FrontendStreamEvent =

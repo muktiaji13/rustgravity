@@ -69,6 +69,7 @@ pub fn run() {
                 storage,
                 sessions,
                 login: agy_cli::AgyLoginManager::new(),
+                sleep_inhibitor: agy_cli::SleepInhibitorManager::new(),
             });
             Ok(())
         })
@@ -99,13 +100,24 @@ pub fn run() {
             commands::refresh_usage_snapshot_cmd,
             commands::get_usage_cmd,
             commands::conversations_maintenance_cmd,
+            commands::logout_agy_cmd,
+            commands::get_token_analytics_cmd,
+            commands::get_customizations_cmd,
+            commands::toggle_agy_plugin_cmd,
+            commands::clear_local_caches_cmd,
+            commands::get_conversation_overview_cmd,
+            commands::read_conversation_brain_item_cmd,
+            commands::read_project_file_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustGravity application")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(ctx) = app_handle.try_state::<AppContext>() {
-                    tauri::async_runtime::block_on(ctx.sessions.shutdown_all());
+                    tauri::async_runtime::block_on(async {
+                        ctx.sessions.shutdown_all().await;
+                        ctx.sleep_inhibitor.shutdown().await;
+                    });
                 }
             }
         });

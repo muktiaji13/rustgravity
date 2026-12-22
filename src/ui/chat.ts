@@ -2,6 +2,11 @@ import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { type AppState, formatRelativeAge } from "../state";
 import type { StepRecord, TurnRecord } from "../types";
 import { ICONS } from "./icons";
+import {
+  extractConversationTasks,
+  renderConvMoreMenuHtml,
+  renderFloatingOverviewHtml,
+} from "./overview_panel";
 
 export function stepDomKey(
   turnId: string,
@@ -23,7 +28,11 @@ export function formatToolStepBody(step: StepRecord): string {
   return bodyParts || "Running...";
 }
 
-function renderStep(turnId: string, step: StepRecord): string {
+function renderStep(
+  turnId: string,
+  step: StepRecord,
+  verboseSteps = false,
+): string {
   const domKey = escapeHtml(stepDomKey(turnId, step.step_index, step.kind));
   const statusClass =
     step.status === "active"
@@ -38,7 +47,7 @@ function renderStep(turnId: string, step: StepRecord): string {
 
   if (step.kind === "thinking") {
     return `
-      <details class="rg-step-card"${step.status === "active" ? " open" : ""}>
+      <details class="rg-step-card"${step.status === "active" || verboseSteps ? " open" : ""}>
         <summary>
           <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.thinking}<span>Thinking${escapeHtml(dur)}</span></span>
           <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
@@ -51,10 +60,13 @@ function renderStep(turnId: string, step: StepRecord): string {
   if (step.kind === "tool" || step.kind === "permission-denied") {
     const label = step.tool_name || "tool";
     return `
-      <details class="rg-step-card"${step.kind === "permission-denied" ? " open" : ""}>
+      <details class="rg-step-card"${step.kind === "permission-denied" || verboseSteps ? " open" : ""}>
         <summary>
           <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.tool}<span>Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span></span>
-          <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            <button type="button" class="rg-mini-btn" data-action="inspect-step-task" data-task-id="live:${domKey}" title="Inspect output in Right Side Panel">Output</button>
+            <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
+          </span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(formatToolStepBody(step))}</div>
       </details>
@@ -134,7 +146,7 @@ function renderTurn(
     <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
       <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
       <div class="rg-assistant-block">
-        ${turn.steps.map((s) => renderStep(turn.turn_id, s)).join("")}
+        ${turn.steps.map((s) => renderStep(turn.turn_id, s, state.settings.conversation_steps === "verbose")).join("")}
         ${pendingRowHtml}
         ${permissionCardHtml}
         <div class="rg-turn-footer">
@@ -298,7 +310,14 @@ export function renderChatAreaHtml(
 
   const showDiffButton =
     state.settings.interface_layout === "software-engineering" ||
-    state.diffDrawerOpen;
+    state.diffDrawerOpen ||
+    true;
+  const overview = activeConv
+    ? state.overviewByConv[activeConv.local_id]
+    : undefined;
+  const hasRunningTask = extractConversationTasks(transcript, overview).some(
+    (t) => t.status === "active",
+  );
 
   return `
     <div class="rg-canvas-header">
@@ -313,9 +332,17 @@ export function renderChatAreaHtml(
         <span class="rg-breadcrumb-conv">${escapeHtml(breadcrumbConv)}</span>
       </div>
       <div class="rg-header-actions">
+        <div class="rg-more-menu-wrap" id="conv-more-menu-slot">
+          <button type="button" class="rg-icon-btn${state.convMenuOpen ? " is-active" : ""}" data-action="toggle-conv-menu" title="Conversation menu">${ICONS.moreVertical}</button>
+          ${renderConvMoreMenuHtml(state)}
+        </div>
+        <button type="button" class="rg-icon-btn rg-overview-trigger${state.overviewOpen && !state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-overview-panel" title="Toggle Overview panel (Ctrl+Alt+O)">
+          ${ICONS.overviewList}
+          ${hasRunningTask ? `<span class="rg-live-dot rg-dot-corner"></span>` : ""}
+        </button>
         ${
           showDiffButton
-            ? `<button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Files Changed (Git Diff)">${ICONS.panelRight}</button>`
+            ? `<button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Right Side Panel (Ctrl+Shift+B)">${ICONS.panelRight}</button>`
             : ""
         }
       </div>
@@ -323,11 +350,14 @@ export function renderChatAreaHtml(
 
     ${stickyTopCard}
 
-    <div class="rg-chat-scroll" id="chat-scroll-container">
-      <div class="rg-chat-column">
-        ${bodyHtml}
-        ${errorBanner}
+    <div class="rg-chat-body-wrap">
+      <div class="rg-chat-scroll" id="chat-scroll-container">
+        <div class="rg-chat-column">
+          ${bodyHtml}
+          ${errorBanner}
+        </div>
       </div>
+      <div id="overview-panel-slot">${renderFloatingOverviewHtml(state)}</div>
     </div>
   `;
 }

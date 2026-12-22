@@ -62,15 +62,40 @@ pub struct AppSettings {
     pub default_model: String,
     pub default_effort: String,
     pub default_mode: ExecutionMode,
+    pub remote_mode: ExecutionMode,
     pub sandbox_enabled: bool,
     pub remote_control_on_session: bool,
+    pub prevent_sleep: bool,
+    pub auto_prewarm: bool,
     pub interface_layout: InterfaceLayout,
     pub queue_mode: QueueMode,
     pub send_key: SendKey,
+    pub conversation_steps: String,
+    pub theme_mode: String,
+    pub contrast: String,
+    pub font_family: String,
+    pub font_size: u8,
+    pub theme_preset: String,
+    pub custom_bg: String,
+    pub custom_fg: String,
+    pub custom_accent: String,
+    pub notifications_enabled: bool,
+    pub sound_enabled: bool,
+    pub sound_volume: u8,
+    pub link_open_mode: String,
+    pub download_dir: String,
+    pub browser_allowed_domains: String,
+    pub profile_display_name: String,
+    pub telemetry_enabled: bool,
+    pub marketing_emails: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
+        let default_download_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         Self {
             agy_path: None,
             data_dir: crate::storage::resolve_default_data_dir()
@@ -79,11 +104,32 @@ impl Default for AppSettings {
             default_model: "gemini-4-carbon-high".to_string(),
             default_effort: "high".to_string(),
             default_mode: ExecutionMode::RequestReview,
+            remote_mode: ExecutionMode::RequestReview,
             sandbox_enabled: false,
             remote_control_on_session: false,
+            prevent_sleep: false,
+            auto_prewarm: true,
             interface_layout: InterfaceLayout::SoftwareEngineering,
             queue_mode: QueueMode::Queue,
             send_key: SendKey::Enter,
+            conversation_steps: "default".to_string(),
+            theme_mode: "dark".to_string(),
+            contrast: "default".to_string(),
+            font_family: "inter".to_string(),
+            font_size: 14,
+            theme_preset: "default-dark".to_string(),
+            custom_bg: "#050608".to_string(),
+            custom_fg: "#e8eaed".to_string(),
+            custom_accent: "#3b82f6".to_string(),
+            notifications_enabled: true,
+            sound_enabled: false,
+            sound_volume: 80,
+            link_open_mode: "external".to_string(),
+            download_dir: default_download_dir,
+            browser_allowed_domains: String::new(),
+            profile_display_name: String::new(),
+            telemetry_enabled: false,
+            marketing_emails: false,
         }
     }
 }
@@ -189,12 +235,22 @@ pub struct AgyHealth {
     pub install_hint: String,
     #[serde(default = "default_true")]
     pub authenticated: bool,
+    #[serde(default)]
+    pub account_email: Option<String>,
+    #[serde(default)]
+    pub detected_name: Option<String>,
+    #[serde(default)]
+    pub plan_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteControlStatus {
     pub running: bool,
     pub raw_output: String,
+    #[serde(default)]
+    pub instance_name: Option<String>,
+    #[serde(default)]
+    pub signed_in_email: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,4 +348,109 @@ pub struct BootstrapState {
     pub agy_health: AgyHealth,
     #[serde(default)]
     pub cached_usage: Option<QuotaSnapshot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenWindowTotals {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub direct_io_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelTokenRow {
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub direct_io_tokens: u64,
+    pub share_fraction: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenAnalyticsSnapshot {
+    pub fetched_at_ms: u64,
+    pub scanned_conversations: usize,
+    pub last_24h: TokenWindowTotals,
+    pub all_time: TokenWindowTotals,
+    pub models: Vec<ModelTokenRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationSkillItem {
+    pub name: String,
+    pub description: String,
+    pub scope: String,
+    pub estimated_tokens: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationRuleItem {
+    pub name: String,
+    pub scope: String,
+    pub preview: String,
+    pub estimated_tokens: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationPluginItem {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub source: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationsSnapshot {
+    pub rules_tokens: usize,
+    pub skills_tokens: usize,
+    pub mcp_tokens: usize,
+    pub token_budget: usize,
+    pub skills: Vec<CustomizationSkillItem>,
+    pub rules: Vec<CustomizationRuleItem>,
+    pub plugins: Vec<CustomizationPluginItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSummaryItem {
+    pub conversation_id: String,
+    pub title: String,
+    pub agent_name: String,
+    pub status: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrainTaskLogItem {
+    pub id: String,
+    pub filename: String,
+    pub updated_at_ms: u64,
+    pub size_bytes: u64,
+    pub preview_line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrainArtifactItem {
+    pub filename: String,
+    pub title: String,
+    pub summary: String,
+    pub updated_at_ms: u64,
+    pub is_markdown: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationOverview {
+    pub subagents: Vec<SubagentSummaryItem>,
+    pub brain_tasks: Vec<BrainTaskLogItem>,
+    pub artifacts: Vec<BrainArtifactItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePreviewContent {
+    pub path: String,
+    pub content: String,
+    pub truncated: bool,
+    pub size_bytes: u64,
 }

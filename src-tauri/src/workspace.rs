@@ -1,24 +1,22 @@
 use crate::agy_cli::configure_no_window;
 use crate::models::{GitDiffSummary, GitFileChange};
 use ignore::WalkBuilder;
-use std::path::Path;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 const MAX_WORKSPACE_FILES_HARD_CAP: usize = 2000;
 const MAX_DIFF_BYTES: usize = 128 * 1024;
+const WORKSPACE_CACHE_TTL: Duration = Duration::from_secs(15);
 
-pub fn list_workspace_files(
-    root: &Path,
-    query: Option<&str>,
-    limit: usize,
-) -> Result<Vec<String>, String> {
-    if !root.is_dir() {
-        return Err(format!("Workspace directory does not exist: {}", root.display()));
-    }
-    let effective_limit = limit.clamp(1, MAX_WORKSPACE_FILES_HARD_CAP);
-    let needle = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
+fn workspace_files_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, Vec<String>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Vec<String>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
+fn scan_workspace_files_uncached(root: &Path) -> Vec<String> {
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(true)
@@ -46,17 +44,58 @@ pub fn list_workspace_files(
         if normalized.is_empty() {
             continue;
         }
-        if let Some(ref q) = needle {
-            if !normalized.to_ascii_lowercase().contains(q) {
-                continue;
-            }
-        }
         out.push(normalized);
-        if out.len() >= effective_limit {
+        if out.len() >= MAX_WORKSPACE_FILES_HARD_CAP {
             break;
         }
     }
     out.sort();
+    out
+}
+
+pub fn list_workspace_files(
+    root: &Path,
+    query: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, String> {
+    if !root.is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", root.display()));
+    }
+    let effective_limit = limit.clamp(1, MAX_WORKSPACE_FILES_HARD_CAP);
+    let needle = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
+
+    let cached_all = {
+        let guard = workspace_files_cache().lock().ok();
+        guard.and_then(|map| {
+            map.get(root)
+                .filter(|(ts, _)| ts.elapsed() < WORKSPACE_CACHE_TTL)
+                .map(|(_, files)| files.clone())
+        })
+    };
+
+    let all_files = match cached_all {
+        Some(list) => list,
+        None => {
+            let scanned = scan_workspace_files_uncached(root);
+            if let Ok(mut map) = workspace_files_cache().lock() {
+                map.insert(root.to_path_buf(), (Instant::now(), scanned.clone()));
+            }
+            scanned
+        }
+    };
+
+    let mut out = Vec::with_capacity(effective_limit.min(all_files.len()));
+    for path in all_files {
+        if let Some(ref q) = needle {
+            if !path.to_ascii_lowercase().contains(q) {
+                continue;
+            }
+        }
+        out.push(path);
+        if out.len() >= effective_limit {
+            break;
+        }
+    }
     Ok(out)
 }
 

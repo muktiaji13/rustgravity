@@ -20,15 +20,17 @@ import type {
 } from "./types";
 import {
   type AuthBannerUiState,
+  formatToolStepBody,
   renderChatAreaHtml,
   stepDomKey,
 } from "./ui/chat";
 import {
   type ModelMenuState,
   SLASH_COMMANDS,
-  groupModelsByFamily,
+  USAGE_SUBMENU_KEY,
   renderComposerHtml,
   renderModelPickerHtml,
+  resolveInitialModelSubmenu,
 } from "./ui/composer";
 import { renderDiffDrawerHtml } from "./ui/diff_drawer";
 import { ICONS } from "./ui/icons";
@@ -50,9 +52,15 @@ export async function mountApp(
   let state: AppState = createInitialState();
   let draftText = "";
   let popover: PopoverState = { kind: "none" };
-  const modelMenu: ModelMenuState = { open: false, activeFamily: null };
+  const modelMenu: ModelMenuState = { open: false, activeSubmenu: null };
   let diffFileFilter: string | null = null;
   let disposed = false;
+  let selectSeq = 0;
+  let fileLookupSeq = 0;
+  let fileLookupTimer: ReturnType<typeof setTimeout> | null = null;
+  let usageRefreshPromise: Promise<void> | null = null;
+  let usageRefreshBusy = false;
+  const prefetchedConvs = new Set<string>();
   const stoppedByUser: Record<string, boolean> = {};
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
@@ -157,15 +165,15 @@ export async function mountApp(
       </header>
 
       <div class="rg-shell">
-        ${renderSidebarHtml(state, collapsedProjects)}
+        <div id="sidebar-slot" class="rg-sidebar-slot">${renderSidebarHtml(state, collapsedProjects)}</div>
         <main class="rg-center">
-          ${renderChatAreaHtml(state, authUi)}
-          ${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu)}
+          <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi)}</div>
+          <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy)}</div>
         </main>
-        ${renderDiffDrawerHtml(state, diffFileFilter)}
+        <div id="diff-drawer-slot">${renderDiffDrawerHtml(state, diffFileFilter)}</div>
       </div>
 
-      ${renderSettingsModalHtml(state, settingsAux)}
+      <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux)}</div>
     `;
 
     const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
@@ -220,7 +228,106 @@ export async function mountApp(
       (c) => c.local_id === state.activeConversationId,
     );
     const currentModel = activeConv?.model || state.settings.default_model;
-    slot.innerHTML = renderModelPickerHtml(state, currentModel, modelMenu);
+    slot.innerHTML = renderModelPickerHtml(
+      state,
+      currentModel,
+      modelMenu,
+      usageRefreshBusy,
+    );
+  }
+
+  function refreshSidebarOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#sidebar-slot");
+    if (!slot) {
+      renderFullShell();
+      return;
+    }
+    const activeEl = document.activeElement;
+    const wasSearchFocused = activeEl?.id === "sidebar-search";
+    const selStart = wasSearchFocused
+      ? (activeEl as HTMLInputElement).selectionStart
+      : null;
+    const selEnd = wasSearchFocused
+      ? (activeEl as HTMLInputElement).selectionEnd
+      : null;
+    slot.innerHTML = renderSidebarHtml(state, collapsedProjects);
+    if (wasSearchFocused) {
+      const searchEl = root.querySelector<HTMLInputElement>("#sidebar-search");
+      if (searchEl) {
+        searchEl.focus();
+        if (selStart !== null && selEnd !== null) {
+          searchEl.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
+  }
+
+  function refreshChatAreaOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#chat-area-slot");
+    if (!slot) {
+      renderFullShell();
+      return;
+    }
+    const oldScroller = root.querySelector<HTMLElement>(
+      "#chat-scroll-container",
+    );
+    const wasNearBottom =
+      !oldScroller ||
+      oldScroller.scrollHeight -
+        oldScroller.scrollTop -
+        oldScroller.clientHeight <=
+        48;
+    const prevScroll = oldScroller?.scrollTop ?? 0;
+    slot.innerHTML = renderChatAreaHtml(state, authUi);
+    const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+    if (scroller) {
+      scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
+    }
+  }
+
+  function refreshSettingsOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#settings-modal-slot");
+    if (!slot) {
+      renderFullShell();
+      return;
+    }
+    slot.innerHTML = renderSettingsModalHtml(state, settingsAux);
+  }
+
+  function refreshUsageInBackground(): Promise<void> {
+    if (!client.refreshUsageSnapshot) {
+      return Promise.resolve();
+    }
+    if (usageRefreshPromise) {
+      return usageRefreshPromise;
+    }
+    usageRefreshBusy = true;
+    if (modelMenu.open && modelMenu.activeSubmenu === USAGE_SUBMENU_KEY) {
+      refreshModelMenuSlot();
+    }
+    const run = (async () => {
+      try {
+        const snap = await client.refreshUsageSnapshot!();
+        if (!disposed) {
+          state = { ...state, usageSnapshot: snap };
+        }
+      } catch {
+        // Keep previously cached snapshot visible if offline/unauthenticated
+      } finally {
+        usageRefreshBusy = false;
+        usageRefreshPromise = null;
+        if (!disposed) {
+          if (modelMenu.open && modelMenu.activeSubmenu === USAGE_SUBMENU_KEY) {
+            refreshModelMenuSlot();
+          }
+          if (state.settingsOpen && state.settingsTab === "models") {
+            refreshSettingsOnly();
+          }
+        }
+      }
+    })();
+    usageRefreshPromise = run;
+    return run;
   }
 
   async function applyComposerConfig(
@@ -228,50 +335,78 @@ export async function mountApp(
     chosenEffort: string,
     chosenMode: ExecutionMode,
   ): Promise<void> {
-    // Scope composer changes to the active conversation so global defaults stay intact
-    if (state.activeConversationId) {
+    // Apply optimistically in UI immediately so model switches feel instantaneous
+    const convId = state.activeConversationId;
+    if (convId) {
+      state = {
+        ...state,
+        conversations: state.conversations.map((c) =>
+          c.local_id === convId
+            ? { ...c, model: chosenModel, effort: chosenEffort, mode: chosenMode }
+            : c,
+        ),
+      };
+      refreshModelMenuSlot();
       const updated = await client.updateConversationConfig(
-        state.activeConversationId,
+        convId,
         chosenModel,
         chosenEffort,
         chosenMode,
       );
+      if (!disposed) {
+        state = {
+          ...state,
+          conversations: state.conversations.map((c) =>
+            c.local_id === updated.local_id ? updated : c,
+          ),
+        };
+        void client.prewarmSession?.(convId);
+      }
+    } else {
       state = {
         ...state,
-        conversations: state.conversations.map((c) =>
-          c.local_id === updated.local_id ? updated : c,
-        ),
+        settings: {
+          ...state.settings,
+          default_model: chosenModel,
+          default_effort: chosenEffort,
+          default_mode: chosenMode,
+        },
       };
-    } else {
-      const savedSettings = await client.saveAppSettings({
-        ...state.settings,
-        default_model: chosenModel,
-        default_effort: chosenEffort,
-        default_mode: chosenMode,
-      });
-      state = { ...state, settings: savedSettings };
+      refreshModelMenuSlot();
+      const savedSettings = await client.saveAppSettings(state.settings);
+      if (!disposed) {
+        state = { ...state, settings: savedSettings };
+      }
     }
   }
 
   async function openUsageView(): Promise<void> {
     modelMenu.open = false;
-    modelMenu.activeFamily = null;
+    modelMenu.activeSubmenu = null;
     popover = { kind: "none" };
     state = { ...state, settingsOpen: true, settingsTab: "models" };
-    settingsAux.usageText = "Loading server quota and local token usage...";
-    renderFullShell();
+    settingsAux.usageText = "Refreshing server quota and local token usage...";
+    refreshModelMenuSlot();
+    refreshPopoverSlot();
+    refreshSettingsOnly();
+    void refreshUsageInBackground();
     try {
       settingsAux.usageText = await client.getUsage();
     } catch (err) {
       settingsAux.usageText =
         err instanceof Error ? err.message : String(err);
     }
-    renderFullShell();
+    if (state.settingsOpen && state.settingsTab === "models") {
+      refreshSettingsOnly();
+    }
   }
 
   async function ensureTranscriptLoaded(convId: string): Promise<void> {
     if (!state.transcripts[convId]) {
       const transcript = await client.getConversationTranscript(convId);
+      if (disposed || state.transcripts[convId]) {
+        return;
+      }
       state = {
         ...state,
         transcripts: {
@@ -283,17 +418,31 @@ export async function mountApp(
   }
 
   async function selectConversation(convId: string): Promise<void> {
+    const seq = ++selectSeq;
     const conv = state.conversations.find((c) => c.local_id === convId);
+    const alreadyCached = Boolean(state.transcripts[convId]);
     state = {
       ...state,
       activeConversationId: convId,
       activeProjectId: conv ? conv.project_id : state.activeProjectId,
+      loadingTranscriptId: alreadyCached ? null : convId,
     };
-    await ensureTranscriptLoaded(convId);
+    renderFullShell(true);
+    void client.prewarmSession?.(convId);
+    if (!alreadyCached) {
+      await ensureTranscriptLoaded(convId);
+      if (disposed || seq !== selectSeq || state.activeConversationId !== convId) {
+        return;
+      }
+      state = { ...state, loadingTranscriptId: null };
+      refreshChatAreaOnly();
+    }
     if (state.diffDrawerOpen) {
       await loadGitDiff();
+      if (!disposed && seq === selectSeq) {
+        renderFullShell();
+      }
     }
-    renderFullShell(true);
   }
 
   async function loadGitDiff(): Promise<void> {
@@ -618,8 +767,22 @@ export async function mountApp(
             liveNode.textContent = latestText;
           }
         });
+      } else if (
+        existingNode &&
+        (ev.step.kind === "tool" || ev.step.kind === "permission-denied")
+      ) {
+        updateStepStatusBadgeDom(domKey, ev.step.status);
+        const targetText = formatToolStepBody(ev.step);
+        batcher.enqueue(domKey, targetText, (latestText) => {
+          const liveNode = root.querySelector<HTMLElement>(
+            `[data-step-key="${domKey}"]`,
+          );
+          if (liveNode) {
+            liveNode.textContent = latestText;
+          }
+        });
       } else {
-        renderFullShell();
+        refreshChatAreaOnly();
       }
       return;
     }
@@ -654,7 +817,8 @@ export async function mountApp(
       if (ev.status === "SUCCESS" && !wasUserStopped) {
         const dq = onTurnFinishedDequeue(state, convId);
         state = dq.nextState;
-        renderFullShell();
+        refreshChatAreaOnly();
+        void refreshUsageInBackground();
         if (state.diffDrawerOpen && convId === state.activeConversationId) {
           void loadGitDiff().then(() => renderFullShell());
         }
@@ -666,12 +830,12 @@ export async function mountApp(
           ...state,
           inFlightByConv: { ...state.inFlightByConv, [convId]: false },
         };
-        renderFullShell();
+        refreshChatAreaOnly();
       }
     }
   }
 
-  // Fast non-blocking bootstrap
+  // Fast non-blocking bootstrap: render shell immediately, then load transcript & warm agy in background
   const boot = await client.getBootstrapState();
   const firstConv = boot.conversations[0] || null;
   state = {
@@ -681,33 +845,63 @@ export async function mountApp(
     conversations: boot.conversations,
     models: boot.models,
     agyHealth: boot.agy_health,
+    usageSnapshot: boot.cached_usage ?? null,
     activeConversationId: firstConv ? firstConv.local_id : null,
     activeProjectId: firstConv
       ? firstConv.project_id
       : boot.projects[0]?.id || null,
+    loadingTranscriptId: firstConv ? firstConv.local_id : null,
   };
-  if (firstConv) {
-    await ensureTranscriptLoaded(firstConv.local_id);
-  }
 
   const unlisten = await client.onStreamEvent(handleStreamEvent);
   renderFullShell();
 
-  // Asynchronous post-render CLI health & live model catalog refresh
+  if (firstConv) {
+    const seqAtBoot = selectSeq;
+    void (async () => {
+      await ensureTranscriptLoaded(firstConv.local_id);
+      if (
+        !disposed &&
+        seqAtBoot === selectSeq &&
+        state.activeConversationId === firstConv.local_id
+      ) {
+        state = { ...state, loadingTranscriptId: null };
+        refreshChatAreaOnly();
+      }
+      void client.prewarmSession?.(firstConv.local_id);
+    })();
+  }
+
+  // Asynchronous post-render local Antigravity sync, CLI health, models, & quota snapshot refresh
   void (async () => {
     try {
+      if (client.syncAntigravityState) {
+        const synced = await client.syncAntigravityState();
+        if (!disposed) {
+          state = {
+            ...state,
+            projects: synced.projects,
+            conversations: synced.conversations,
+          };
+          refreshSidebarOnly();
+        }
+      }
       if (client.probeAgyHealth) {
         const health = await client.probeAgyHealth();
         if (!disposed) {
           state = { ...state, agyHealth: health };
-          renderFullShell();
+          refreshChatAreaOnly();
         }
       }
       const liveModels = await client.refreshModels();
       if (!disposed && liveModels.length > 0) {
         state = { ...state, models: liveModels };
-        renderFullShell();
+        refreshModelMenuSlot();
+        if (state.settingsOpen && state.settingsTab === "models") {
+          refreshSettingsOnly();
+        }
       }
+      void refreshUsageInBackground();
     } catch {
       // Offline / missing CLI already handled by bootstrap health card
     }
@@ -769,7 +963,10 @@ export async function mountApp(
     ) as SettingsTab | null;
     if (tabAttr) {
       state = { ...state, settingsTab: tabAttr };
-      renderFullShell();
+      refreshSettingsOnly();
+      if (tabAttr === "models" && !state.usageSnapshot) {
+        void refreshUsageInBackground();
+      }
       return;
     }
 
@@ -789,13 +986,13 @@ export async function mountApp(
         }
         case "open-settings": {
           state = { ...state, settingsOpen: true };
-          renderFullShell();
+          refreshSettingsOnly();
           break;
         }
         case "close-settings":
         case "backdrop-close": {
           state = { ...state, settingsOpen: false };
-          renderFullShell();
+          refreshSettingsOnly();
           break;
         }
         case "new-conversation": {
@@ -1085,17 +1282,13 @@ export async function mountApp(
               (c) => c.local_id === state.activeConversationId,
             );
             const currentModel = activeConv?.model || state.settings.default_model;
-            const groups = groupModelsByFamily(state.models, currentModel);
-            const selectedGroup = groups.find((g) =>
-              g.entries.some((entry) => entry.id === currentModel),
+            modelMenu.activeSubmenu = resolveInitialModelSubmenu(
+              state.models,
+              currentModel,
             );
-            modelMenu.activeFamily =
-              selectedGroup && selectedGroup.entries.length > 1
-                ? selectedGroup.familyLabel
-                : null;
             refreshPopoverSlot();
           } else {
-            modelMenu.activeFamily = null;
+            modelMenu.activeSubmenu = null;
           }
           refreshModelMenuSlot();
           break;
@@ -1103,8 +1296,17 @@ export async function mountApp(
         case "pick-model-family": {
           e.stopPropagation();
           const family = target.getAttribute("data-model-family");
-          if (family && modelMenu.activeFamily !== family) {
-            modelMenu.activeFamily = family;
+          if (family && modelMenu.activeSubmenu !== family) {
+            modelMenu.activeSubmenu = family;
+            refreshModelMenuSlot();
+          }
+          break;
+        }
+        case "pick-model-submenu": {
+          e.stopPropagation();
+          const sub = target.getAttribute("data-model-submenu");
+          if (sub && modelMenu.activeSubmenu !== sub) {
+            modelMenu.activeSubmenu = sub;
             refreshModelMenuSlot();
           }
           break;
@@ -1121,7 +1323,7 @@ export async function mountApp(
           );
           const currentMode = activeConv?.mode || state.settings.default_mode;
           modelMenu.open = false;
-          modelMenu.activeFamily = null;
+          modelMenu.activeSubmenu = null;
           await applyComposerConfig(chosenModel, chosenEffort, currentMode);
           renderFullShell(true);
           break;
@@ -1281,16 +1483,21 @@ export async function mountApp(
           renderFullShell();
           break;
         }
+        case "refresh-usage-now": {
+          await refreshUsageInBackground();
+          refreshSettingsOnly();
+          break;
+        }
         case "check-usage": {
-          settingsAux.usageText = "Fetching quota from agy usage...";
-          renderFullShell();
+          settingsAux.usageText = "Fetching quota and token analytics...";
+          refreshSettingsOnly();
           try {
             settingsAux.usageText = await client.getUsage();
           } catch (err) {
             settingsAux.usageText =
               err instanceof Error ? err.message : String(err);
           }
-          renderFullShell();
+          refreshSettingsOnly();
           break;
         }
         case "save-agy-path": {
@@ -1351,7 +1558,7 @@ export async function mountApp(
         ...state,
         searchQuery: (el as HTMLInputElement).value,
       };
-      renderFullShell();
+      refreshSidebarOnly();
       return;
     }
 
@@ -1374,6 +1581,10 @@ export async function mountApp(
       }
 
       if (draftText.startsWith("/") && !draftText.includes(" ")) {
+        if (fileLookupTimer) {
+          clearTimeout(fileLookupTimer);
+          fileLookupTimer = null;
+        }
         const q = draftText.toLowerCase();
         popover = {
           kind: "slash",
@@ -1381,7 +1592,7 @@ export async function mountApp(
         };
         if (modelMenu.open) {
           modelMenu.open = false;
-          modelMenu.activeFamily = null;
+          modelMenu.activeSubmenu = null;
           refreshModelMenuSlot();
         }
         refreshPopoverSlot();
@@ -1404,21 +1615,38 @@ export async function mountApp(
           refreshPopoverSlot();
           return;
         }
-        try {
-          const files = await client.listProjectFiles(projId, query, 15);
-          popover = { kind: "files", atIndex: lastAt, files };
-        } catch {
-          popover = { kind: "none" };
-        }
         if (modelMenu.open) {
           modelMenu.open = false;
-          modelMenu.activeFamily = null;
+          modelMenu.activeSubmenu = null;
           refreshModelMenuSlot();
         }
-        refreshPopoverSlot();
+        const seq = ++fileLookupSeq;
+        if (fileLookupTimer) {
+          clearTimeout(fileLookupTimer);
+        }
+        fileLookupTimer = setTimeout(async () => {
+          fileLookupTimer = null;
+          if (disposed || seq !== fileLookupSeq) return;
+          try {
+            const files = await client.listProjectFiles(projId, query, 15);
+            if (!disposed && seq === fileLookupSeq) {
+              popover = { kind: "files", atIndex: lastAt, files };
+              refreshPopoverSlot();
+            }
+          } catch {
+            if (!disposed && seq === fileLookupSeq) {
+              popover = { kind: "none" };
+              refreshPopoverSlot();
+            }
+          }
+        }, 60);
         return;
       }
 
+      if (fileLookupTimer) {
+        clearTimeout(fileLookupTimer);
+        fileLookupTimer = null;
+      }
       if (popover.kind !== "none") {
         popover = { kind: "none" };
         refreshPopoverSlot();
@@ -1474,7 +1702,7 @@ export async function mountApp(
       if (e.key === "Escape") {
         if (modelMenu.open) {
           modelMenu.open = false;
-          modelMenu.activeFamily = null;
+          modelMenu.activeSubmenu = null;
           refreshModelMenuSlot();
           return;
         }
@@ -1485,7 +1713,7 @@ export async function mountApp(
         }
         if (state.settingsOpen) {
           state = { ...state, settingsOpen: false };
-          renderFullShell();
+          refreshSettingsOnly();
           return;
         }
       }
@@ -1507,7 +1735,7 @@ export async function mountApp(
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         state = { ...state, settingsOpen: !state.settingsOpen };
-        renderFullShell();
+        refreshSettingsOnly();
         return;
       }
 
@@ -1535,27 +1763,58 @@ export async function mountApp(
   };
 
   const onMouseOver = (e: MouseEvent) => {
-    if (!modelMenu.open) return;
     const rawTarget = e.target as HTMLElement | null;
-    if (!rawTarget || !rawTarget.closest(".rg-model-menu")) return;
+    if (!rawTarget) return;
+
+    // Hover prefetch transcript so clicking a sidebar conversation renders immediately
+    const convBtn = rawTarget.closest<HTMLElement>("[data-action='select-conv']");
+    if (convBtn) {
+      const cid = convBtn.getAttribute("data-conv-id");
+      if (cid && !state.transcripts[cid] && !prefetchedConvs.has(cid)) {
+        prefetchedConvs.add(cid);
+        void ensureTranscriptLoaded(cid).finally(() =>
+          prefetchedConvs.delete(cid),
+        );
+      }
+      return;
+    }
+
+    if (!modelMenu.open) return;
+    if (!rawTarget.closest(".rg-model-menu")) return;
     if (rawTarget.closest(".rg-effort-submenu")) return;
+
+    const submenuBtn = rawTarget.closest<HTMLElement>("[data-model-submenu]");
+    if (submenuBtn) {
+      const sub = submenuBtn.getAttribute("data-model-submenu");
+      if (sub) {
+        if (
+          sub === USAGE_SUBMENU_KEY &&
+          (!state.usageSnapshot ||
+            Date.now() - state.usageSnapshot.fetched_at_ms > 60_000)
+        ) {
+          void refreshUsageInBackground();
+        }
+        if (modelMenu.activeSubmenu !== sub) {
+          modelMenu.activeSubmenu = sub;
+          refreshModelMenuSlot();
+        }
+      }
+      return;
+    }
 
     const familyBtn = rawTarget.closest<HTMLElement>("[data-model-family]");
     if (familyBtn) {
       const family = familyBtn.getAttribute("data-model-family");
-      if (family && modelMenu.activeFamily !== family) {
-        modelMenu.activeFamily = family;
+      if (family && modelMenu.activeSubmenu !== family) {
+        modelMenu.activeSubmenu = family;
         refreshModelMenuSlot();
       }
       return;
     }
 
-    if (
-      rawTarget.closest(".rg-model-menu-usage") ||
-      rawTarget.closest("[data-action='pick-model-entry']")
-    ) {
-      if (modelMenu.activeFamily !== null) {
-        modelMenu.activeFamily = null;
+    if (rawTarget.closest("[data-action='pick-model-entry']")) {
+      if (modelMenu.activeSubmenu !== null) {
+        modelMenu.activeSubmenu = null;
         refreshModelMenuSlot();
       }
     }
@@ -1566,7 +1825,7 @@ export async function mountApp(
     const rawTarget = e.target as HTMLElement | null;
     if (rawTarget?.closest(".rg-model-picker")) return;
     modelMenu.open = false;
-    modelMenu.activeFamily = null;
+    modelMenu.activeSubmenu = null;
     refreshModelMenuSlot();
   };
 
@@ -1579,6 +1838,10 @@ export async function mountApp(
 
   return () => {
     disposed = true;
+    if (fileLookupTimer) {
+      clearTimeout(fileLookupTimer);
+      fileLookupTimer = null;
+    }
     batcher.cancel();
     unlisten();
     root.removeEventListener("click", onClick);

@@ -38,6 +38,15 @@ describe("renderSafeMarkdown", () => {
     // Legitimate code block buttons still work
     expect(html).toContain('data-code-action="copy-code"');
   });
+
+  it("memoizes repeated Markdown renders identically without mutating output", () => {
+    const sample = "# Cached Heading\n\n```ts\nconst fast = true;\n```";
+    const first = renderSafeMarkdown(sample);
+    const second = renderSafeMarkdown(sample);
+    expect(second).toBe(first);
+    expect(first).toContain("Cached Heading");
+    expect(first).toContain('data-code-action="copy-code"');
+  });
 });
 
 describe("Release metadata & CI bundle config", () => {

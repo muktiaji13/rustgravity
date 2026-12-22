@@ -1,7 +1,7 @@
 use crate::agy_cli::{
-    check_agy_health, check_agy_health_fast, fetch_models, fetch_usage,
-    load_cached_or_fallback_models, manage_remote_control, run_conversations_maintenance,
-    AgyLoginManager,
+    check_agy_health, check_agy_health_fast, fetch_models, fetch_usage_snapshot,
+    load_cached_or_fallback_models, load_cached_usage, manage_remote_control,
+    run_conversations_maintenance, AgyLoginManager,
 };
 use crate::antigravity_sync::{
     discover_gemini_dirs, load_brain_transcript_from_dirs, summarize_local_token_usage,
@@ -9,7 +9,7 @@ use crate::antigravity_sync::{
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ExecutionMode, GitDiffSummary,
-    ModelEntry, Project, RemoteControlStatus, Transcript,
+    ModelEntry, Project, QuotaSnapshot, RemoteControlStatus, SyncStateResult, Transcript,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
@@ -26,23 +26,44 @@ pub struct AppContext {
 
 #[tauri::command]
 pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<BootstrapState, String> {
-    // Sync existing local Antigravity projects & conversation summaries (~/.gemini/) automatically
-    let gemini_dirs = discover_gemini_dirs();
-    let _ = sync_local_antigravity_state(&ctx.storage, &gemini_dirs);
+    // Only block startup on local Antigravity DB sync on first launch when index is empty;
+    // otherwise return cached index immediately and sync incrementally in background.
+    if ctx.storage.list_conversations()?.is_empty() {
+        let gemini_dirs = discover_gemini_dirs();
+        let _ = sync_local_antigravity_state(&ctx.storage, &gemini_dirs);
+    }
 
     let settings = ctx.storage.load_settings()?;
     let projects = ctx.storage.list_projects()?;
     let conversations = ctx.storage.list_conversations()?;
-    // Non-blocking startup: use instant file-existence check and cached/fallback models
     let agy_health = check_agy_health_fast(settings.agy_path.as_deref());
     let models = load_cached_or_fallback_models(ctx.storage.root_dir());
+    let cached_usage = load_cached_usage(ctx.storage.root_dir());
     Ok(BootstrapState {
         settings,
         projects,
         conversations,
         models,
         agy_health,
+        cached_usage,
     })
+}
+
+#[tauri::command]
+pub async fn sync_antigravity_state_cmd(ctx: State<'_, AppContext>) -> Result<SyncStateResult, String> {
+    let storage = ctx.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        let gemini_dirs = discover_gemini_dirs();
+        sync_local_antigravity_state(&storage, &gemini_dirs)?;
+        let projects = storage.list_projects()?;
+        let conversations = storage.list_conversations()?;
+        Ok(SyncStateResult {
+            projects,
+            conversations,
+        })
+    })
+    .await
+    .map_err(|e| format!("Antigravity state sync task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -188,14 +209,26 @@ pub async fn get_conversation_transcript(
     }
     if let Ok(Some(meta)) = ctx.storage.get_conversation(&local_id) {
         if let Some(agy_id) = meta.agy_conversation_id {
-            let gemini_dirs = discover_gemini_dirs();
-            if let Some(imported) = load_brain_transcript_from_dirs(&gemini_dirs, &local_id, &agy_id)
+            let local_id_owned = local_id.clone();
+            if let Ok(Some(imported)) = tokio::task::spawn_blocking(move || {
+                let gemini_dirs = discover_gemini_dirs();
+                load_brain_transcript_from_dirs(&gemini_dirs, &local_id_owned, &agy_id)
+            })
+            .await
             {
                 return Ok(imported);
             }
         }
     }
     Ok(local_transcript)
+}
+
+#[tauri::command]
+pub async fn prewarm_session_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+) -> Result<(), String> {
+    ctx.sessions.prewarm(local_id).await
 }
 
 #[tauri::command]
@@ -282,10 +315,33 @@ pub async fn remote_control_cmd(
 }
 
 #[tauri::command]
+pub async fn refresh_usage_snapshot_cmd(ctx: State<'_, AppContext>) -> Result<QuotaSnapshot, String> {
+    let settings = ctx.storage.load_settings()?;
+    fetch_usage_snapshot(settings.agy_path.as_deref(), ctx.storage.root_dir()).await
+}
+
+#[tauri::command]
 pub async fn get_usage_cmd(ctx: State<'_, AppContext>) -> Result<String, String> {
     let settings = ctx.storage.load_settings()?;
-    let server_quota = match fetch_usage(settings.agy_path.as_deref()).await {
-        Ok(q) => format!("=== Server Account Quota (agy usage) ===\n{q}"),
+    let server_quota = match fetch_usage_snapshot(settings.agy_path.as_deref(), ctx.storage.root_dir()).await {
+        Ok(snap) => {
+            if !snap.raw_text.trim().is_empty() {
+                format!("=== Server Account Quota (agy usage) ===\n{}", snap.raw_text)
+            } else {
+                let mut lines = vec!["=== Server Account Quota (agy usage) ===".to_string()];
+                for g in &snap.groups {
+                    for b in &g.buckets {
+                        let status = if b.disabled {
+                            "disabled".to_string()
+                        } else {
+                            format!("{}%", (b.remaining_fraction * 100.0).round() as i64)
+                        };
+                        lines.push(format!("{:<22} {:<26} {}", g.name, b.name, status));
+                    }
+                }
+                lines.join("\n")
+            }
+        }
         Err(err) => format!(
             "=== Server Account Quota (agy usage) ===\nUnavailable until signed into agy CLI ({err})\nTip: Google Antigravity reports remaining quota as rolling 5-hour & weekly percentages (%) rather than fixed remaining token integers."
         ),

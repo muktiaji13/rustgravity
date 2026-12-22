@@ -7,8 +7,59 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
+
+const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone)]
+struct FileTokenRecord {
+    len: u64,
+    mtime_ms: u64,
+    entries: Vec<(u64, String, u64, u64, u64)>,
+}
+
+fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, (u64, u64, Vec<TurnRecord>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, Vec<TurnRecord>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn token_usage_cache() -> &'static Mutex<HashMap<PathBuf, FileTokenRecord>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, FileTokenRecord>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_len_and_mtime_ms(meta: &fs::Metadata) -> (u64, u64) {
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    (meta.len(), mtime_ms)
+}
+
+fn read_tail_window_string(path: &Path, len: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut truncated = false;
+    if len > TAIL_WINDOW_BYTES {
+        file.seek(SeekFrom::End(-(TAIL_WINDOW_BYTES as i64))).ok()?;
+        truncated = true;
+    }
+    let cap = len.min(TAIL_WINDOW_BYTES) as usize;
+    let mut buf = Vec::with_capacity(cap);
+    file.read_to_end(&mut buf).ok()?;
+    let mut owned = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        if let Some(first_nl) = owned.find('\n') {
+            owned.drain(..first_nl + 1);
+        }
+    }
+    Some(owned)
+}
 
 pub fn discover_gemini_dirs() -> Vec<PathBuf> {
     let mut dirs_out = Vec::new();
@@ -387,7 +438,7 @@ pub fn load_brain_transcript_from_dirs(
     if agy_id.contains('/') || agy_id.contains('\\') || agy_id.contains("..") {
         return None;
     }
-    let mut best_path: Option<(PathBuf, std::time::SystemTime)> = None;
+    let mut best_path: Option<(PathBuf, u64, u64)> = None;
     for dir in gemini_dirs {
         for sub in ["antigravity", "antigravity-cli"] {
             let candidate = dir
@@ -399,17 +450,28 @@ pub fn load_brain_transcript_from_dirs(
                 .join("transcript.jsonl");
             if let Ok(meta) = fs::metadata(&candidate) {
                 if meta.is_file() && meta.len() > 0 {
-                    let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                    if best_path.as_ref().map(|(_, t)| mtime > *t).unwrap_or(true) {
-                        best_path = Some((candidate, mtime));
+                    let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
+                    if best_path.as_ref().map(|(_, _, t)| mtime_ms > *t).unwrap_or(true) {
+                        best_path = Some((candidate, len, mtime_ms));
                     }
                 }
             }
         }
     }
 
-    let (path, _) = best_path?;
-    let content = fs::read_to_string(&path).ok()?;
+    let (path, len, mtime_ms) = best_path?;
+    if let Ok(cache) = transcript_cache().lock() {
+        if let Some((c_len, c_mtime, turns)) = cache.get(&path) {
+            if *c_len == len && *c_mtime == mtime_ms {
+                return Some(Transcript {
+                    local_id: local_id.to_string(),
+                    turns: turns.clone(),
+                });
+            }
+        }
+    }
+
+    let content = read_tail_window_string(&path, len)?;
 
     let mut turns: Vec<TurnRecord> = Vec::new();
     let mut turn_seq: usize = 0;
@@ -417,6 +479,12 @@ pub fn load_brain_transcript_from_dirs(
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.contains("USER_EXPLICIT")
+            && !trimmed.contains("USER_INPUT")
+            && !trimmed.contains("PLANNER_RESPONSE")
+        {
             continue;
         }
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
@@ -555,6 +623,10 @@ pub fn load_brain_transcript_from_dirs(
         turns.drain(0..drain_count);
     }
 
+    if let Ok(mut cache) = transcript_cache().lock() {
+        cache.insert(path, (len, mtime_ms, turns.clone()));
+    }
+
     Some(Transcript {
         local_id: local_id.to_string(),
         turns,
@@ -605,45 +677,78 @@ pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
                 if !tr_path.is_file() || !seen_convs.insert(conv_name) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&tr_path) else {
+                let Ok(meta) = fs::metadata(&tr_path) else {
                     continue;
                 };
-                for line in text.lines() {
-                    if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
-                        continue;
+                let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
+
+                let cached_rec = token_usage_cache().lock().ok().and_then(|cache| {
+                    cache
+                        .get(&tr_path)
+                        .filter(|r| r.len == len && r.mtime_ms == mtime_ms)
+                        .cloned()
+                });
+
+                let rec = match cached_rec {
+                    Some(existing) => existing,
+                    None => {
+                        let Ok(text) = fs::read_to_string(&tr_path) else {
+                            continue;
+                        };
+                        let mut entries = Vec::new();
+                        for line in text.lines() {
+                            if !line.contains("\"input_tokens\"")
+                                && !line.contains("\"output_tokens\"")
+                            {
+                                continue;
+                            }
+                            let Ok(val) = serde_json::from_str::<Value>(line) else {
+                                continue;
+                            };
+                            let it = val.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                            let ot = val.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                            let ct = val
+                                .get("cache_read_tokens")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            if it == 0 && ot == 0 && ct == 0 {
+                                continue;
+                            }
+                            let model_name = val
+                                .get("model")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("other")
+                                .to_string();
+                            let ts_ms = val
+                                .get("created_at")
+                                .and_then(Value::as_str)
+                                .and_then(parse_timestamp_ms)
+                                .unwrap_or(0);
+                            entries.push((ts_ms, model_name, it, ot, ct));
+                        }
+                        let built = FileTokenRecord {
+                            len,
+                            mtime_ms,
+                            entries,
+                        };
+                        if let Ok(mut cache) = token_usage_cache().lock() {
+                            cache.insert(tr_path, built.clone());
+                        }
+                        built
                     }
-                    let Ok(val) = serde_json::from_str::<Value>(line) else {
-                        continue;
-                    };
-                    let it = val.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    let ot = val.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    let ct = val
-                        .get("cache_read_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    if it == 0 && ot == 0 && ct == 0 {
-                        continue;
-                    }
+                };
+
+                for (ts_ms, model_name, it, ot, ct) in rec.entries {
                     all_in += it;
                     all_out += ot;
                     all_cache += ct;
 
-                    let model_name = val
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("other")
-                        .to_string();
-                    let rec = by_model.entry(model_name).or_insert((0, 0, 0));
-                    rec.0 += it;
-                    rec.1 += ot;
-                    rec.2 += ct;
+                    let m_rec = by_model.entry(model_name).or_insert((0, 0, 0));
+                    m_rec.0 += it;
+                    m_rec.1 += ot;
+                    m_rec.2 += ct;
 
-                    let ts_ms = val
-                        .get("created_at")
-                        .and_then(Value::as_str)
-                        .and_then(parse_timestamp_ms)
-                        .unwrap_or(0);
                     if ts_ms >= cutoff_24h_ms {
                         day_in += it;
                         day_out += ot;
@@ -881,5 +986,56 @@ mod tests {
             .steps
             .iter()
             .any(|s| s.kind == StepKind::AgentResponse && s.text == "Ini hasil pengecekannya."));
+    }
+
+    #[test]
+    fn test_load_brain_transcript_tail_window_handles_large_jsonl() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let log_dir = gemini
+            .join("antigravity")
+            .join("brain")
+            .join("conv-huge")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let tr_path = log_dir.join("transcript.jsonl");
+        let filler_payload = "é".repeat(4096);
+        let filler_line = format!(
+            "{{\"step_index\":0,\"source\":\"TOOL_OUTPUT\",\"type\":\"TOOL_RESULT\",\"content\":\"{}\"}}\n",
+            filler_payload
+        );
+        let mut buf = String::with_capacity(2_350_000);
+        // Push early turn before the 2 MiB window + enough multi-byte lines to push past 2.2 MiB
+        buf.push_str(
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-15T09:00:00Z","content":"old early turn"}"#,
+        );
+        buf.push('\n');
+        while buf.len() < 2_250_000 {
+            buf.push_str(&filler_line);
+        }
+        buf.push_str(
+            r#"{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-15T12:00:00Z","content":"<USER_REQUEST>\nrecent tail turn\n</USER_REQUEST>"}"#,
+        );
+        buf.push('\n');
+        buf.push_str(
+            r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-15T12:00:05Z","content":"Tail answer loaded cleanly."}"#,
+        );
+        buf.push('\n');
+        std::fs::write(&tr_path, buf.as_bytes()).unwrap();
+
+        let tr = load_brain_transcript_from_dirs(
+            std::slice::from_ref(&gemini),
+            "agy-conv-huge",
+            "conv-huge",
+        )
+        .expect("tail transcript loaded");
+        assert!(tr.turns.iter().any(|t| t.user_text == "recent tail turn"));
+        assert!(tr.turns.iter().any(|t| {
+            t.steps
+                .iter()
+                .any(|s| s.kind == StepKind::AgentResponse && s.text == "Tail answer loaded cleanly.")
+        }));
     }
 }

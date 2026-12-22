@@ -11,6 +11,18 @@ export function stepDomKey(
   return `${turnId}:${stepIndex}:${kind}`;
 }
 
+export function formatToolStepBody(step: StepRecord): string {
+  const bodyParts = [
+    step.tool_params_json || "",
+    step.tool_output ? `Output:\n${step.tool_output}` : "",
+    step.error_message ? `Error: ${step.error_message}` : "",
+  ]
+    .filter((part) => part.length > 0)
+    .join("\n\n")
+    .trim();
+  return bodyParts || "Running...";
+}
+
 function renderStep(turnId: string, step: StepRecord): string {
   const domKey = escapeHtml(stepDomKey(turnId, step.step_index, step.kind));
   const statusClass =
@@ -38,21 +50,13 @@ function renderStep(turnId: string, step: StepRecord): string {
 
   if (step.kind === "tool" || step.kind === "permission-denied") {
     const label = step.tool_name || "tool";
-    const bodyParts = [
-      step.tool_params_json || "",
-      step.tool_output ? `Output:\n${step.tool_output}` : "",
-      step.error_message ? `Error: ${step.error_message}` : "",
-    ]
-      .filter((part) => part.length > 0)
-      .join("\n\n")
-      .trim();
     return `
       <details class="rg-step-card"${step.kind === "permission-denied" ? " open" : ""}>
         <summary>
           <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.tool}<span>Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span></span>
           <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
         </summary>
-        <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(bodyParts || "Running...")}</div>
+        <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(formatToolStepBody(step))}</div>
       </details>
     `;
   }
@@ -110,11 +114,28 @@ function renderTurn(
     ? ` | ${turn.usage.total_tokens.toLocaleString()} tokens`
     : "";
 
+  const showPendingThinking =
+    isLatest &&
+    Boolean(state.inFlightByConv[convId]) &&
+    turn.steps.length === 0;
+
+  const pendingRowHtml = showPendingThinking
+    ? `
+      <div class="rg-step-card">
+        <summary>
+          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.thinking}<span>Starting turn...</span></span>
+          <span class="rg-status-pill is-active">active</span>
+        </summary>
+      </div>
+    `
+    : "";
+
   return `
     <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
       <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
       <div class="rg-assistant-block">
         ${turn.steps.map((s) => renderStep(turn.turn_id, s)).join("")}
+        ${pendingRowHtml}
         ${permissionCardHtml}
         <div class="rg-turn-footer">
           <button
@@ -245,6 +266,9 @@ export function renderChatAreaHtml(
     ? state.lastErrorByConv[activeConv.local_id]
     : null;
 
+  const isLoadingTranscript =
+    Boolean(activeConv) && state.loadingTranscriptId === activeConv?.local_id;
+
   const bodyHtml =
     turns.length > 0
       ? turns
@@ -252,7 +276,14 @@ export function renderChatAreaHtml(
             renderTurn(state, activeConv!.local_id, t, idx === turns.length - 1),
           )
           .join("")
-      : `
+      : isLoadingTranscript
+        ? `
+      <div class="rg-empty-hero">
+        <div class="rg-empty-hero-logo">${ICONS.logoMark}</div>
+        <div style="font-size:13px;color:var(--text-muted)">Loading conversation...</div>
+      </div>
+    `
+        : `
       <div class="rg-empty-hero">
         <div class="rg-empty-hero-logo">${ICONS.logoMark}</div>
         <h2>RustGravity</h2>

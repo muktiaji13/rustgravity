@@ -74,6 +74,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
+            commands::sync_antigravity_state_cmd,
             commands::probe_agy_health_cmd,
             commands::start_agy_login_cmd,
             commands::complete_agy_login_cmd,
@@ -87,6 +88,7 @@ pub fn run() {
             commands::update_conversation_config,
             commands::delete_conversation_cmd,
             commands::get_conversation_transcript,
+            commands::prewarm_session_cmd,
             commands::send_chat_message,
             commands::stop_chat_generation,
             commands::retry_turn_with_mode,
@@ -94,6 +96,7 @@ pub fn run() {
             commands::get_project_git_diff,
             commands::refresh_models_cmd,
             commands::remote_control_cmd,
+            commands::refresh_usage_snapshot_cmd,
             commands::get_usage_cmd,
             commands::conversations_maintenance_cmd,
         ])

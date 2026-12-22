@@ -241,6 +241,48 @@ pub enum FrontendStreamEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaBucket {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub window: String,
+    #[serde(default)]
+    pub remaining_fraction: f64,
+    #[serde(default)]
+    pub reset_time: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaGroup {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub buckets: Vec<QuotaBucket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaSnapshot {
+    pub fetched_at_ms: u64,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub groups: Vec<QuotaGroup>,
+    #[serde(default)]
+    pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncStateResult {
+    pub projects: Vec<Project>,
+    pub conversations: Vec<ConversationMeta>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapState {
     pub settings: AppSettings,
@@ -248,4 +290,6 @@ pub struct BootstrapState {
     pub conversations: Vec<ConversationMeta>,
     pub models: Vec<ModelEntry>,
     pub agy_health: AgyHealth,
+    #[serde(default)]
+    pub cached_usage: Option<QuotaSnapshot>,
 }

@@ -1,6 +1,12 @@
 import { escapeHtml } from "../markdown";
 import type { AppState, SettingsTab } from "../state";
-import { MODE_OPTIONS, formatEffortLabel, groupModelsByFamily } from "./composer";
+import {
+  MODE_OPTIONS,
+  formatEffortLabel,
+  formatResetCountdown,
+  groupModelsByFamily,
+  renderQuotaRingSvg,
+} from "./composer";
 import { ICONS } from "./icons";
 
 export interface SettingsAuxOutput {
@@ -140,10 +146,50 @@ export function renderSettingsModalHtml(
           : options;
       })
       .join("");
+    const quotaCardsHtml =
+      state.usageSnapshot && state.usageSnapshot.groups.length > 0
+        ? state.usageSnapshot.groups
+            .map(
+              (g) => `
+          <div class="rg-settings-group" style="padding:10px 14px">
+            <div style="font-weight:600;font-size:13px;margin-bottom:4px">${escapeHtml(g.name)}</div>
+            ${
+              g.description
+                ? `<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px">${escapeHtml(g.description)}</div>`
+                : ""
+            }
+            ${g.buckets
+              .map((b) => {
+                const pctText = b.disabled
+                  ? "disabled"
+                  : `${Math.round(Math.max(0, Math.min(1, b.remaining_fraction)) * 100)}%`;
+                const desc =
+                  b.description ||
+                  formatResetCountdown(b.reset_time, b.disabled, "");
+                return `
+                  <div class="rg-settings-row">
+                    <div>
+                      <div style="font-weight:500">${escapeHtml(b.name)}</div>
+                      ${desc ? `<div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(desc)}</div>` : ""}
+                    </div>
+                    <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+                      <span style="font-weight:600;font-size:13px;color:${b.disabled || b.remaining_fraction <= 0 ? "var(--text-muted)" : "var(--text-primary)"}">${escapeHtml(pctText)}</span>
+                      ${renderQuotaRingSvg(b.remaining_fraction, b.disabled, 24)}
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `,
+            )
+            .join("")
+        : "";
+
     contentHtml = `
       <h2 style="margin:0 0 6px;font-size:18px">Models &amp; Quota</h2>
       <p style="margin:0 0 16px;color:var(--text-muted);font-size:12.5px">
-        Models discovered from your authenticated <code>agy</code> CLI plus local token consumption analytics.
+        Models discovered from your authenticated <code>agy</code> CLI plus cached quota &amp; local token analytics.
       </p>
       <div class="rg-settings-group">
         <div class="rg-settings-row">
@@ -156,9 +202,13 @@ export function renderSettingsModalHtml(
         </div>
         <div class="rg-settings-row">
           <div>Quota &amp; Local Token Usage (<code>agy usage</code>)</div>
-          <button type="button" class="rg-btn-primary" data-action="check-usage">Check Quota &amp; Tokens</button>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="rg-btn-secondary" data-action="refresh-usage-now">Refresh Quota</button>
+            <button type="button" class="rg-btn-primary" data-action="check-usage">Token Analytics</button>
+          </div>
         </div>
       </div>
+      ${quotaCardsHtml}
       ${
         aux.usageText
           ? `<div class="rg-code-block"><pre><code>${escapeHtml(aux.usageText)}</code></pre></div>`
@@ -233,7 +283,7 @@ export function renderSettingsModalHtml(
       <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
       <div class="rg-settings-group" style="padding:14px 16px">
         <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-          RustGravity v0.1.4 - Unofficial Desktop UI for Google Antigravity CLI
+          RustGravity v0.1.5 - Unofficial Desktop UI for Google Antigravity CLI
         </div>
         <p style="margin:6px 0;color:var(--text-secondary)">
           Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (MuktOS / Nyarch / Ubuntu / Debian) and Windows.

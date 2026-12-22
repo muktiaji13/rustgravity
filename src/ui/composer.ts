@@ -1,6 +1,6 @@
 import { escapeHtml } from "../markdown";
 import type { AppState } from "../state";
-import type { ExecutionMode, ModelEntry } from "../types";
+import type { ExecutionMode, ModelEntry, QuotaSnapshot } from "../types";
 import { ICONS } from "./icons";
 
 export interface SlashCommandItem {
@@ -10,13 +10,16 @@ export interface SlashCommandItem {
 
 export interface ModelMenuState {
   open: boolean;
-  activeFamily: string | null;
+  activeSubmenu: string | null;
 }
 
 export interface ModelGroup {
   familyLabel: string;
   entries: ModelEntry[];
 }
+
+export const USAGE_SUBMENU_KEY = "__usage__";
+export const ORCHESTRATOR_SUBMENU_KEY = "__orchestrator__";
 
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_LABELS: Record<string, string> = {
@@ -95,6 +98,24 @@ export function groupModelsByFamily(
   }));
 }
 
+function formatOrchestratorVariant(entry: ModelEntry): string {
+  const m = entry.display_name.match(/^Orchestrator\s*\(([^)]+)\)$/i);
+  if (!m) {
+    return entry.display_name;
+  }
+  const inner = m[1].trim();
+  return /^(Neon|Carbon|Helium|Hydrogen)$/i.test(inner)
+    ? `Gemini ${inner}`
+    : inner;
+}
+
+function isOrchestratorGroup(group: ModelGroup): boolean {
+  return (
+    group.entries.length === 1 &&
+    /^Orchestrator\s*\([^)]+\)$/i.test(group.familyLabel)
+  );
+}
+
 function pickGroupDisplayEntry(
   group: ModelGroup,
   currentModel: string,
@@ -110,30 +131,279 @@ function pickGroupDisplayEntry(
   return group.entries[group.entries.length - 1];
 }
 
+export function renderQuotaRingSvg(
+  remainingFraction: number,
+  disabled = false,
+  size = 14,
+): string {
+  const clamped = disabled
+    ? 0
+    : Math.max(0, Math.min(1, Number.isFinite(remainingFraction) ? remainingFraction : 0));
+  const strokeWidth = size >= 20 ? 2.4 : 2;
+  const cx = size / 2;
+  const radius = (size - strokeWidth) / 2;
+  const circ = 2 * Math.PI * radius;
+  const dash = (clamped * circ).toFixed(2);
+  const color =
+    clamped <= 0
+      ? "var(--text-muted)"
+      : clamped <= 0.25
+        ? "var(--accent-amber)"
+        : "var(--accent-green)";
+
+  return `<svg class="rg-quota-ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${cx}" cy="${cx}" r="${radius.toFixed(2)}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="${strokeWidth}"/><circle cx="${cx}" cy="${cx}" r="${radius.toFixed(2)}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-dasharray="${dash} ${circ.toFixed(2)}" transform="rotate(-90 ${cx} ${cx})"/></svg>`;
+}
+
+export function formatResetCountdown(
+  resetTime: string | null,
+  disabled: boolean,
+  fallbackDesc = "",
+): string {
+  if (disabled) {
+    return "Weekly limit reached";
+  }
+  if (resetTime) {
+    const targetMs = Date.parse(resetTime);
+    if (Number.isFinite(targetMs)) {
+      const diffMs = targetMs - Date.now();
+      if (diffMs <= 60_000) {
+        return "Resets soon";
+      }
+      const totalMins = Math.floor(diffMs / 60_000);
+      const totalHours = Math.floor(totalMins / 60);
+      const days = Math.floor(totalHours / 24);
+      const remHours = totalHours % 24;
+      const remMins = totalMins % 60;
+      if (days > 0) {
+        return `Resets in ${days}d ${remHours}h`;
+      }
+      if (totalHours > 0) {
+        return `Resets in ${totalHours}h ${remMins}m`;
+      }
+      return `Resets in ${totalMins}m`;
+    }
+  }
+  return fallbackDesc;
+}
+
+function renderUsageHoverCardHtml(
+  snapshot: QuotaSnapshot | null,
+  busy: boolean,
+): string {
+  if (!snapshot) {
+    return `
+      <div class="rg-effort-submenu rg-usage-submenu" role="region" aria-label="Usage">
+        <div class="rg-model-menu-header">Usage</div>
+        <div class="rg-usage-empty">${busy ? "Loading quota..." : "Hover or click View Usage to check quota"}</div>
+      </div>
+    `;
+  }
+
+  if (snapshot.groups.length === 0) {
+    return `
+      <div class="rg-effort-submenu rg-usage-submenu" role="region" aria-label="Usage">
+        <div class="rg-model-menu-header">Usage</div>
+        <pre class="rg-usage-raw">${escapeHtml(snapshot.raw_text || "No quota data yet")}</pre>
+      </div>
+    `;
+  }
+
+  const groupsHtml = snapshot.groups
+    .map(
+      (g) => `
+      <div class="rg-usage-group">
+        <div class="rg-usage-group-title">${escapeHtml(g.name)}</div>
+        ${g.buckets
+          .map((b) => {
+            const pct = b.disabled
+              ? "disabled"
+              : `${Math.round(Math.max(0, Math.min(1, b.remaining_fraction)) * 100)}% left`;
+            const windowLabel =
+              b.window === "weekly"
+                ? "Weekly limit"
+                : b.window === "5h"
+                  ? "5h limit"
+                  : b.name;
+            const resetLabel = formatResetCountdown(
+              b.reset_time,
+              b.disabled,
+              "",
+            );
+            return `
+              <div class="rg-usage-row">
+                <div class="rg-usage-row-left">
+                  <div class="rg-usage-window">${escapeHtml(windowLabel)}</div>
+                  ${resetLabel ? `<div class="rg-usage-reset">${escapeHtml(resetLabel)}</div>` : ""}
+                </div>
+                <div class="rg-usage-row-right">
+                  <span class="rg-usage-pct${b.disabled || b.remaining_fraction <= 0 ? " is-empty" : ""}">${escapeHtml(pct)}</span>
+                  ${renderQuotaRingSvg(b.remaining_fraction, b.disabled, 14)}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `,
+    )
+    .join("");
+
+  return `
+    <div class="rg-effort-submenu rg-usage-submenu" role="region" aria-label="Usage">
+      <div class="rg-model-menu-header" style="display:flex;justify-content:space-between;align-items:center">
+        <span>Usage</span>
+        ${busy ? `<span style="font-weight:400;opacity:0.75">Refreshing...</span>` : ""}
+      </div>
+      ${groupsHtml}
+    </div>
+  `;
+}
+
+export function resolveInitialModelSubmenu(
+  models: ModelEntry[],
+  currentModel: string,
+): string | null {
+  const groups = groupModelsByFamily(models, currentModel);
+  const selectedGroup = groups.find((g) =>
+    g.entries.some((e) => e.id === currentModel),
+  );
+  if (!selectedGroup) {
+    return null;
+  }
+  if (isOrchestratorGroup(selectedGroup)) {
+    return ORCHESTRATOR_SUBMENU_KEY;
+  }
+  return selectedGroup.entries.length > 1 ? selectedGroup.familyLabel : null;
+}
+
 export function renderModelPickerHtml(
   state: AppState,
   currentModel: string,
   menu: ModelMenuState,
+  usageBusy = false,
 ): string {
-  const groups = groupModelsByFamily(state.models, currentModel);
+  const rawGroups = groupModelsByFamily(state.models, currentModel);
+  const orchestratorEntries: ModelEntry[] = [];
+  let orchestratorInsertAt = -1;
+  const nonOrchGroups: ModelGroup[] = [];
+
+  for (const g of rawGroups) {
+    if (isOrchestratorGroup(g)) {
+      if (orchestratorInsertAt < 0) {
+        orchestratorInsertAt = nonOrchGroups.length;
+      }
+      orchestratorEntries.push(g.entries[0]);
+    } else {
+      nonOrchGroups.push(g);
+    }
+  }
+
+  type MenuItem =
+    | { kind: "family"; group: ModelGroup }
+    | { kind: "orchestrator"; entries: ModelEntry[] };
+
+  const items: MenuItem[] = nonOrchGroups.map((group) => ({
+    kind: "family",
+    group,
+  }));
+  if (orchestratorEntries.length > 0) {
+    items.splice(
+      orchestratorInsertAt >= 0 ? orchestratorInsertAt : items.length,
+      0,
+      { kind: "orchestrator", entries: orchestratorEntries },
+    );
+  }
+
+  const selectedOrch = orchestratorEntries.find((e) => e.id === currentModel);
   const selectedGroup =
-    groups.find((g) => g.entries.some((e) => e.id === currentModel)) ?? groups[0];
+    rawGroups.find((g) => g.entries.some((e) => e.id === currentModel)) ??
+    rawGroups[0];
   const selectedEntry = pickGroupDisplayEntry(selectedGroup, currentModel);
-  const triggerEffort = formatEffortLabel(selectedEntry.effort);
+  const triggerPrimary = selectedOrch
+    ? "Orchestrator"
+    : selectedGroup.familyLabel;
+  const triggerSecondary = selectedOrch
+    ? formatOrchestratorVariant(selectedOrch)
+    : formatEffortLabel(selectedEntry.effort);
 
   const menuHtml = menu.open
     ? `
       <div class="rg-model-menu" role="menu" aria-label="Select model">
         <div class="rg-model-menu-header">Model</div>
         <div class="rg-model-menu-list">
-          ${groups
-            .map((group) => {
+          ${items
+            .map((item) => {
+              if (item.kind === "orchestrator") {
+                const isSelectedGroup = item.entries.some(
+                  (e) => e.id === currentModel,
+                );
+                const isExpanded =
+                  menu.activeSubmenu === ORCHESTRATOR_SUBMENU_KEY;
+                const displayEntry =
+                  selectedOrch ??
+                  item.entries.find((e) => e.id === "gemini-pro-orchestrator") ??
+                  item.entries[0];
+                const variantLabel = formatOrchestratorVariant(displayEntry);
+                const submenuHtml = isExpanded
+                  ? `
+                    <div class="rg-effort-submenu" role="menu" aria-label="Orchestrator model">
+                      <div class="rg-model-menu-header">Orchestrator</div>
+                      ${item.entries
+                        .map((entry) => {
+                          const isExact = entry.id === currentModel;
+                          const label = formatOrchestratorVariant(entry);
+                          return `
+                            <button
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked="${isExact}"
+                              class="rg-model-menu-item${isExact ? " is-selected" : ""}"
+                              data-action="pick-model-entry"
+                              data-model-id="${escapeHtml(entry.id)}"
+                              data-model-effort="${escapeHtml(entry.effort || state.settings.default_effort)}"
+                            >
+                              <span>${escapeHtml(label)}</span>
+                              <span class="rg-model-check">${isExact ? ICONS.check : ""}</span>
+                            </button>
+                          `;
+                        })
+                        .join("")}
+                    </div>
+                  `
+                  : "";
+
+                return `
+                  <div class="rg-model-row-wrap">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      aria-expanded="${isExpanded}"
+                      class="rg-model-menu-item${isSelectedGroup ? " is-selected" : ""}${isExpanded ? " is-expanded" : ""}"
+                      data-action="pick-model-submenu"
+                      data-model-submenu="${ORCHESTRATOR_SUBMENU_KEY}"
+                    >
+                      <span class="rg-model-item-main">
+                        <span class="rg-model-item-name">Orchestrator</span>
+                        <span class="rg-model-item-effort">${escapeHtml(variantLabel)}</span>
+                      </span>
+                      <span class="rg-model-item-meta">
+                        <span class="rg-model-check">${isSelectedGroup ? ICONS.check : ""}</span>
+                        ${ICONS.chevronRight}
+                      </span>
+                    </button>
+                    ${submenuHtml}
+                  </div>
+                `;
+              }
+
+              const { group } = item;
               const isSelectedGroup = group.entries.some(
                 (e) => e.id === currentModel,
               );
               const hasSubmenu = group.entries.length > 1;
               const isExpanded =
-                hasSubmenu && menu.activeFamily === group.familyLabel;
+                hasSubmenu && menu.activeSubmenu === group.familyLabel;
               const previewEntry = pickGroupDisplayEntry(group, currentModel);
               const effortText = formatEffortLabel(previewEntry.effort);
 
@@ -216,15 +486,21 @@ export function renderModelPickerHtml(
             .join("")}
         </div>
         <div class="rg-model-menu-divider"></div>
-        <button
-          type="button"
-          role="menuitem"
-          class="rg-model-menu-item rg-model-menu-usage"
-          data-action="open-usage"
-        >
-          <span class="rg-model-item-main">${ICONS.chart}<span>View Usage</span></span>
-          ${ICONS.chevronRight}
-        </button>
+        <div class="rg-model-row-wrap">
+          <button
+            type="button"
+            role="menuitem"
+            aria-haspopup="region"
+            aria-expanded="${menu.activeSubmenu === USAGE_SUBMENU_KEY}"
+            class="rg-model-menu-item rg-model-menu-usage${menu.activeSubmenu === USAGE_SUBMENU_KEY ? " is-expanded" : ""}"
+            data-action="open-usage"
+            data-model-submenu="${USAGE_SUBMENU_KEY}"
+          >
+            <span class="rg-model-item-main">${ICONS.chart}<span>View Usage</span></span>
+            ${ICONS.chevronRight}
+          </button>
+          ${menu.activeSubmenu === USAGE_SUBMENU_KEY ? renderUsageHoverCardHtml(state.usageSnapshot, usageBusy) : ""}
+        </div>
       </div>
     `
     : "";
@@ -240,8 +516,8 @@ export function renderModelPickerHtml(
         aria-expanded="${menu.open}"
         title="Select model and thinking effort"
       >
-        <span class="rg-model-pill-name">${escapeHtml(selectedGroup.familyLabel)}</span>
-        ${triggerEffort ? `<span class="rg-model-pill-effort">${escapeHtml(triggerEffort)}</span>` : ""}
+        <span class="rg-model-pill-name">${escapeHtml(triggerPrimary)}</span>
+        ${triggerSecondary ? `<span class="rg-model-pill-effort">${escapeHtml(triggerSecondary)}</span>` : ""}
         ${ICONS.chevronDown}
       </button>
       ${menuHtml}
@@ -253,7 +529,8 @@ export function renderComposerHtml(
   state: AppState,
   draftText: string,
   popoverHtml: string,
-  modelMenu: ModelMenuState = { open: false, activeFamily: null },
+  modelMenu: ModelMenuState = { open: false, activeSubmenu: null },
+  usageBusy = false,
 ): string {
   const activeConv = state.conversations.find(
     (c) => c.local_id === state.activeConversationId,
@@ -311,7 +588,7 @@ export function renderComposerHtml(
         <div class="rg-composer-controls">
           <div class="rg-composer-left">
             <button type="button" class="rg-icon-btn" data-action="attach-file" title="Attach file reference">${ICONS.plus}</button>
-            <div id="composer-model-slot">${renderModelPickerHtml(state, currentModel, modelMenu)}</div>
+            <div id="composer-model-slot">${renderModelPickerHtml(state, currentModel, modelMenu, usageBusy)}</div>
           </div>
           <div class="rg-composer-right">
             <span style="color:var(--text-muted);display:inline-flex;align-items:center" title="Permission Policy">${ICONS.shield}</span>

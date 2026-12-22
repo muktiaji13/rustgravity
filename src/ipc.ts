@@ -12,12 +12,15 @@ import type {
   GitDiffSummary,
   ModelEntry,
   Project,
+  QuotaSnapshot,
   RemoteControlStatus,
+  SyncStateResult,
   Transcript,
 } from "./types";
 
 export interface ApiClient {
   getBootstrapState(): Promise<BootstrapState>;
+  syncAntigravityState?(): Promise<SyncStateResult>;
   probeAgyHealth?(): Promise<AgyHealth>;
   startAgyLogin?(): Promise<string>;
   completeAgyLogin?(code: string): Promise<AgyHealth>;
@@ -45,6 +48,7 @@ export interface ApiClient {
   ): Promise<ConversationMeta>;
   deleteConversation(localId: string): Promise<void>;
   getConversationTranscript(localId: string): Promise<Transcript>;
+  prewarmSession?(localId: string): Promise<void>;
   sendChatMessage(localId: string, prompt: string): Promise<string>;
   stopChatGeneration(localId: string): Promise<void>;
   retryTurnWithMode(localId: string, mode: ExecutionMode): Promise<string>;
@@ -59,6 +63,7 @@ export interface ApiClient {
   ): Promise<GitDiffSummary>;
   refreshModels(): Promise<ModelEntry[]>;
   remoteControl(action: "status" | "start" | "stop"): Promise<RemoteControlStatus>;
+  refreshUsageSnapshot?(): Promise<QuotaSnapshot>;
   getUsage(): Promise<string>;
   conversationsMaintenance(action: "list" | "compact"): Promise<string>;
   onStreamEvent(
@@ -73,6 +78,8 @@ function isTauriRuntime(): boolean {
 export function createTauriApiClient(): ApiClient {
   return {
     getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+    syncAntigravityState: () =>
+      invoke<SyncStateResult>("sync_antigravity_state_cmd"),
     probeAgyHealth: () => invoke<AgyHealth>("probe_agy_health_cmd"),
     startAgyLogin: () => invoke<string>("start_agy_login_cmd"),
     completeAgyLogin: (code) =>
@@ -137,6 +144,8 @@ export function createTauriApiClient(): ApiClient {
       invoke<void>("delete_conversation_cmd", { localId }),
     getConversationTranscript: (localId) =>
       invoke<Transcript>("get_conversation_transcript", { localId }),
+    prewarmSession: (localId) =>
+      invoke<void>("prewarm_session_cmd", { localId }),
     sendChatMessage: (localId, prompt) =>
       invoke<string>("send_chat_message", { localId, prompt }),
     stopChatGeneration: (localId) =>
@@ -153,6 +162,8 @@ export function createTauriApiClient(): ApiClient {
     refreshModels: () => invoke<ModelEntry[]>("refresh_models_cmd"),
     remoteControl: (action) =>
       invoke<RemoteControlStatus>("remote_control_cmd", { action }),
+    refreshUsageSnapshot: () =>
+      invoke<QuotaSnapshot>("refresh_usage_snapshot_cmd"),
     getUsage: () => invoke<string>("get_usage_cmd"),
     conversationsMaintenance: (action) =>
       invoke<string>("conversations_maintenance_cmd", { action }),

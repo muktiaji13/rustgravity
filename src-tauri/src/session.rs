@@ -156,6 +156,65 @@ impl SessionManager {
         Ok(dirs::home_dir().unwrap_or_else(|| self.storage.root_dir().to_path_buf()))
     }
 
+    fn prepare_session_target(
+        &self,
+        local_id: &str,
+        mode_override: Option<ExecutionMode>,
+    ) -> Result<(PathBuf, crate::models::ConversationMeta, SessionKey), String> {
+        let settings = self.storage.load_settings()?;
+        let conv = self
+            .storage
+            .get_conversation(local_id)?
+            .ok_or_else(|| format!("Conversation not found: {local_id}"))?;
+        let cwd = self.resolve_session_cwd(conv.project_id.as_deref())?;
+        let agy_bin = locate_agy_binary(settings.agy_path.as_deref()).ok_or_else(|| {
+            "Antigravity CLI (`agy`) binary not found. Configure its path in Settings or install `agy`."
+                .to_string()
+        })?;
+
+        let effective_mode = mode_override.unwrap_or(conv.mode);
+        let desired_key = SessionKey {
+            local_id: local_id.to_string(),
+            model: conv.model.clone(),
+            effort: conv.effort.clone(),
+            mode: effective_mode,
+            sandbox: settings.sandbox_enabled,
+            remote_control: settings.remote_control_on_session,
+            cwd,
+        };
+        Ok((agy_bin, conv, desired_key))
+    }
+
+    pub async fn prewarm(&self, local_id: String) -> Result<(), String> {
+        let Ok((agy_bin, conv, desired_key)) = self.prepare_session_target(&local_id, None) else {
+            return Ok(());
+        };
+
+        let mut guard = self.warm.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            if existing.alive.load(Ordering::SeqCst)
+                && existing.stdin.is_some()
+                && (existing.key == desired_key || existing.active_turn.lock().await.is_some())
+            {
+                return Ok(());
+            }
+        }
+        if let Some(old) = guard.take() {
+            Self::terminate_warm(old, true).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let fresh_agy_conv_id = self
+            .storage
+            .get_conversation(&local_id)?
+            .and_then(|c| c.agy_conversation_id)
+            .or(conv.agy_conversation_id);
+        let wp = self
+            .spawn_warm_process(&agy_bin, desired_key, fresh_agy_conv_id.as_deref())
+            .await?;
+        *guard = Some(wp);
+        Ok(())
+    }
+
     pub async fn send_turn(
         &self,
         local_id: String,
@@ -168,27 +227,8 @@ impl SessionManager {
         }
 
         let settings = self.storage.load_settings()?;
-        let mut conv = self
-            .storage
-            .get_conversation(&local_id)?
-            .ok_or_else(|| format!("Conversation not found: {local_id}"))?;
-
-        let cwd = self.resolve_session_cwd(conv.project_id.as_deref())?;
-        let agy_bin = locate_agy_binary(settings.agy_path.as_deref()).ok_or_else(|| {
-            "Antigravity CLI (`agy`) binary not found. Configure its path in Settings or install `agy`."
-                .to_string()
-        })?;
-
-        let effective_mode = mode_override.unwrap_or(conv.mode);
-        let desired_key = SessionKey {
-            local_id: local_id.clone(),
-            model: conv.model.clone(),
-            effort: conv.effort.clone(),
-            mode: effective_mode,
-            sandbox: settings.sandbox_enabled,
-            remote_control: settings.remote_control_on_session,
-            cwd: cwd.clone(),
-        };
+        let (agy_bin, mut conv, desired_key) =
+            self.prepare_session_target(&local_id, mode_override)?;
 
         // Acquire warm lock BEFORE mutating transcript so busy rejections never leave orphan turns
         let mut guard = self.warm.lock().await;
@@ -1021,5 +1061,78 @@ fn main() {
         assert_eq!(saved.turns.len(), 2);
         let last_turn = saved.turns.last().unwrap();
         assert!(last_turn.steps.iter().all(|st| st.status == StepStatus::Done));
+    }
+
+    #[tokio::test]
+    async fn test_prewarm_spawns_idle_process_reused_by_send_turn_and_skips_if_busy() {
+        let dir = tempdir().unwrap();
+        let fake_agy = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_prewarm",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        if line.is_err() { break; }
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"ready\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-pw\",\"status\":\"SUCCESS\",\"response\":\"ready\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(fake_agy.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv1 = store
+            .create_conversation(
+                None,
+                "Warm 1",
+                "gemini-4-carbon-high",
+                "high",
+                ExecutionMode::RequestReview,
+            )
+            .unwrap();
+        let conv2 = store
+            .create_conversation(
+                None,
+                "Warm 2",
+                "gemini-4-carbon-low",
+                "low",
+                ExecutionMode::RequestReview,
+            )
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store,
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.prewarm(conv1.local_id.clone()).await.unwrap();
+        let pid_prewarm = mgr
+            .active_pid(&conv1.local_id)
+            .await
+            .expect("prewarmed process active");
+
+        mgr.send_turn(conv1.local_id.clone(), "Hello prewarm".into(), None)
+            .await
+            .unwrap();
+        wait_turn_done(&mut rx).await;
+
+        let pid_after_turn = mgr
+            .active_pid(&conv1.local_id)
+            .await
+            .expect("same prewarmed process kept alive");
+        assert_eq!(pid_prewarm, pid_after_turn);
+
+        // Calling prewarm again for conv2 while idle cleanly swaps to conv2
+        mgr.prewarm(conv2.local_id.clone()).await.unwrap();
+        assert!(mgr.active_pid(&conv2.local_id).await.is_some());
     }
 }

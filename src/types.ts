@@ -109,12 +109,41 @@ export interface GitDiffSummary {
   is_git_repo: boolean;
 }
 
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  description: string;
+  window: string;
+  remaining_fraction: number;
+  reset_time: string | null;
+  disabled: boolean;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description: string;
+  buckets: QuotaBucket[];
+}
+
+export interface QuotaSnapshot {
+  fetched_at_ms: number;
+  description: string;
+  groups: QuotaGroup[];
+  raw_text: string;
+}
+
+export interface SyncStateResult {
+  projects: Project[];
+  conversations: ConversationMeta[];
+}
+
 export interface BootstrapState {
   settings: AppSettings;
   projects: Project[];
   conversations: ConversationMeta[];
   models: ModelEntry[];
   agy_health: AgyHealth;
+  cached_usage?: QuotaSnapshot | null;
 }
 
 export type FrontendStreamEvent =

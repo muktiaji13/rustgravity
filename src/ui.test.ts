@@ -73,12 +73,70 @@ function createMockClient() {
         family_label: "Gemini 4 Hydrogen",
         effort: "xhigh",
       },
+      {
+        id: "gemini-pro-orchestrator-neon",
+        display_name: "Orchestrator (Neon)",
+        family_label: "Orchestrator (Neon)",
+        effort: null,
+      },
+      {
+        id: "gemini-pro-orchestrator",
+        display_name: "Orchestrator (Carbon)",
+        family_label: "Orchestrator (Carbon)",
+        effort: null,
+      },
     ],
     agy_health: {
       found: true,
       binary_path: "/home/mukti/.gemini/bin/agy",
       version: "1.5.22",
       install_hint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    },
+    cached_usage: {
+      fetched_at_ms: now,
+      description: "Rolling limits",
+      raw_text: "",
+      groups: [
+        {
+          name: "Gemini Models",
+          description: "Gemini group",
+          buckets: [
+            {
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              description: "Refreshes in 4 days, 5 hours.",
+              window: "weekly",
+              remaining_fraction: 0.63,
+              reset_time: new Date(now + 4 * 24 * 3600_000 + 5 * 3600_000).toISOString(),
+              disabled: false,
+            },
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              description: "Refreshes in 2 hours.",
+              window: "5h",
+              remaining_fraction: 0.9,
+              reset_time: new Date(now + 2 * 3600_000).toISOString(),
+              disabled: false,
+            },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          description: "3P group",
+          buckets: [
+            {
+              id: "3p-weekly",
+              name: "Weekly Limit Remaining",
+              description: "Weekly limit reached.",
+              window: "weekly",
+              remaining_fraction: 0,
+              reset_time: new Date(now + 18 * 3600_000).toISOString(),
+              disabled: false,
+            },
+          ],
+        },
+      ],
     },
   };
 
@@ -600,5 +658,54 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     expect(client.getUsage).toHaveBeenCalled();
     expect(root.querySelector(".rg-model-menu")).toBeNull();
     expect(root.textContent).toContain("Models & Quota");
+    // Visual quota rings & cached quota cards render immediately on Models tab
+    expect(root.querySelectorAll(".rg-quota-ring").length).toBeGreaterThanOrEqual(3);
+    expect(root.textContent).toContain("63%");
+  });
+
+  it("shows instant Usage hover card from cached_usage and grouped Orchestrator submenu", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client } = createMockClient();
+    await mountApp(root, client);
+
+    vi.mocked(client.getUsage).mockClear();
+    root.querySelector<HTMLButtonElement>("#composer-model-trigger")!.click();
+
+    // Hovering View Usage immediately opens the Usage card without calling blocking getUsage()
+    const usageRow = root.querySelector<HTMLButtonElement>("[data-action='open-usage']")!;
+    usageRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const usageCard = root.querySelector(".rg-usage-submenu");
+    expect(usageCard).not.toBeNull();
+    expect(usageCard!.textContent).toContain("Gemini Models");
+    expect(usageCard!.textContent).toContain("63% left");
+    expect(usageCard!.textContent).toContain("90% left");
+    expect(client.getUsage).not.toHaveBeenCalled();
+
+    // Hovering/clicking Orchestrator opens its variant submenu (Gemini Neon / Gemini Carbon)
+    const orchRow = root.querySelector<HTMLButtonElement>(
+      "[data-model-submenu='__orchestrator__']",
+    )!;
+    orchRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const orchSubmenu = root.querySelector(".rg-effort-submenu")!;
+    expect(orchSubmenu.textContent).toContain("Gemini Neon");
+    expect(orchSubmenu.textContent).toContain("Gemini Carbon");
+
+    orchSubmenu
+      .querySelector<HTMLButtonElement>("[data-model-id='gemini-pro-orchestrator']")!
+      .click();
+    await Promise.resolve();
+    expect(client.updateConversationConfig).toHaveBeenCalledWith(
+      "conv-1",
+      "gemini-pro-orchestrator",
+      "high",
+      "request-review",
+    );
+    expect(
+      root.querySelector("#composer-model-trigger")?.textContent,
+    ).toContain("Orchestrator");
+    expect(
+      root.querySelector("#composer-model-trigger")?.textContent,
+    ).toContain("Gemini Carbon");
   });
 });

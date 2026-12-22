@@ -6,6 +6,7 @@ import type {
   GitDiffSummary,
   ModelEntry,
   Project,
+  QuotaSnapshot,
   RemoteControlStatus,
   Transcript,
 } from "./types";
@@ -22,6 +23,8 @@ export interface AppState {
   models: ModelEntry[];
   agyHealth: AgyHealth;
   remoteStatus: RemoteControlStatus | null;
+  usageSnapshot: QuotaSnapshot | null;
+  loadingTranscriptId: string | null;
   gitDiff: GitDiffSummary | null;
   inFlightByConv: Record<string, boolean>;
   queuedPromptsByConv: Record<string, string[]>;
@@ -62,6 +65,8 @@ export function createInitialState(): AppState {
       authenticated: true,
     },
     remoteStatus: null,
+    usageSnapshot: null,
+    loadingTranscriptId: null,
     gitDiff: null,
     inFlightByConv: {},
     queuedPromptsByConv: {},

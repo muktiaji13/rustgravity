@@ -28,9 +28,16 @@ const markedInstance = new Marked({
   },
 });
 
+const MAX_MD_CACHE = 300;
+const mdRenderCache = new Map<string, string>();
+
 export function renderSafeMarkdown(md: string): string {
   if (!md) {
     return "";
+  }
+  const cached = mdRenderCache.get(md);
+  if (cached !== undefined) {
+    return cached;
   }
   const parsed = markedInstance.parse(md);
   const rawHtml = typeof parsed === "string" ? parsed : "";
@@ -55,7 +62,7 @@ export function renderSafeMarkdown(md: string): string {
   });
 
   // Wrap sanitized <pre data-rg-lang="..."><code>...</code></pre> blocks with trusted code headers
-  return cleanHtml.replace(
+  const rendered = cleanHtml.replace(
     /<pre data-rg-lang="([^"]*)"><code>([\s\S]*?)<\/code><\/pre>/g,
     (_match, lang: string, codeBody: string) =>
       [
@@ -71,4 +78,13 @@ export function renderSafeMarkdown(md: string): string {
         `</div>`,
       ].join(""),
   );
+
+  if (mdRenderCache.size >= MAX_MD_CACHE) {
+    const oldestKey = mdRenderCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      mdRenderCache.delete(oldestKey);
+    }
+  }
+  mdRenderCache.set(md, rendered);
+  return rendered;
 }

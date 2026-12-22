@@ -1,4 +1,5 @@
-use crate::models::{AgyHealth, ModelEntry, RemoteControlStatus};
+use crate::models::{AgyHealth, ModelEntry, QuotaBucket, QuotaGroup, QuotaSnapshot, RemoteControlStatus};
+use crate::storage::now_ms;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -463,6 +464,139 @@ pub async fn manage_remote_control(
     })
 }
 
+pub fn fetch_usage_fallback_raw(raw_text: String) -> QuotaSnapshot {
+    QuotaSnapshot {
+        fetched_at_ms: now_ms(),
+        description: String::new(),
+        groups: Vec::new(),
+        raw_text,
+    }
+}
+
+pub fn parse_usage_json(raw: &str, fetched_at_ms: u64) -> Option<QuotaSnapshot> {
+    let cleaned = strip_ansi_and_spinners(raw);
+    let json_start = cleaned.find('{')?;
+    let val: serde_json::Value = serde_json::from_str(cleaned[json_start..].trim()).ok()?;
+    let cmd_data = val.get("command").and_then(|c| c.get("data"))?;
+    let description = cmd_data
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut groups = Vec::new();
+    if let Some(raw_groups) = cmd_data.get("groups").and_then(serde_json::Value::as_array) {
+        for g in raw_groups {
+            let Some(name) = g.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let g_desc = g
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let mut buckets = Vec::new();
+            if let Some(raw_buckets) = g.get("buckets").and_then(serde_json::Value::as_array) {
+                for b in raw_buckets {
+                    let id = b
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let b_name = b
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    let b_desc = b
+                        .get("description")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let window = b
+                        .get("window")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let remaining_fraction = b
+                        .get("remaining_fraction")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    let reset_time = b
+                        .get("reset_time")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToString::to_string);
+                    let disabled = b
+                        .get("disabled")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    buckets.push(QuotaBucket {
+                        id,
+                        name: b_name,
+                        description: b_desc,
+                        window,
+                        remaining_fraction,
+                        reset_time,
+                        disabled,
+                    });
+                }
+            }
+            groups.push(QuotaGroup {
+                name: name.to_string(),
+                description: g_desc,
+                buckets,
+            });
+        }
+    }
+
+    let raw_text = val
+        .get("response")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    Some(QuotaSnapshot {
+        fetched_at_ms,
+        description,
+        groups,
+        raw_text,
+    })
+}
+
+pub fn load_cached_usage(cache_dir: &Path) -> Option<QuotaSnapshot> {
+    let cache_file = cache_dir.join("usage_cache.json");
+    let bytes = fs::read(cache_file).ok()?;
+    serde_json::from_slice::<QuotaSnapshot>(&bytes).ok()
+}
+
+pub async fn fetch_usage_snapshot(
+    explicit_path: Option<&str>,
+    cache_dir: &Path,
+) -> Result<QuotaSnapshot, String> {
+    let bin = locate_agy_binary(explicit_path)
+        .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+    let snapshot = match run_agy_short(&bin, &["usage", "--json"], 15).await {
+        Ok(raw_json) => {
+            if let Some(parsed) = parse_usage_json(&raw_json, now_ms()) {
+                parsed
+            } else {
+                let raw_text = run_agy_short(&bin, &["usage"], 15).await?;
+                fetch_usage_fallback_raw(raw_text)
+            }
+        }
+        Err(_) => {
+            let raw_text = run_agy_short(&bin, &["usage"], 15).await?;
+            fetch_usage_fallback_raw(raw_text)
+        }
+    };
+    if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+        let _ = fs::create_dir_all(cache_dir);
+        let _ = fs::write(cache_dir.join("usage_cache.json"), bytes);
+    }
+    Ok(snapshot)
+}
+
 pub async fn fetch_usage(explicit_path: Option<&str>) -> Result<String, String> {
     let bin = locate_agy_binary(explicit_path)
         .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
@@ -590,5 +724,21 @@ fn main() {
             .expect("completed OAuth sign-in");
         assert!(health.found);
         assert!(health.authenticated);
+    }
+
+    #[test]
+    fn test_parse_usage_json_extracts_groups_and_buckets() {
+        let sample = "\r⠋ Fetching usage...\r{\"status\":\"SUCCESS\",\"response\":\"Gemini Models\\tWeekly\\t63%\",\"command\":{\"name\":\"usage\",\"data\":{\"description\":\"Quota policy text\",\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Models within this group: Gemini Neon\",\"buckets\":[{\"id\":\"gemini-weekly\",\"name\":\"Weekly Limit Remaining\",\"description\":\"Refreshes in 4 days, 5 hours.\",\"window\":\"weekly\",\"remaining_fraction\":0.6278,\"reset_time\":\"2026-12-26T22:01:42Z\"},{\"id\":\"gemini-5h\",\"name\":\"Five Hour Limit Remaining\",\"description\":\"Refreshes in 2 hours.\",\"window\":\"5h\",\"remaining_fraction\":0.9013,\"reset_time\":\"2026-12-22T18:46:01Z\"}]},{\"name\":\"Claude and GPT models\",\"description\":\"3P models\",\"buckets\":[{\"id\":\"3p-5h\",\"name\":\"Five Hour Limit Remaining\",\"description\":\"Hit weekly limit.\",\"window\":\"5h\",\"disabled\":true,\"remaining_fraction\":1}]}]}}}";
+        let snap = parse_usage_json(sample, 1700000000000).expect("parsed snapshot");
+        assert_eq!(snap.fetched_at_ms, 1700000000000);
+        assert_eq!(snap.groups.len(), 2);
+        assert_eq!(snap.groups[0].name, "Gemini Models");
+        assert_eq!(snap.groups[0].buckets.len(), 2);
+        assert!((snap.groups[0].buckets[0].remaining_fraction - 0.6278).abs() < 1e-6);
+        assert_eq!(
+            snap.groups[0].buckets[0].reset_time.as_deref(),
+            Some("2026-12-26T22:01:42Z")
+        );
+        assert!(snap.groups[1].buckets[0].disabled);
     }
 }

@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RustGravity — Lightweight Rust UI Frontend for Google Antigravity CLI (agy)</title>
+  <meta name="description" content="RustGravity is an open-source Rust + Tauri v2 desktop UI frontend powered by Google Antigravity CLI (agy) for Linux and Windows. Low RAM (~100-160 MB), ~0% idle CPU, streaming Markdown, /usage analytics, and Git diff drawer." />
+  <meta name="keywords" content="RustGravity, Antigravity CLI, agy, Rust UI, Tauri v2, desktop client, AI coding agent, Linux, Windows, WebKitGTK, WebView2" />
+  <meta name="author" content="Mukti" />
+  <link rel="canonical" href="https://muktiaji13.github.io/rustgravity/" />
+  <link rel="icon" type="image/png" href="images/icon.png" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="RustGravity — Rust UI for Google Antigravity CLI (agy)" />
+  <meta property="og:description" content="Lightweight cross-platform Rust + Tauri v2 desktop frontend for Google Antigravity CLI (agy) with ~100-160 MB idle RAM and zero-framework TypeScript UI." />
+  <meta property="og:url" content="https://muktiaji13.github.io/rustgravity/" />
+  <meta property="og:image" content="https://muktiaji13.github.io/rustgravity/images/rustgravity-ui.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="RustGravity — Lightweight Rust UI for Antigravity CLI (agy)" />
+  <meta name="twitter:description" content="Open-source Rust + Tauri v2 desktop client powered by Google Antigravity CLI (agy) for Linux and Windows." />
+  <meta name="twitter:image" content="https://muktiaji13.github.io/rustgravity/images/rustgravity-ui.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "RustGravity",
+    "operatingSystem": "Linux, Windows",
+    "applicationCategory": "DeveloperApplication",
+    "softwareVersion": "0.1.3",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "url": "https://muktiaji13.github.io/rustgravity/",
+    "downloadUrl": "https://github.com/muktiaji13/rustgravity/releases/latest",
+    "codeRepository": "https://github.com/muktiaji13/rustgravity",
+    "description": "Custom Rust + Tauri v2 desktop UI frontend powered by Google Antigravity CLI (agy) backend.",
+    "screenshot": "https://muktiaji13.github.io/rustgravity/images/rustgravity-ui.png",
+    "author": {
+      "@type": "Person",
+      "name": "Mukti",
+      "url": "https://github.com/muktiaji13"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #050608;
+      --surface: #0d1016;
+      --surface-2: #141923;
+      --border: #232a36;
+      --text: #eef2f7;
+      --muted: #98a2b3;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --code-bg: #11151d;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.6;
+    }
+    a { color: var(--accent-hover); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header {
+      border-bottom: 1px solid var(--border);
+      background: rgba(5, 6, 8, 0.92);
+      position: sticky;
+      top: 0;
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 60px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      color: var(--text);
+      font-size: 16px;
+    }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+    .nav-links { display: flex; gap: 20px; font-size: 14px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .hero { padding: 64px 0 40px; text-align: center; }
+    .badge {
+      display: inline-block;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #93c5fd;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(2rem, 5vw, 3.2rem);
+      line-height: 1.15;
+      margin: 0 auto 16px;
+      max-width: 780px;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 17px;
+      max-width: 680px;
+      margin: 0 auto 28px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 36px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid var(--border);
+    }
+    .btn-primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); text-decoration: none; }
+    .btn-secondary { background: var(--surface); color: var(--text); }
+    .btn-secondary:hover { background: var(--surface-2); text-decoration: none; }
+    .hero-shot {
+      width: 100%;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      display: block;
+    }
+    section { padding: 52px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 26px; margin: 0 0 12px; letter-spacing: -0.01em; }
+    .lead { color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      font-size: 14px;
+    }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: var(--surface-2); color: var(--text); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-size: 13px;
+      color: #dbeafe;
+    }
+    .notice {
+      background: var(--surface);
+      border-left: 3px solid var(--accent);
+      padding: 14px 16px;
+      border-radius: 0 8px 8px 0;
+      color: var(--muted);
+      font-size: 13.5px;
+      margin-top: 24px;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="https://github.com/muktiaji13/rustgravity">
+        <img src="images/icon.png" alt="RustGravity icon" />
+        <span>RustGravity</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="#build">Build</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/muktiaji13/rustgravity">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="border-top: none;">
+      <div class="badge">v0.1.3 Released · Linux &amp; Windows · GPL-3.0</div>
+      <h1>RustGravity: Lightweight Rust UI for Google Antigravity CLI (<code>agy</code>)</h1>
+      <p class="subtitle">
+        A fast, open-source <strong>Rust + Tauri v2</strong> desktop frontend powered by the official
+        <strong>Antigravity CLI (<code>agy</code>)</strong> backend—delivering ~100–160 MB idle RAM,
+        ~0% idle CPU, streaming Markdown, <code>/usage</code> token analytics, and inline Git diffs.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.1.3</a>
+        <a class="btn btn-secondary" href="https://github.com/muktiaji13/rustgravity">View Source on GitHub</a>
+      </div>
+      <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity — Custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
+      <div class="notice" style="text-align:left;">
+        <strong>Unofficial Community Client:</strong> Only the graphical frontend shell (RustGravity) is authored by Mukti (GPL-3.0-or-later). The AI agent harness, models, authentication, quota, and Remote Control service belong entirely to Google Antigravity (<code>agy</code> CLI).
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Key Features</h2>
+      <p class="lead">Designed for developers who want a crisp desktop workflow around <strong>Antigravity CLI (<code>agy</code>)</strong> without Electron memory bloat.</p>
+      <div class="grid">
+        <article class="card">
+          <h3>Native OS WebView</h3>
+          <p>Runs on WebKitGTK 4.1 (Linux) and Edge WebView2 (Windows 10/11) with a zero-framework Vanilla TypeScript UI—staying around 100–160 MB idle RAM.</p>
+        </article>
+        <article class="card">
+          <h3>Warm Multi-Turn <code>agy</code> Engine</h3>
+          <p>Keeps one warm <code>agy --input-format stream-json</code> session active with a 5-minute idle auto-reaper and <code>rAF</code>-batched streaming output.</p>
+        </article>
+        <article class="card">
+          <h3>Auto-Sync Projects &amp; History</h3>
+          <p>Automatically imports local Antigravity projects, pinned conversations, and transcripts so you keep your existing CLI history.</p>
+        </article>
+        <article class="card">
+          <h3>Composer, Modes &amp; <code>/usage</code></h3>
+          <p><code>@</code> workspace autocomplete, slash commands (<code>/usage</code>, <code>/compact</code>, <code>/plan</code>, <code>/boost</code>), live <code>agy models</code> selector, and 4 permission modes.</p>
+        </article>
+        <article class="card">
+          <h3>Sticky In-App Sign-In &amp; Remote Control</h3>
+          <p>Persistent code sign-in bar directly in the app plus Settings controls for <code>agy remote-control start | status | stop</code>.</p>
+        </article>
+        <article class="card">
+          <h3>Lazy Git Diff Drawer</h3>
+          <p>Check <code>git status</code> and <code>git diff</code> on demand in a collapsible right-hand drawer with zero idle background polling.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="download">
+      <h2>Download RustGravity v0.1.3</h2>
+      <p class="lead">Installers are built automatically via GitHub Actions for Linux (x86_64) and Windows (x64). Checksums are included in every release.</p>
+      <table>
+        <thead>
+          <tr><th>Platform</th><th>Format</th><th>Asset</th><th>Size</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_amd64.deb">RustGravity_0.1.3_amd64.deb</a></td><td>4.3 MB</td></tr>
+          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_amd64.AppImage">RustGravity_0.1.3_amd64.AppImage</a></td><td>80.4 MB</td></tr>
+          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/rustgravity-0.1.3-linux-x86_64.tar.gz">rustgravity-0.1.3-linux-x86_64.tar.gz</a></td><td>5.5 MB</td></tr>
+          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_x64-setup.exe">RustGravity_0.1.3_x64-setup.exe</a></td><td>3.4 MB</td></tr>
+          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_x64_en-US.msi">RustGravity_0.1.3_x64_en-US.msi</a></td><td>4.9 MB</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="build">
+      <h2>Quick Start &amp; Build from Source</h2>
+      <p class="lead">Make sure the official Google Antigravity CLI (<code>agy</code>) is installed and authenticated first.</p>
+      <pre><code>git clone https://github.com/muktiaji13/rustgravity.git
+cd rustgravity
+npm install
+./scripts/env-hdd.sh npm test -- --run
+./scripts/env-hdd.sh cargo test --manifest-path src-tauri/Cargo.toml
+./scripts/install-local.sh</code></pre>
+    </section>
+
+    <section id="faq">
+      <h2>FAQ</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Is RustGravity official?</h3>
+          <p>No. RustGravity is an independent, GPL-3.0-licensed Rust UI wrapper for Google Antigravity CLI (<code>agy</code>).</p>
+        </article>
+        <article class="card">
+          <h3>Why use Tauri v2 instead of Electron?</h3>
+          <p>Reusing WebKitGTK / WebView2 avoids bundling Chromium, keeping installers small and memory usage around 100–160 MB.</p>
+        </article>
+        <article class="card">
+          <h3>Does it work with my existing <code>agy</code> login?</h3>
+          <p>Yes. RustGravity launches your local <code>agy</code> binary directly and preserves local authentication, models, and project transcripts.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      RustGravity by <a href="https://github.com/muktiaji13">Mukti</a> ·
+      <a href="https://github.com/muktiaji13/rustgravity">GitHub Repository</a> ·
+      <a href="https://github.com/muktiaji13/rustgravity/releases">Releases</a> ·
+      <a href="https://github.com/muktiaji13/rustgravity/issues">Issues</a> ·
+      Licensed under GPL-3.0-or-later
+    </div>
+  </footer>
+</body>
+</html>

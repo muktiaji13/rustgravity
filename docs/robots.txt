@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://muktiaji13.github.io/rustgravity/sitemap.xml

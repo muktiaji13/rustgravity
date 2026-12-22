@@ -44,7 +44,6 @@ describe("Release metadata & CI bundle config", () => {
   it("test_release_config_and_license_metadata", () => {
     expect(tauriConf.bundle.targets).toEqual(["deb", "appimage", "nsis", "msi"]);
     expect(ciYml).toContain("APPIMAGE_EXTRACT_AND_RUN");
-    expect(licenseText).not.toContain("BANYUX Control Center");
     expect(licenseText).toContain("RustGravity");
   });
 });

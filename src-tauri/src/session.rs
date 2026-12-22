@@ -991,7 +991,7 @@ fn main() {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
 
-        // Immediately send FAST turn 2 in Immediate mode — must interrupt turn 1 cleanly and succeed!
+        // Immediately send FAST turn 2 in Immediate mode; must interrupt turn 1 cleanly and succeed!
         mgr.send_turn(conv.local_id.clone(), "FAST replacement".into(), None)
             .await
             .unwrap();

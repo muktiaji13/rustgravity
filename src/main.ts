@@ -23,7 +23,13 @@ import {
   renderChatAreaHtml,
   stepDomKey,
 } from "./ui/chat";
-import { SLASH_COMMANDS, renderComposerHtml } from "./ui/composer";
+import {
+  type ModelMenuState,
+  SLASH_COMMANDS,
+  groupModelsByFamily,
+  renderComposerHtml,
+  renderModelPickerHtml,
+} from "./ui/composer";
 import { renderDiffDrawerHtml } from "./ui/diff_drawer";
 import { ICONS } from "./ui/icons";
 import {
@@ -44,6 +50,7 @@ export async function mountApp(
   let state: AppState = createInitialState();
   let draftText = "";
   let popover: PopoverState = { kind: "none" };
+  const modelMenu: ModelMenuState = { open: false, activeFamily: null };
   let diffFileFilter: string | null = null;
   let disposed = false;
   const stoppedByUser: Record<string, boolean> = {};
@@ -153,7 +160,7 @@ export async function mountApp(
         ${renderSidebarHtml(state, collapsedProjects)}
         <main class="rg-center">
           ${renderChatAreaHtml(state, authUi)}
-          ${renderComposerHtml(state, draftText, renderPopoverHtml())}
+          ${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu)}
         </main>
         ${renderDiffDrawerHtml(state, diffFileFilter)}
       </div>
@@ -204,6 +211,62 @@ export async function mountApp(
     if (slot) {
       slot.innerHTML = renderPopoverHtml();
     }
+  }
+
+  function refreshModelMenuSlot(): void {
+    const slot = root.querySelector<HTMLElement>("#composer-model-slot");
+    if (!slot) return;
+    const activeConv = state.conversations.find(
+      (c) => c.local_id === state.activeConversationId,
+    );
+    const currentModel = activeConv?.model || state.settings.default_model;
+    slot.innerHTML = renderModelPickerHtml(state, currentModel, modelMenu);
+  }
+
+  async function applyComposerConfig(
+    chosenModel: string,
+    chosenEffort: string,
+    chosenMode: ExecutionMode,
+  ): Promise<void> {
+    // Scope composer changes to the active conversation so global defaults stay intact
+    if (state.activeConversationId) {
+      const updated = await client.updateConversationConfig(
+        state.activeConversationId,
+        chosenModel,
+        chosenEffort,
+        chosenMode,
+      );
+      state = {
+        ...state,
+        conversations: state.conversations.map((c) =>
+          c.local_id === updated.local_id ? updated : c,
+        ),
+      };
+    } else {
+      const savedSettings = await client.saveAppSettings({
+        ...state.settings,
+        default_model: chosenModel,
+        default_effort: chosenEffort,
+        default_mode: chosenMode,
+      });
+      state = { ...state, settings: savedSettings };
+    }
+  }
+
+  async function openUsageView(): Promise<void> {
+    modelMenu.open = false;
+    modelMenu.activeFamily = null;
+    popover = { kind: "none" };
+    state = { ...state, settingsOpen: true, settingsTab: "models" };
+    settingsAux.usageText = "Loading server quota and local token usage...";
+    renderFullShell();
+    try {
+      settingsAux.usageText = await client.getUsage();
+    } catch (err) {
+      settingsAux.usageText =
+        err instanceof Error ? err.message : String(err);
+    }
+    renderFullShell();
   }
 
   async function ensureTranscriptLoaded(convId: string): Promise<void> {
@@ -383,17 +446,7 @@ export async function mountApp(
 
     if (trimmed === "/usage" || trimmed === "/quota") {
       draftText = "";
-      popover = { kind: "none" };
-      state = { ...state, settingsOpen: true, settingsTab: "models" };
-      settingsAux.usageText = "Loading server quota and local token usage...";
-      renderFullShell();
-      try {
-        settingsAux.usageText = await client.getUsage();
-      } catch (err) {
-        settingsAux.usageText =
-          err instanceof Error ? err.message : String(err);
-      }
-      renderFullShell();
+      await openUsageView();
       return;
     }
 
@@ -1022,6 +1075,62 @@ export async function mountApp(
           renderFullShell(true);
           break;
         }
+        case "toggle-model-menu": {
+          e.stopPropagation();
+          const opening = !modelMenu.open;
+          modelMenu.open = opening;
+          if (opening) {
+            popover = { kind: "none" };
+            const activeConv = state.conversations.find(
+              (c) => c.local_id === state.activeConversationId,
+            );
+            const currentModel = activeConv?.model || state.settings.default_model;
+            const groups = groupModelsByFamily(state.models, currentModel);
+            const selectedGroup = groups.find((g) =>
+              g.entries.some((entry) => entry.id === currentModel),
+            );
+            modelMenu.activeFamily =
+              selectedGroup && selectedGroup.entries.length > 1
+                ? selectedGroup.familyLabel
+                : null;
+            refreshPopoverSlot();
+          } else {
+            modelMenu.activeFamily = null;
+          }
+          refreshModelMenuSlot();
+          break;
+        }
+        case "pick-model-family": {
+          e.stopPropagation();
+          const family = target.getAttribute("data-model-family");
+          if (family && modelMenu.activeFamily !== family) {
+            modelMenu.activeFamily = family;
+            refreshModelMenuSlot();
+          }
+          break;
+        }
+        case "pick-model-entry": {
+          e.stopPropagation();
+          const chosenModel = target.getAttribute("data-model-id");
+          if (!chosenModel) break;
+          const chosenEffort =
+            target.getAttribute("data-model-effort") ||
+            state.settings.default_effort;
+          const activeConv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          const currentMode = activeConv?.mode || state.settings.default_mode;
+          modelMenu.open = false;
+          modelMenu.activeFamily = null;
+          await applyComposerConfig(chosenModel, chosenEffort, currentMode);
+          renderFullShell(true);
+          break;
+        }
+        case "open-usage": {
+          e.stopPropagation();
+          await openUsageView();
+          break;
+        }
         case "copy-turn": {
           const txt = target.getAttribute("data-turn-text") || "";
           if (txt && navigator.clipboard) {
@@ -1270,6 +1379,11 @@ export async function mountApp(
           kind: "slash",
           items: SLASH_COMMANDS.filter((s) => s.cmd.startsWith(q)),
         };
+        if (modelMenu.open) {
+          modelMenu.open = false;
+          modelMenu.activeFamily = null;
+          refreshModelMenuSlot();
+        }
         refreshPopoverSlot();
         return;
       }
@@ -1296,6 +1410,11 @@ export async function mountApp(
         } catch {
           popover = { kind: "none" };
         }
+        if (modelMenu.open) {
+          modelMenu.open = false;
+          modelMenu.activeFamily = null;
+          refreshModelMenuSlot();
+        }
         refreshPopoverSlot();
         return;
       }
@@ -1312,47 +1431,14 @@ export async function mountApp(
     if (!el) return;
 
     try {
-      if (
-        el.id === "composer-model-select" ||
-        el.id === "composer-mode-select"
-      ) {
-        const modelSel = root.querySelector<HTMLSelectElement>(
-          "#composer-model-select",
+      if (el.id === "composer-mode-select") {
+        const chosenMode = (el as HTMLSelectElement).value as ExecutionMode;
+        const activeConv = state.conversations.find(
+          (c) => c.local_id === state.activeConversationId,
         );
-        const modeSel = root.querySelector<HTMLSelectElement>(
-          "#composer-mode-select",
-        );
-        if (!modelSel || !modeSel) return;
-        const chosenModel = modelSel.value;
-        const chosenOpt = modelSel.selectedOptions[0];
-        const chosenEffort =
-          chosenOpt?.getAttribute("data-effort") ||
-          state.settings.default_effort;
-        const chosenMode = modeSel.value as ExecutionMode;
-
-        // Scope composer dropdown changes to the active conversation so global defaults stay intact
-        if (state.activeConversationId) {
-          const updated = await client.updateConversationConfig(
-            state.activeConversationId,
-            chosenModel,
-            chosenEffort,
-            chosenMode,
-          );
-          state = {
-            ...state,
-            conversations: state.conversations.map((c) =>
-              c.local_id === updated.local_id ? updated : c,
-            ),
-          };
-        } else {
-          const savedSettings = await client.saveAppSettings({
-            ...state.settings,
-            default_model: chosenModel,
-            default_effort: chosenEffort,
-            default_mode: chosenMode,
-          });
-          state = { ...state, settings: savedSettings };
-        }
+        const chosenModel = activeConv?.model || state.settings.default_model;
+        const chosenEffort = activeConv?.effort || state.settings.default_effort;
+        await applyComposerConfig(chosenModel, chosenEffort, chosenMode);
         return;
       }
 
@@ -1386,6 +1472,12 @@ export async function mountApp(
   const onKeyDown = async (e: KeyboardEvent) => {
     try {
       if (e.key === "Escape") {
+        if (modelMenu.open) {
+          modelMenu.open = false;
+          modelMenu.activeFamily = null;
+          refreshModelMenuSlot();
+          return;
+        }
         if (popover.kind !== "none") {
           popover = { kind: "none" };
           refreshPopoverSlot();
@@ -1442,9 +1534,47 @@ export async function mountApp(
     }
   };
 
+  const onMouseOver = (e: MouseEvent) => {
+    if (!modelMenu.open) return;
+    const rawTarget = e.target as HTMLElement | null;
+    if (!rawTarget || !rawTarget.closest(".rg-model-menu")) return;
+    if (rawTarget.closest(".rg-effort-submenu")) return;
+
+    const familyBtn = rawTarget.closest<HTMLElement>("[data-model-family]");
+    if (familyBtn) {
+      const family = familyBtn.getAttribute("data-model-family");
+      if (family && modelMenu.activeFamily !== family) {
+        modelMenu.activeFamily = family;
+        refreshModelMenuSlot();
+      }
+      return;
+    }
+
+    if (
+      rawTarget.closest(".rg-model-menu-usage") ||
+      rawTarget.closest("[data-action='pick-model-entry']")
+    ) {
+      if (modelMenu.activeFamily !== null) {
+        modelMenu.activeFamily = null;
+        refreshModelMenuSlot();
+      }
+    }
+  };
+
+  const onDocClick = (e: MouseEvent) => {
+    if (!modelMenu.open) return;
+    const rawTarget = e.target as HTMLElement | null;
+    if (rawTarget?.closest(".rg-model-picker")) return;
+    modelMenu.open = false;
+    modelMenu.activeFamily = null;
+    refreshModelMenuSlot();
+  };
+
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
+  root.addEventListener("mouseover", onMouseOver);
+  document.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onKeyDown);
 
   return () => {
@@ -1454,6 +1584,8 @@ export async function mountApp(
     root.removeEventListener("click", onClick);
     root.removeEventListener("input", onInput);
     root.removeEventListener("change", onChange);
+    root.removeEventListener("mouseover", onMouseOver);
+    document.removeEventListener("click", onDocClick);
     window.removeEventListener("keydown", onKeyDown);
   };
 }

@@ -17,7 +17,7 @@ where
         overrides.push(("DISPLAY", ":0"));
     }
     // Prevent libatk-bridge-2.0.so.0 null-pointer segfaults on lightweight desktops
-    // (such as BANYUX OS XFCE) when no AT-SPI accessibility bus is active.
+    // (such as XFCE) when no AT-SPI accessibility bus is active.
     if !has_var("NO_AT_BRIDGE") {
         overrides.push(("NO_AT_BRIDGE", "1"));
     }

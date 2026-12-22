@@ -44,10 +44,28 @@ function createMockClient() {
     ],
     models: [
       {
+        id: "gemini-4-carbon-low",
+        display_name: "Gemini 4 Carbon (Low)",
+        family_label: "Gemini 4 Carbon",
+        effort: "low",
+      },
+      {
+        id: "gemini-4-carbon-medium",
+        display_name: "Gemini 4 Carbon (Medium)",
+        family_label: "Gemini 4 Carbon",
+        effort: "medium",
+      },
+      {
         id: "gemini-4-carbon-high",
         display_name: "Gemini 4 Carbon (High)",
         family_label: "Gemini 4 Carbon",
         effort: "high",
+      },
+      {
+        id: "gemini-4-hydrogen-medium",
+        display_name: "Gemini 4 Hydrogen (Medium)",
+        family_label: "Gemini 4 Hydrogen",
+        effort: "medium",
       },
       {
         id: "gemini-4-hydrogen-xhigh",
@@ -345,7 +363,7 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     await Promise.resolve();
     expect(client.stopChatGeneration).toHaveBeenCalledWith("conv-1");
 
-    // Backend emits TurnFinished INTERRUPTED — queued prompt MUST NOT auto-dispatch!
+    // Backend emits TurnFinished INTERRUPTED; queued prompt MUST NOT auto-dispatch!
     vi.mocked(client.sendChatMessage).mockClear();
     emit({
       type: "turn_finished",
@@ -512,5 +530,75 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     );
     // Verify zero emojis exist anywhere in the rendered DOM text
     expect(/[\u{1F300}-\u{1FAFF}]/u.test(root.textContent || "")).toBe(false);
+  });
+
+  it("opens grouped Model menu without auto-selecting and lets user pick Thinking effort in submenu", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client } = createMockClient();
+    await mountApp(root, client);
+
+    vi.mocked(client.updateConversationConfig).mockClear();
+    vi.mocked(client.saveAppSettings).mockClear();
+
+    const trigger = root.querySelector<HTMLButtonElement>("#composer-model-trigger")!;
+    expect(trigger.textContent).toContain("Gemini 4 Carbon");
+    expect(trigger.textContent).toContain("High");
+    expect(root.querySelector(".rg-model-menu")).toBeNull();
+
+    // Opening the menu must NOT close or commit a model change
+    trigger.click();
+    expect(root.querySelector(".rg-model-menu")).not.toBeNull();
+    expect(client.updateConversationConfig).not.toHaveBeenCalled();
+    expect(client.saveAppSettings).not.toHaveBeenCalled();
+
+    // Families appear grouped (one row per family, not flattened)
+    const familyRows = root.querySelectorAll("[data-model-family]");
+    expect(familyRows.length).toBe(2);
+
+    // Clicking a different family keeps the menu open and switches the Thinking effort submenu
+    const hydrogenBtn = root.querySelector<HTMLButtonElement>(
+      "[data-model-family='Gemini 4 Hydrogen']",
+    )!;
+    hydrogenBtn.click();
+    expect(root.querySelector(".rg-model-menu")).not.toBeNull();
+    expect(client.updateConversationConfig).not.toHaveBeenCalled();
+    const submenu = root.querySelector(".rg-effort-submenu")!;
+    expect(submenu.textContent).toContain("Thinking effort");
+    expect(submenu.textContent).toContain("Medium");
+    expect(submenu.textContent).toContain("Extra High");
+
+    // Picking an explicit effort commits only on the active conversation and closes the menu
+    submenu
+      .querySelector<HTMLButtonElement>("[data-model-id='gemini-4-hydrogen-xhigh']")!
+      .click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(client.updateConversationConfig).toHaveBeenCalledWith(
+      "conv-1",
+      "gemini-4-hydrogen-xhigh",
+      "xhigh",
+      "request-review",
+    );
+    expect(client.saveAppSettings).not.toHaveBeenCalled();
+    expect(root.querySelector(".rg-model-menu")).toBeNull();
+    expect(
+      root.querySelector("#composer-model-trigger")?.textContent,
+    ).toContain("Extra High");
+
+    // Escape closes an open menu without mutating config; View Usage opens Models tab
+    root.querySelector<HTMLButtonElement>("#composer-model-trigger")!.click();
+    expect(root.querySelector(".rg-model-menu")).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(root.querySelector(".rg-model-menu")).toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#composer-model-trigger")!.click();
+    root.querySelector<HTMLButtonElement>("[data-action='open-usage']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.getUsage).toHaveBeenCalled();
+    expect(root.querySelector(".rg-model-menu")).toBeNull();
+    expect(root.textContent).toContain("Models & Quota");
   });
 });

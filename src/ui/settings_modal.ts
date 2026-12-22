@@ -1,6 +1,6 @@
 import { escapeHtml } from "../markdown";
 import type { AppState, SettingsTab } from "../state";
-import { MODE_OPTIONS } from "./composer";
+import { MODE_OPTIONS, formatEffortLabel, groupModelsByFamily } from "./composer";
 import { ICONS } from "./icons";
 
 export interface SettingsAuxOutput {
@@ -127,11 +127,18 @@ export function renderSettingsModalHtml(
       </div>
     `;
   } else if (state.settingsTab === "models") {
-    const modelOpts = state.models
-      .map(
-        (m) =>
-          `<option value="${escapeHtml(m.id)}"${s.default_model === m.id ? " selected" : ""}>${escapeHtml(m.display_name)}</option>`,
-      )
+    const modelOpts = groupModelsByFamily(state.models, s.default_model)
+      .map((group) => {
+        const options = group.entries
+          .map((m) => {
+            const label = formatEffortLabel(m.effort) || m.display_name;
+            return `<option value="${escapeHtml(m.id)}"${s.default_model === m.id ? " selected" : ""}>${escapeHtml(group.entries.length > 1 ? `${group.familyLabel} (${label})` : m.display_name)}</option>`;
+          })
+          .join("");
+        return group.entries.length > 1
+          ? `<optgroup label="${escapeHtml(group.familyLabel)}">${options}</optgroup>`
+          : options;
+      })
       .join("");
     contentHtml = `
       <h2 style="margin:0 0 6px;font-size:18px">Models &amp; Quota</h2>
@@ -229,7 +236,7 @@ export function renderSettingsModalHtml(
           RustGravity v0.1.3 - Unofficial Desktop UI for Google Antigravity CLI
         </div>
         <p style="margin:6px 0;color:var(--text-secondary)">
-          Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (MuktOS / BANYUX / Nyarch) and Windows.
+          Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (MuktOS / Nyarch / Ubuntu / Debian) and Windows.
         </p>
         <p style="margin:6px 0;color:var(--text-muted);font-size:12px">
           <strong>Attribution &amp; Ownership Disclaimer:</strong> Only this graphical interface shell is authored by Mukti. The underlying AI agent harness, models, authentication, and Remote Control service belong entirely to <strong>Google Antigravity</strong> (<code>agy</code> CLI). RustGravity is an independent, unofficial client and is not affiliated with or endorsed by Google.

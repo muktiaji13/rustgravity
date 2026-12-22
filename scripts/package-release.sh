@@ -30,7 +30,7 @@ install -m 0644 "$REPO_DIR/README.md" "$STAGE_TAR/README.md"
 tar -C "$OUT_DIR" -czf "$OUT_DIR/rustgravity-${VERSION}-linux-x86_64.tar.gz" "rustgravity-${VERSION}-linux-x86_64"
 rm -rf "$STAGE_TAR"
 
-# 2. Build Debian/Ubuntu/BANYUX .deb package
+# 2. Build Debian/Ubuntu .deb package
 DEB_ROOT="$OUT_DIR/deb-root"
 mkdir -p "$DEB_ROOT/DEBIAN" \
          "$DEB_ROOT/usr/bin" \

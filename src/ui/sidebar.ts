@@ -115,7 +115,7 @@ export function renderSidebarHtml(
       <div class="rg-sidebar-top">
         <div class="rg-sidebar-toolbar">
           <span class="rg-logo-mark">
-            <span class="rg-logo-glyph">A</span>
+            <span class="rg-logo-glyph">${ICONS.logoMark}</span>
             <span>RustGravity</span>
           </span>
           <button type="button" class="rg-icon-btn" data-action="toggle-sidebar" title="Collapse sidebar (Ctrl+B)">${ICONS.panelLeft}</button>

@@ -254,6 +254,7 @@ export function renderChatAreaHtml(
           .join("")
       : `
       <div class="rg-empty-hero">
+        <div class="rg-empty-hero-logo">${ICONS.logoMark}</div>
         <h2>RustGravity</h2>
         <div>Lightweight desktop workspace powered by Google Antigravity CLI (<code>agy</code>).</div>
         <div style="margin-top:6px;font-size:12px">Select a project folder on the left or send a prompt below to begin.</div>

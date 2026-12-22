@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RustGravity — Lightweight Rust UI Frontend for Google Antigravity CLI (agy)</title>
+  <title>RustGravity: Lightweight Rust UI Frontend for Google Antigravity CLI (agy)</title>
   <meta name="description" content="RustGravity is an open-source Rust + Tauri v2 desktop UI frontend powered by Google Antigravity CLI (agy) for Linux and Windows. Low RAM (~100-160 MB), ~0% idle CPU, streaming Markdown, /usage analytics, and Git diff drawer." />
   <meta name="keywords" content="RustGravity, Antigravity CLI, agy, Rust UI, Tauri v2, desktop client, AI coding agent, Linux, Windows, WebKitGTK, WebView2" />
   <meta name="author" content="Mukti" />
@@ -11,13 +11,13 @@
   <link rel="icon" type="image/png" href="images/icon.png" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="RustGravity — Rust UI for Google Antigravity CLI (agy)" />
+  <meta property="og:title" content="RustGravity: Rust UI for Google Antigravity CLI (agy)" />
   <meta property="og:description" content="Lightweight cross-platform Rust + Tauri v2 desktop frontend for Google Antigravity CLI (agy) with ~100-160 MB idle RAM and zero-framework TypeScript UI." />
   <meta property="og:url" content="https://rustgravity.mukutist.my.id/" />
   <meta property="og:image" content="https://rustgravity.mukutist.my.id/images/rustgravity-ui.png" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="RustGravity — Lightweight Rust UI for Antigravity CLI (agy)" />
+  <meta name="twitter:title" content="RustGravity: Lightweight Rust UI for Antigravity CLI (agy)" />
   <meta name="twitter:description" content="Open-source Rust + Tauri v2 desktop client powered by Google Antigravity CLI (agy) for Linux and Windows." />
   <meta name="twitter:image" content="https://rustgravity.mukutist.my.id/images/rustgravity-ui.png" />
 
@@ -58,6 +58,8 @@
       --muted: #98a2b3;
       --accent: #3b82f6;
       --accent-hover: #60a5fa;
+      --green: #22c55e;
+      --amber: #f59e0b;
       --code-bg: #11151d;
     }
     * { box-sizing: border-box; }
@@ -98,7 +100,16 @@
     .nav-links { display: flex; gap: 20px; font-size: 14px; }
     .nav-links a { color: var(--muted); }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
-    .hero { padding: 64px 0 40px; text-align: center; }
+    .hero { padding: 56px 0 40px; text-align: center; }
+    .hero-logo {
+      width: 76px;
+      height: 76px;
+      border-radius: 18px;
+      display: block;
+      margin: 0 auto 18px;
+      box-shadow: 0 12px 32px rgba(59, 130, 246, 0.22);
+      border: 1px solid var(--border);
+    }
     .badge {
       display: inline-block;
       border: 1px solid var(--border);
@@ -108,7 +119,7 @@
       border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     h1 {
       font-size: clamp(2rem, 5vw, 3.2rem);
@@ -148,6 +159,30 @@
     section { padding: 52px 0; border-top: 1px solid var(--border); }
     h2 { font-size: 26px; margin: 0 0 12px; letter-spacing: -0.01em; }
     .lead { color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+    .ram-bars {
+      display: grid;
+      gap: 14px;
+      margin-bottom: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .ram-bar-row { display: grid; gap: 6px; }
+    .ram-bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13.5px;
+    }
+    .ram-bar-track {
+      height: 12px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .ram-bar-fill { height: 100%; border-radius: 999px; }
+    .ram-bar-fill.is-heavy { width: 100%; background: var(--amber); }
+    .ram-bar-fill.is-light { width: 15%; background: var(--green); }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -208,6 +243,7 @@
         <span>RustGravity</span>
       </a>
       <nav class="nav-links">
+        <a href="#comparison">RAM</a>
         <a href="#features">Features</a>
         <a href="#download">Download</a>
         <a href="#build">Build</a>
@@ -219,21 +255,55 @@
 
   <main class="container">
     <section class="hero" style="border-top: none;">
+      <img class="hero-logo" src="images/icon.png" alt="RustGravity logo" width="76" height="76" />
       <div class="badge">v0.1.3 Released · Linux &amp; Windows · GPL-3.0</div>
       <h1>RustGravity: Lightweight Rust UI for Google Antigravity CLI (<code>agy</code>)</h1>
       <p class="subtitle">
         A fast, open-source <strong>Rust + Tauri v2</strong> desktop frontend powered by the official
-        <strong>Antigravity CLI (<code>agy</code>)</strong> backend—delivering ~100–160 MB idle RAM,
+        <strong>Antigravity CLI (<code>agy</code>)</strong> backend, delivering ~100-160 MB idle RAM,
         ~0% idle CPU, streaming Markdown, <code>/usage</code> token analytics, and inline Git diffs.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.1.3</a>
         <a class="btn btn-secondary" href="https://github.com/muktiaji13/rustgravity">View Source on GitHub</a>
       </div>
-      <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity — Custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
+      <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
       <div class="notice" style="text-align:left;">
         <strong>Unofficial Community Client:</strong> Only the graphical frontend shell (RustGravity) is authored by Mukti (GPL-3.0-or-later). The AI agent harness, models, authentication, quota, and Remote Control service belong entirely to Google Antigravity (<code>agy</code> CLI).
       </div>
+    </section>
+
+    <section id="comparison">
+      <h2>RAM &amp; Resource Comparison</h2>
+      <p class="lead">Built to stay fast on entry-level dual-core laptops by reusing your OS native WebView instead of bundling Chromium.</p>
+      <div class="ram-bars">
+        <div class="ram-bar-row">
+          <div class="ram-bar-meta">
+            <span><strong>Antigravity Desktop (Electron)</strong></span>
+            <span>&gt; 1,000 MB idle RAM</span>
+          </div>
+          <div class="ram-bar-track"><div class="ram-bar-fill is-heavy"></div></div>
+        </div>
+        <div class="ram-bar-row">
+          <div class="ram-bar-meta">
+            <span><strong>RustGravity (Rust + Tauri v2)</strong></span>
+            <span>~100-160 MB idle RAM (~6-10x lower)</span>
+          </div>
+          <div class="ram-bar-track"><div class="ram-bar-fill is-light"></div></div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Metric</th><th>Antigravity Desktop (Electron)</th><th>RustGravity (Rust + Tauri v2)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Idle RAM Usage</strong></td><td><code>&gt; 1,000 MB (&gt; 1 GB)</code></td><td><code>~100-160 MB</code></td></tr>
+          <tr><td><strong>Idle Background CPU</strong></td><td>Periodic background activity</td><td><code>~0%</code> (0 polling timers)</td></tr>
+          <tr><td><strong>Rendering Engine</strong></td><td>Bundled Chromium</td><td>OS Native WebView (WebKitGTK 4.1 / Edge WebView2)</td></tr>
+          <tr><td><strong>Installer Size</strong></td><td><code>~100-250 MB</code></td><td><code>~3.4-5.5 MB</code> (<code>.exe</code>, <code>.deb</code>, <code>.tar.gz</code>)</td></tr>
+          <tr><td><strong>Frontend Stack</strong></td><td>Full Electron / JS runtime</td><td>Zero-framework Vanilla TypeScript</td></tr>
+        </tbody>
+      </table>
     </section>
 
     <section id="features">
@@ -242,7 +312,7 @@
       <div class="grid">
         <article class="card">
           <h3>Native OS WebView</h3>
-          <p>Runs on WebKitGTK 4.1 (Linux) and Edge WebView2 (Windows 10/11) with a zero-framework Vanilla TypeScript UI—staying around 100–160 MB idle RAM.</p>
+          <p>Runs on WebKitGTK 4.1 (Linux) and Edge WebView2 (Windows 10/11) with a zero-framework Vanilla TypeScript UI, staying around 100-160 MB idle RAM.</p>
         </article>
         <article class="card">
           <h3>Warm Multi-Turn <code>agy</code> Engine</h3>
@@ -253,8 +323,8 @@
           <p>Automatically imports local Antigravity projects, pinned conversations, and transcripts so you keep your existing CLI history.</p>
         </article>
         <article class="card">
-          <h3>Composer, Modes &amp; <code>/usage</code></h3>
-          <p><code>@</code> workspace autocomplete, slash commands (<code>/usage</code>, <code>/compact</code>, <code>/plan</code>, <code>/boost</code>), live <code>agy models</code> selector, and 4 permission modes.</p>
+          <h3>Model Menu, Composer &amp; <code>/usage</code></h3>
+          <p>Grouped model picker with cascading <strong>Thinking effort</strong> submenu, <code>@</code> workspace autocomplete, slash commands, and 4 permission modes.</p>
         </article>
         <article class="card">
           <h3>Sticky In-App Sign-In &amp; Remote Control</h3>
@@ -304,7 +374,7 @@ npm install
         </article>
         <article class="card">
           <h3>Why use Tauri v2 instead of Electron?</h3>
-          <p>Reusing WebKitGTK / WebView2 avoids bundling Chromium, keeping installers small and memory usage around 100–160 MB.</p>
+          <p>Reusing WebKitGTK / WebView2 avoids bundling Chromium, keeping installers small and memory usage around 100-160 MB.</p>
         </article>
         <article class="card">
           <h3>Does it work with my existing <code>agy</code> login?</h3>

@@ -33,31 +33,31 @@
 
 All paths below are relative to `/mnt/hdd/home/mukti/Projects/RustGravity` (accessible via `/home/mukti/Projects/RustGravity`):
 
-- `scripts/env-hdd.sh` — Shell wrapper exporting HDD `CARGO_TARGET_DIR` and `TMPDIR` when `/mnt/hdd/home/mukti` is available.
-- `scripts/install-local.sh` — Builds release binary via `env-hdd.sh` and symlinks/installs launcher into `~/.local/bin/rustgravity` + `~/.local/share/applications/rustgravity.desktop`.
-- `package.json`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, `index.html` — Frontend build, test config (`jsdom`), and root HTML shell.
-- `src-tauri/Cargo.toml`, `src-tauri/build.rs`, `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json` — Tauri v2 crate manifest and window/capability configuration (`1200x800` dark window, min `860x560`).
-- `src-tauri/src/models.rs` — Domain & wire types serialized across disk and Tauri IPC.
-- `src-tauri/src/storage.rs` — Default HDD/OS data path resolution, atomic JSON persistence, corrupt-file backup recovery, and CRUD for settings/projects/conversations/transcripts.
-- `src-tauri/src/agy_cli.rs` — Cross-platform `agy` binary discovery, ANSI stripper, `agy models` parser & cache, `agy remote-control status|start|stop`, and `agy usage`.
-- `src-tauri/src/protocol.rs` — Pure `agy` `stream-json` input formatter and output NDJSON parser + `Request Review` permission-denial detector.
-- `src-tauri/src/workspace.rs` — Bounded `.gitignore`-aware project file walker (`<= 2000` files) for `@` mentions and on-demand `git status` / `git diff` runner.
-- `src-tauri/src/session.rs` — Single-warm-LRU `tokio::process::Child` session controller, 5-minute idle reaper, Stop cancellation, and `retry_with_mode` continuation.
-- `src-tauri/src/commands.rs` — `#[tauri::command]` IPC handlers bridging frontend invocations to `Storage`, `AgyCli`, `Workspace`, and `SessionManager`.
-- `src-tauri/src/lib.rs`, `src-tauri/src/main.rs` — Tauri plugin/state registration and binary entry point.
-- `src/types.ts` — TypeScript interfaces matching `models.rs` and Tauri event payloads.
-- `src/ipc.ts` — Typed wrapper over `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`) with graceful browser test fallback.
-- `src/markdown.ts` — `marked` + `DOMPurify` renderer producing Antigravity-styled code blocks (`language` header, `@` quote button, `Copy` button) and safe external link attributes.
-- `src/stream_batcher.ts` — `requestAnimationFrame` delta coalescer updating only the in-flight step DOM target.
-- `src/state.ts` — Pure state store & FIFO prompt queue reducer.
-- `src/styles/tokens.css`, `src/styles/app.css` — Antigravity 2.0 dark matte theme variables and component layout rules.
-- `src/ui/sidebar.ts` — Left sidebar (`+ New Conversation`, `Pinned Conversations`, `Projects` tree with filter & `📁+`, bottom `⚙️ Settings`).
-- `src/ui/chat.ts` — Breadcrumb topbar, turn messages, collapsible Thinking/Tool cards, inline Permission Retry card, and copy/age footer.
-- `src/ui/composer.ts` — Floating bottom pill composer (`+` attach path, `@` file popover, `/` slash menu, combined `Model + Effort` picker, `🛡️ Mode` picker, queue bar, Send/Stop button).
-- `src/ui/settings_modal.ts` — Settings modal (`General`, `Models & Quota`, `Storage`, `Projects`, `About`).
-- `src/ui/diff_drawer.ts` — Lazy-loaded right drawer showing `git status` changed files and unified `git diff`.
-- `src/main.ts` — Frontend entrypoint connecting `ipc`, `state`, `stream_batcher`, and UI modules.
-- `.github/workflows/ci.yml`, `README.md`, `LICENSE` — Ubuntu 24.04 + Windows `x86_64` build/test CI workflow, user guide with attribution, and GPL-3.0-or-later license.
+- `scripts/env-hdd.sh` - Shell wrapper exporting HDD `CARGO_TARGET_DIR` and `TMPDIR` when `/mnt/hdd/home/mukti` is available.
+- `scripts/install-local.sh` - Builds release binary via `env-hdd.sh` and symlinks/installs launcher into `~/.local/bin/rustgravity` + `~/.local/share/applications/rustgravity.desktop`.
+- `package.json`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, `index.html` - Frontend build, test config (`jsdom`), and root HTML shell.
+- `src-tauri/Cargo.toml`, `src-tauri/build.rs`, `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json` - Tauri v2 crate manifest and window/capability configuration (`1200x800` dark window, min `860x560`).
+- `src-tauri/src/models.rs` - Domain & wire types serialized across disk and Tauri IPC.
+- `src-tauri/src/storage.rs` - Default HDD/OS data path resolution, atomic JSON persistence, corrupt-file backup recovery, and CRUD for settings/projects/conversations/transcripts.
+- `src-tauri/src/agy_cli.rs` - Cross-platform `agy` binary discovery, ANSI stripper, `agy models` parser & cache, `agy remote-control status|start|stop`, and `agy usage`.
+- `src-tauri/src/protocol.rs` - Pure `agy` `stream-json` input formatter and output NDJSON parser + `Request Review` permission-denial detector.
+- `src-tauri/src/workspace.rs` - Bounded `.gitignore`-aware project file walker (`<= 2000` files) for `@` mentions and on-demand `git status` / `git diff` runner.
+- `src-tauri/src/session.rs` - Single-warm-LRU `tokio::process::Child` session controller, 5-minute idle reaper, Stop cancellation, and `retry_with_mode` continuation.
+- `src-tauri/src/commands.rs` - `#[tauri::command]` IPC handlers bridging frontend invocations to `Storage`, `AgyCli`, `Workspace`, and `SessionManager`.
+- `src-tauri/src/lib.rs`, `src-tauri/src/main.rs` - Tauri plugin/state registration and binary entry point.
+- `src/types.ts` - TypeScript interfaces matching `models.rs` and Tauri event payloads.
+- `src/ipc.ts` - Typed wrapper over `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`) with graceful browser test fallback.
+- `src/markdown.ts` - `marked` + `DOMPurify` renderer producing Antigravity-styled code blocks (`language` header, `@` quote button, `Copy` button) and safe external link attributes.
+- `src/stream_batcher.ts` - `requestAnimationFrame` delta coalescer updating only the in-flight step DOM target.
+- `src/state.ts` - Pure state store & FIFO prompt queue reducer.
+- `src/styles/tokens.css`, `src/styles/app.css` - Antigravity 2.0 dark matte theme variables and component layout rules.
+- `src/ui/sidebar.ts` - Left sidebar (`+ New Conversation`, `Pinned Conversations`, `Projects` tree with filter & `📁+`, bottom `⚙️ Settings`).
+- `src/ui/chat.ts` - Breadcrumb topbar, turn messages, collapsible Thinking/Tool cards, inline Permission Retry card, and copy/age footer.
+- `src/ui/composer.ts` - Floating bottom pill composer (`+` attach path, `@` file popover, `/` slash menu, combined `Model + Effort` picker, `🛡️ Mode` picker, queue bar, Send/Stop button).
+- `src/ui/settings_modal.ts` - Settings modal (`General`, `Models & Quota`, `Storage`, `Projects`, `About`).
+- `src/ui/diff_drawer.ts` - Lazy-loaded right drawer showing `git status` changed files and unified `git diff`.
+- `src/main.ts` - Frontend entrypoint connecting `ipc`, `state`, `stream_batcher`, and UI modules.
+- `.github/workflows/ci.yml`, `README.md`, `LICENSE` - Ubuntu 24.04 + Windows `x86_64` build/test CI workflow, user guide with attribution, and GPL-3.0-or-later license.
 
 ---
 
@@ -757,7 +757,7 @@ git commit -m "feat(ui): build Antigravity 2.0 dark matte interface, composer po
 - Consumes: Complete Rust + Frontend build from Tasks 1–7.
 - Produces:
   - `scripts/install-local.sh`: builds release binary via `scripts/env-hdd.sh cargo build --release --manifest-path src-tauri/Cargo.toml` (after `npm run build`), installs/symlinks binary to `~/.local/bin/rustgravity` and desktop entry `~/.local/share/applications/rustgravity.desktop`.
-  - `.github/workflows/ci.yml`: runs `npm test`, `npm run build`, `cargo test`, and Tauri bundle builds across `ubuntu-24.04` (`.deb` / AppImage compatible with BANYUX OS) and `windows-latest` (`x86_64-pc-windows-msvc` `.exe` / NSIS installer).
+  - `.github/workflows/ci.yml`: runs `npm test`, `npm run build`, `cargo test`, and Tauri bundle builds across `ubuntu-24.04` (`.deb` / AppImage compatible with Ubuntu 24.04 / Debian) and `windows-latest` (`x86_64-pc-windows-msvc` `.exe` / NSIS installer).
   - `README.md` & `LICENSE` (`GPL-3.0-or-later`): clear Linux + Windows setup instructions, HDD storage architecture notes, and prominent disclaimer that RustGravity is an unofficial UI wrapper by Mukti around Google's `agy` CLI.
 
 - [ ] **Step 1: Create `LICENSE`, `README.md`, `scripts/install-local.sh`, and `.github/workflows/ci.yml`**

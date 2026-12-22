@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/icon.png" alt="RustGravity logo" width="84" height="84" />
+
 # RustGravity
 
 **A lightweight, cross-platform Rust UI frontend powered by Google's Antigravity CLI (`agy`) backend.**
@@ -9,13 +11,13 @@ Built with **Rust + Tauri v2** and a zero-framework Vanilla TypeScript dark matt
 [![Latest Release](https://img.shields.io/github/v/release/muktiaji13/rustgravity?style=flat-square&color=3b82f6&label=release)](https://github.com/muktiaji13/rustgravity/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-22c55e?style=flat-square)](LICENSE)
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
-[![Website](https://img.shields.io/badge/website-GitHub%20Pages-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
+[![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.1.3**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Features**](#features) · [**Install**](#download--install) · [**Build from Source**](#build-from-source) · [**FAQ**](#faq)
+[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.1.3**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**RAM Comparison**](#ram--resource-comparison) · [**Features**](#features) · [**Install**](#download--install) · [**FAQ**](#faq)
 
 <br/>
 
-<img src="docs/images/rustgravity-ui.png" alt="RustGravity — Custom Rust UI desktop frontend for Google Antigravity CLI (agy)" width="100%" />
+<img src="docs/images/rustgravity-ui.png" alt="RustGravity custom Rust UI desktop frontend for Google Antigravity CLI (agy)" width="100%" />
 
 </div>
 
@@ -23,18 +25,34 @@ Built with **Rust + Tauri v2** and a zero-framework Vanilla TypeScript dark matt
 
 ---
 
+## RAM & Resource Comparison
+
+Why wrap `agy` in Rust + Tauri v2 instead of running an Electron desktop shell?
+
+| Metric | Antigravity Desktop (Electron) | RustGravity (Rust + Tauri v2) |
+| --- | --- | --- |
+| **Idle RAM Usage** | `> 1,000 MB (> 1 GB)` | `~100-160 MB` (~6-10x lower) |
+| **Idle Background CPU** | Periodic background activity | `~0%` (0 polling timers) |
+| **Rendering Engine** | Bundled Chromium | OS Native WebView (`WebKitGTK 4.1` / `Edge WebView2`) |
+| **Installer Size** | `~100-250 MB` | `~3.4-5.5 MB` (`.exe`, `.deb`, `.tar.gz`) |
+| **Frontend Stack** | Full Electron / JS runtime | Zero-framework Vanilla TypeScript |
+
+*Numbers reflect typical idle UI footprint on Linux desktop hardware (such as Intel Celeron N4020, 8 GB RAM) versus standard Electron-based Antigravity desktop builds.*
+
+---
+
 ## What is RustGravity?
 
 **RustGravity** is an open-source, low-overhead **Rust UI** desktop client built specifically for Google's official **Antigravity CLI (`agy`)**. Instead of bundling a heavy Chromium/Electron runtime, RustGravity uses **Tauri v2** with your operating system's native WebView (**WebKitGTK 4.1** on Linux and **Edge WebView2** on Windows 10/11).
 
-The result is a fast, crisp **Antigravity CLI** desktop experience designed to stay responsive even on modest dual-core laptops (such as Intel Celeron N4020 + 8 GB RAM), dropping idle memory from `> 1 GB` down to **`~100–160 MB`** with **`0` background polling timers**.
+The result is a fast, crisp **Antigravity CLI** desktop experience designed to stay responsive even on modest dual-core laptops (such as Intel Celeron N4020 + 8 GB RAM), dropping idle memory from `> 1 GB` down to **`~100-160 MB`** with **`0` background polling timers**.
 
 ---
 
 ## Features
 
 ### Lightweight Rust + Tauri v2 Architecture
-- **Native OS WebView:** Uses `webkit2gtk-4.1` on Linux and pre-installed WebView2 on Windows 10/11 for tiny installers (`~3.5–5.7 MB` for `.exe`/`.deb`/`.tar.gz`) and low RAM consumption.
+- **Native OS WebView:** Uses `webkit2gtk-4.1` on Linux and pre-installed WebView2 on Windows 10/11 for tiny installers (`~3.4-5.5 MB` for `.exe`/`.deb`/`.tar.gz`) and low RAM consumption.
 - **Warm Multi-Turn `agy` Session Manager:** Maintains at most one warm `agy --input-format stream-json --output-format stream-json` process with a 5-minute idle auto-reaper and `requestAnimationFrame`-batched token streaming.
 - **HDD-First Storage Layout:** Keeps Cargo `target/` build caches (`scripts/env-hdd.sh`) and local transcript metadata on `/mnt/hdd` when available so small root SSDs and `tmpfs` `/tmp` mounts stay clean.
 
@@ -44,11 +62,12 @@ The result is a fast, crisp **Antigravity CLI** desktop experience designed to s
 - **Organized Sidebar:** `+ New Conversation`, instant conversation/project search filter, **Pinned Conversations** with relative age & workspace badges, and collapsible **Projects** tree.
 - **Rich Streaming Output:** XSS-safe Markdown rendering (DOMPurify + marked), syntax-aware code blocks with `@` quote and `Copy`, collapsible **Thinking** and **Tool Call** cards, and inline **Permission Review** cards (*Approve Accept Edits* / *Approve Turn Turbo*).
 
-### Floating Pill Composer, Modes & Analytics
+### Floating Pill Composer, Model Menu & Analytics
+- **Grouped Model & Thinking Effort Menu:** Antigravity-style popover that groups models by family (`Gemini Neon`, `Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Claude Opus 5.5`, `Claude Sonnet 5.5`, `Orchestrator`) with a cascading **Thinking effort** submenu (`Low`, `Medium`, `High`, `Extra High`) and quick **View Usage** shortcut.
 - **Smart Composer:** File attachment (`+`), `@` `.gitignore`-aware workspace file autocomplete, FIFO follow-up message queueing, and configurable send key (`Enter` / `Ctrl+Enter`).
 - **Slash Commands:** Built-in menu for `/usage`, `/compact`, `/plan`, `/boost`, `/browser`, `/schedule`, and `/clear`.
 - **`/usage` Token & Quota Analytics:** View live server quota percentages alongside local token usage analytics directly inside the app.
-- **Model, Effort & Permission Controls:** Live **Model + Effort** dropdown populated from `agy models`, plus 4 execution modes (`Request Review`, `Accept Edits`, `Plan`, `Turbo`).
+- **Permission Controls:** 4 execution modes (`Request Review`, `Accept Edits`, `Plan`, `Turbo`).
 - **In-App Code Sign-In & Remote Control:** Sticky auto-send sign-in bar for persistent `agy` authentication, plus management for `agy remote-control start | status | stop` and `--remote-control` directly from Settings.
 - **Lazy Git Diff Drawer:** Inspect `git status` and `git diff` on demand inside a collapsible right-hand drawer without wasting idle CPU.
 
@@ -60,7 +79,7 @@ Prebuilt cross-platform installers for **Linux** and **Windows** are published o
 
 | Platform | Package | Download | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian / BANYUX OS)** | `.deb` installer | [`RustGravity_0.1.3_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_amd64.deb) | 4.3 MB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.1.3_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_amd64.deb) | 4.3 MB |
 | **Linux (Universal)** | `.AppImage` | [`RustGravity_0.1.3_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_amd64.AppImage) | 80.4 MB |
 | **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.1.3-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/rustgravity-0.1.3-linux-x86_64.tar.gz) | 5.5 MB |
 | **Windows 10 / 11 (x64)** | NSIS `.exe` installer | [`RustGravity_0.1.3_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.1.3/RustGravity_0.1.3_x64-setup.exe) | 3.4 MB |
@@ -69,7 +88,7 @@ Prebuilt cross-platform installers for **Linux** and **Windows** are published o
 
 ### Quick Install
 
-**Debian / Ubuntu / BANYUX OS:**
+**Debian / Ubuntu:**
 ```bash
 sudo apt install ./RustGravity_0.1.3_amd64.deb
 rustgravity
@@ -101,7 +120,7 @@ Download and run `RustGravity_0.1.3_x64-setup.exe` or `RustGravity_0.1.3_x64_en-
      ```
 2. **Runtime Libraries:**
    - **Linux (Arch / Nyarch):** `webkit2gtk-4.1`, `gtk3`, `librsvg`
-   - **Linux (Ubuntu 24.04 / BANYUX OS / Debian 13+):** `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `librsvg2-2`
+   - **Linux (Ubuntu 24.04 / Debian 13+):** `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `librsvg2-2`
    - **Windows 10 / 11:** Microsoft Edge WebView2 Runtime (pre-installed on modern Windows 10/11)
 
 ---
@@ -127,18 +146,6 @@ Cross-platform CI builds and release packages are automated in [`.github/workflo
 
 ---
 
-## Comparison: Why a Custom Rust UI for `agy`?
-
-| Metric | RustGravity (Rust + Tauri v2) | Typical Electron-based UI |
-| --- | --- | --- |
-| **Rendering Engine** | OS Native WebView (`WebKitGTK` / `WebView2`) | Bundled Chromium |
-| **Idle Memory Usage** | `~100–160 MB` | `> 1 GB` |
-| **Idle Background CPU** | `~0%` (zero polling timers) | Periodic background work |
-| **Installer Size** | `~3.4–5.5 MB` (`.exe`, `.deb`, `.tar.gz`) | `~100–250 MB` |
-| **Frontend Stack** | Zero-framework Vanilla TypeScript | Heavy JS framework bundles |
-
----
-
 ## FAQ
 
 ### What is RustGravity?
@@ -157,7 +164,7 @@ RustGravity exposes four execution modes in the composer (**Request Review**, **
 
 ## Project Links
 
-- **Landing Page (GitHub Pages):** [https://rustgravity.mukutist.my.id/](https://rustgravity.mukutist.my.id/)
+- **Website:** [https://rustgravity.mukutist.my.id/](https://rustgravity.mukutist.my.id/)
 - **Source Repository:** [https://github.com/muktiaji13/rustgravity](https://github.com/muktiaji13/rustgravity)
 - **Releases & Changelog:** [https://github.com/muktiaji13/rustgravity/releases](https://github.com/muktiaji13/rustgravity/releases)
 - **Report Issues:** [https://github.com/muktiaji13/rustgravity/issues](https://github.com/muktiaji13/rustgravity/issues)

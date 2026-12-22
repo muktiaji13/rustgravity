@@ -66,4 +66,9 @@ export const ICONS = {
     `<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>`,
     14,
   ),
+  chart: svg(
+    `<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>`,
+    13,
+  ),
+  logoMark: `<svg class="rg-brand-mark" width="16" height="16" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#101319"/><path d="M32 14L14 50h9.5l8.5-18 8.5 18H50L32 14z" fill="#3b82f6"/><circle cx="32" cy="43" r="4.5" fill="#3b82f6"/></svg>`,
 };

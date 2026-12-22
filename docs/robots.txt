@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://muktiaji13.github.io/rustgravity/sitemap.xml
+Sitemap: https://rustdesk.mukutist.my.id/sitemap.xml

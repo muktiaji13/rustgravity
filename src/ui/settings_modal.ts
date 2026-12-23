@@ -9,6 +9,7 @@ import {
   renderQuotaRingSvg,
 } from "./composer";
 import { ICONS } from "./icons";
+import { renderQrCodeSvg } from "./qr";
 import { THEME_PRESETS } from "./theme_audio";
 import {
   formatTokenCount,
@@ -20,6 +21,23 @@ export interface SettingsAuxOutput {
   usageLoading?: boolean;
   maintenanceText: string;
   accountStatusText?: string;
+  remoteUrlCopied?: boolean;
+  remoteError?: string;
+  remoteStatusText?: string;
+}
+
+export function resolveRemoteControlUrl(state: AppState): string {
+  if (state.remoteStatus?.remote_url) {
+    return state.remoteStatus.remote_url;
+  }
+  const target = state.remoteStatus?.remote_id
+    ? `https://antigravity.google.com/r/${state.remoteStatus.remote_id}`
+    : "https://antigravity.google.com";
+  const email =
+    state.remoteStatus?.signed_in_email || state.agyHealth.account_email;
+  return email
+    ? `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(email)}&continue=${encodeURIComponent(target)}`
+    : target;
 }
 
 interface ShortcutDef {
@@ -157,11 +175,8 @@ function renderGeneralTab(state: AppState): string {
 function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
   const s = state.settings;
   const remoteRunning = state.remoteStatus?.running ?? false;
-  const deviceName =
-    state.remoteStatus?.instance_name ||
-    state.agyHealth.detected_name ||
-    "local-device";
-  const remoteUrl = "https://antigravity.google.com";
+  const deviceName = state.remoteStatus?.instance_name || "local-device";
+  const remoteUrl = resolveRemoteControlUrl(state);
 
   return `
     <h2 style="margin:0 0 4px;font-size:18px">Application</h2>
@@ -211,15 +226,35 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
       <div class="rg-settings-row">
         <div style="flex:1;min-width:0">
           <div style="font-weight:500;margin-bottom:6px">Device name</div>
-          <div class="rg-input-field" style="width:100%;max-width:420px;font-family:var(--font-mono);font-size:12px">${escapeHtml(deviceName)}</div>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">
-            Open <a href="${remoteUrl}">${escapeHtml(remoteUrl)}</a> on another device, or
-            <button type="button" class="rg-link-btn" data-action="copy-remote-url">copy link</button>.
+          <div style="display:flex;align-items:center;gap:6px;max-width:440px">
+            <input
+              id="settings-remote-device-name"
+              class="rg-input-field rg-remote-name-input"
+              style="flex:1;min-width:0;font-family:var(--font-mono);font-size:12px"
+              placeholder="Device hostname"
+              value="${escapeHtml(deviceName)}"
+            />
+            <button type="button" class="rg-btn-secondary" data-action="save-remote-device-name">Save</button>
           </div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">
+            Scan the code to open this device in Remote Control, or
+            <button type="button" class="rg-link-btn" data-action="copy-remote-url">${aux.remoteUrlCopied ? "copied!" : "copy link"}</button>.
+          </div>
+          ${
+            aux.remoteError
+              ? `<div style="font-size:11.5px;color:var(--accent-red);margin-top:4px">${escapeHtml(aux.remoteError)}</div>`
+              : aux.remoteStatusText
+                ? `<div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px">${escapeHtml(aux.remoteStatusText)}</div>`
+                : ""
+          }
         </div>
-        <div class="rg-qr-badge" title="${remoteUrl}" aria-hidden="true">
-          <svg width="58" height="58" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="29" height="29" rx="2" fill="#fff"/><path fill="#0b0c0f" d="M2 2h7v7H2zm1 1v5h5V3zm1 1h3v3H4zm16-2h7v7h-7zm1 1v5h5V3zm1 1h3v3h-3zM2 20h7v7H2zm1 1v5h5v-5zm1 1h3v3H4zm7-18h2v2h-2zm3 0h2v2h-2zm-3 3h2v2h-2zm3 2h2v3h-2zm-5 3h3v2h-3zm5 0h2v2h-2zm3 0h3v2h-3zm2 3h2v2h-2zm-5 2h2v3h-2zm3 1h3v2h-3zm-9 2h3v2H7zm4 2h3v3h-3zm5 1h2v3h-2zm3 2h4v2h-4zm-6 3h3v2h-3z"/></svg>
-        </div>
+        <button
+          type="button"
+          class="rg-qr-badge"
+          data-action="open-remote-qr-modal"
+          title="Open Remote Control QR code"
+          aria-label="Open Remote Control QR code"
+        >${renderQrCodeSvg(remoteUrl, 74)}</button>
       </div>
     </div>
 
@@ -273,7 +308,7 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
           <div style="font-size:11.5px;color:var(--text-muted)">RustGravity desktop shell + Google Antigravity CLI</div>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
-          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.2.0</span>
+          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.2.1</span>
           <button type="button" class="rg-btn-secondary" data-settings-tab="about">About</button>
         </div>
       </div>
@@ -638,8 +673,12 @@ function renderConversationsTab(state: AppState): string {
 
   const budget = Math.max(1, c.token_budget);
   const rulesPct = ((c.rules_tokens / budget) * 100).toFixed(1);
+  const skillsPct = ((c.skills_tokens / budget) * 100).toFixed(1);
+  const mcpPct = ((c.mcp_tokens / budget) * 100).toFixed(1);
   const skillsAndMcp = c.skills_tokens + c.mcp_tokens;
   const otherPct = ((skillsAndMcp / budget) * 100).toFixed(1);
+  const activeSkillCount = c.skills.filter((sk) => !sk.excluded).length;
+  const excludedSkillCount = c.skills.length - activeSkillCount;
   const q = state.skillsQuery.trim().toLowerCase();
   const filteredSkills = q
     ? c.skills.filter(
@@ -662,6 +701,9 @@ function renderConversationsTab(state: AppState): string {
 
     <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">Customizations</div>
     <div class="rg-settings-group" style="padding:12px 14px">
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px">
+        Estimated token usage across rules, skill manifests, and lazy MCP indexes. Skills that exceed the 20,000-token context budget are marked Excluded.
+      </div>
       <div class="rg-budget-block">
         <div class="rg-budget-row">
           <span>Rules</span>
@@ -675,6 +717,20 @@ function renderConversationsTab(state: AppState): string {
           <span>${escapeHtml(formatTokenCount(skillsAndMcp))} / ${escapeHtml(formatTokenCount(budget))} tokens (${otherPct}%)</span>
         </div>
         <div class="rg-budget-track"><div class="rg-budget-fill is-green" style="width:${Math.min(100, Number(otherPct))}%"></div></div>
+      </div>
+      <div class="rg-budget-legend">
+        <div class="rg-budget-legend-row">
+          <span class="rg-legend-label"><span class="rg-legend-dot is-blue"></span><span>Rules (${escapeHtml(formatTokenCount(c.rules_tokens))} tokens)</span></span>
+          <span class="rg-legend-meta">${rulesPct}%</span>
+        </div>
+        <div class="rg-budget-legend-row">
+          <span class="rg-legend-label"><span class="rg-legend-dot is-green"></span><span>Skills (${escapeHtml(formatTokenCount(c.skills_tokens))} tokens)</span></span>
+          <span class="rg-legend-meta">${skillsPct}% (${activeSkillCount} active${excludedSkillCount > 0 ? `, ${excludedSkillCount} excluded` : ""})</span>
+        </div>
+        <div class="rg-budget-legend-row">
+          <span class="rg-legend-label"><span class="rg-legend-dot is-purple"></span><span>Mcp Tools (${escapeHtml(formatTokenCount(c.mcp_tokens))} tokens)</span></span>
+          <span class="rg-legend-meta">${mcpPct}%</span>
+        </div>
       </div>
     </div>
 
@@ -749,17 +805,18 @@ function renderConversationsTab(state: AppState): string {
       ${
         filteredSkills.length > 0
           ? filteredSkills
-              .slice(0, 60)
               .map(
                 (sk) => `
           <div class="rg-settings-row">
-            <div>
-              <div style="display:flex;align-items:center;gap:6px;font-weight:500">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:500;flex-wrap:wrap">
                 <span>${escapeHtml(sk.name)}</span>
                 <span class="rg-status-pill">${escapeHtml(sk.scope)}</span>
+                ${sk.excluded ? `<span class="rg-status-pill is-warn">Excluded</span>` : ""}
               </div>
               <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(sk.description)}</div>
             </div>
+            <span style="font-size:11px;color:var(--text-muted);flex-shrink:0">${escapeHtml(formatTokenCount(sk.estimated_tokens))} tok</span>
           </div>
         `,
               )
@@ -849,26 +906,22 @@ function renderAccountTab(
     state.agyHealth.plan_label ||
     (isAuthed ? "Google Antigravity (Google OAuth)" : "Not signed in");
   const displayName =
-    s.profile_display_name || state.agyHealth.detected_name || "RustGravity User";
+    state.agyHealth.detected_name ||
+    (email ? email.split("@")[0] : isAuthed ? "Google Account" : "Not signed in");
+  const avatarUrl = state.agyHealth.avatar_url || null;
+  const avatarChar = (displayName.trim()[0] || "G").toUpperCase();
+  const accountAvatarHtml = avatarUrl
+    ? `<img class="rg-profile-avatar-img" src="${escapeHtml(avatarUrl)}" alt="" />`
+    : `<span class="rg-profile-avatar">${escapeHtml(avatarChar)}</span>`;
 
   return `
     <h2 style="margin:0 0 4px;font-size:18px">Account</h2>
     <p style="margin:0 0 16px;color:var(--text-muted);font-size:12.5px">
-      Manage your local display profile, <code>agy</code> CLI authentication, and preferences.
+      Manage your Google OAuth profile, <code>agy</code> CLI authentication, and preferences.
     </p>
 
     <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">General</div>
     <div class="rg-settings-group">
-      <div class="rg-settings-row">
-        <div>
-          <div style="font-weight:500">Profile display name</div>
-          <div style="font-size:11.5px;color:var(--text-muted)">Shown in the bottom-left Settings profile card.</div>
-        </div>
-        <div style="display:flex;gap:6px">
-          <input id="settings-profile-name" class="rg-input-field" style="min-width:180px" placeholder="Your display name" value="${escapeHtml(displayName)}" />
-          <button type="button" class="rg-btn-primary" data-action="save-profile-name">Save</button>
-        </div>
-      </div>
       <div class="rg-settings-row">
         <div>
           <div style="font-weight:500">Enable telemetry</div>
@@ -895,9 +948,12 @@ function renderAccountTab(
         <button type="button" class="rg-btn-secondary" data-action="refresh-account-status">Refresh</button>
       </div>
       <div class="rg-settings-row">
-        <div>
-          <div style="font-weight:500">Email</div>
-          <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(email || (isAuthed ? "Signed in (email not exposed by CLI)" : "Not signed in"))}</div>
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          ${accountAvatarHtml}
+          <div style="min-width:0">
+            <div style="font-weight:500">${escapeHtml(displayName)}</div>
+            <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(email || (isAuthed ? "Signed in (email not exposed by CLI)" : "Not signed in"))}</div>
+          </div>
         </div>
         ${
           isAuthed
@@ -947,7 +1003,7 @@ function renderAboutTab(): string {
     <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
     <div class="rg-settings-group" style="padding:14px 16px">
       <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-        RustGravity v0.2.0 - Unofficial Desktop UI for Google Antigravity CLI
+        RustGravity v0.2.1 - Unofficial Desktop UI for Google Antigravity CLI
       </div>
       <p style="margin:6px 0;color:var(--text-secondary)">
         Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (Ubuntu / Debian) and Windows.
@@ -968,7 +1024,6 @@ export function renderSettingsModalHtml(
     return "";
   }
 
-  const s = state.settings;
   const tabBtn = (id: SettingsTab, label: string) =>
     `<button type="button" class="rg-modal-tab${state.settingsTab === id ? " is-active" : ""}" data-settings-tab="${id}">${escapeHtml(label)}</button>`;
 
@@ -1023,13 +1078,42 @@ export function renderSettingsModalHtml(
     })
     .join("");
 
+  const email =
+    state.agyHealth.account_email || state.remoteStatus?.signed_in_email || null;
   const profileName =
-    s.profile_display_name || state.agyHealth.detected_name || "RustGravity User";
+    state.agyHealth.detected_name ||
+    (email ? email.split("@")[0] : state.agyHealth.authenticated === false ? "Not signed in" : "Google Account");
   const profileSub =
-    state.agyHealth.account_email ||
-    state.remoteStatus?.signed_in_email ||
-    (state.agyHealth.authenticated === false ? "Not signed in" : `agy ${state.agyHealth.version || "CLI"}`);
+    email ||
+    (state.agyHealth.authenticated === false
+      ? "Not signed in"
+      : `agy ${state.agyHealth.version || "CLI"}`);
+  const avatarUrl = state.agyHealth.avatar_url || null;
   const avatarChar = (profileName.trim()[0] || "R").toUpperCase();
+  const avatarHtml = avatarUrl
+    ? `<img class="rg-profile-avatar-img" src="${escapeHtml(avatarUrl)}" alt="" />`
+    : `<span class="rg-profile-avatar">${escapeHtml(avatarChar)}</span>`;
+  const remoteUrl = resolveRemoteControlUrl(state);
+  const qrOverlayHtml = state.remoteQrModalOpen
+    ? `
+      <div class="rg-qr-modal-backdrop" data-action="close-remote-qr-modal">
+        <div class="rg-qr-modal-card" role="dialog" aria-modal="true" aria-label="Open in Remote Control">
+          <button type="button" class="rg-icon-btn rg-qr-modal-close" data-action="close-remote-qr-modal" title="Close">${ICONS.close}</button>
+          <div class="rg-qr-modal-frame">
+            ${renderQrCodeSvg(remoteUrl, 204, "rg-qr-svg-large")}
+          </div>
+          <div class="rg-qr-modal-title">Open in Remote Control</div>
+          <p class="rg-qr-modal-desc">
+            Continue your work from another device with Remote Control. Scan the QR code or open the link below.
+          </p>
+          <div class="rg-qr-url-box">
+            <span class="rg-qr-url-text" title="${escapeHtml(remoteUrl)}">${escapeHtml(remoteUrl)}</span>
+            <button type="button" class="rg-icon-btn rg-qr-copy-btn" data-action="copy-remote-url" title="${aux.remoteUrlCopied ? "Copied" : "Copy link"}">${aux.remoteUrlCopied ? ICONS.check : ICONS.copy}</button>
+          </div>
+        </div>
+      </div>
+    `
+    : "";
 
   return `
     <div class="rg-modal-backdrop" data-action="backdrop-close">
@@ -1063,7 +1147,7 @@ export function renderSettingsModalHtml(
           <div class="rg-modal-nav-footer">
             <button type="button" class="rg-modal-tab" data-action="give-feedback">Give Feedback</button>
             <button type="button" class="rg-modal-account-btn${state.settingsTab === "account" ? " is-active" : ""}" data-settings-tab="account" title="Open Account settings">
-              <span class="rg-profile-avatar">${escapeHtml(avatarChar)}</span>
+              ${avatarHtml}
               <span class="rg-profile-text">
                 <span class="rg-profile-name">${escapeHtml(profileName)}</span>
                 <span class="rg-profile-sub">${escapeHtml(profileSub)}</span>
@@ -1071,10 +1155,13 @@ export function renderSettingsModalHtml(
             </button>
           </div>
         </nav>
-        <div class="rg-modal-body">
+        <div class="rg-modal-main">
           <button type="button" class="rg-icon-btn rg-modal-close" data-action="close-settings" title="Close (Esc)">${ICONS.close}</button>
-          ${contentHtml}
+          <div class="rg-modal-body" id="settings-modal-body">
+            ${contentHtml}
+          </div>
         </div>
+        ${qrOverlayHtml}
       </div>
     </div>
   `;

@@ -240,6 +240,8 @@ pub struct AgyHealth {
     #[serde(default)]
     pub detected_name: Option<String>,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
     pub plan_label: Option<String>,
 }
 
@@ -251,6 +253,10 @@ pub struct RemoteControlStatus {
     pub instance_name: Option<String>,
     #[serde(default)]
     pub signed_in_email: Option<String>,
+    #[serde(default)]
+    pub remote_id: Option<String>,
+    #[serde(default)]
+    pub remote_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +389,8 @@ pub struct CustomizationSkillItem {
     pub description: String,
     pub scope: String,
     pub estimated_tokens: usize,
+    #[serde(default)]
+    pub excluded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -127,5 +127,21 @@ export const ICONS = {
     `<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>`,
     14,
   ),
+  eye: svg(
+    `<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>`,
+    14,
+  ),
+  lock: svg(
+    `<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>`,
+    14,
+  ),
+  zap: svg(
+    `<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>`,
+    14,
+  ),
+  atSign: svg(
+    `<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>`,
+    14,
+  ),
   logoMark: `<svg class="rg-brand-mark" width="16" height="16" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#101319"/><path d="M32 14L14 50h9.5l8.5-18 8.5 18H50L32 14z" fill="#3b82f6"/><circle cx="32" cy="43" r="4.5" fill="#3b82f6"/></svg>`,
 };

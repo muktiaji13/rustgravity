@@ -13,6 +13,8 @@ import {
   formatTokenAnalyticsMarkdownTable,
   parseTokenAnalyticsFromRawText,
 } from "./ui/token_analytics";
+import { renderQrCodeSvg } from "./ui/qr";
+import { resolveRemoteControlUrl } from "./ui/settings_modal";
 import { THEME_PRESETS } from "./ui/theme_audio";
 
 describe("renderSafeMarkdown", () => {
@@ -128,5 +130,26 @@ describe("Token Analytics parser and theme presets", () => {
     const md = formatTokenAnalyticsMarkdownTable(parsed!);
     expect(md).toContain("| gemini-4-carbon-high |");
     expect(THEME_PRESETS.some((p) => p.id === "default-dark")).toBe(true);
+  });
+
+  it("generates scannable SVG QR matrices and AccountChooser Remote Control URLs", () => {
+    const state = createInitialState();
+    state.agyHealth.account_email = "fikorahmadika@gmail.com";
+    state.remoteStatus = {
+      running: true,
+      raw_output: "Daemon status: active",
+      instance_name: "mukti-radiant",
+      signed_in_email: "fikorahmadika@gmail.com",
+      remote_id: "ddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2",
+      remote_url: null,
+    };
+    const url = resolveRemoteControlUrl(state);
+    expect(url).toBe(
+      "https://accounts.google.com/AccountChooser?Email=fikorahmadika%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2",
+    );
+    const svg = renderQrCodeSvg(url, 204, "rg-qr-svg-large");
+    expect(svg).toContain('width="204"');
+    expect(svg).toContain('class="rg-qr-svg-large"');
+    expect(svg).toContain("<path fill=\"#0b0c0f\"");
   });
 });

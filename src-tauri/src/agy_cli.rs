@@ -1,5 +1,6 @@
 use crate::models::{AgyHealth, ModelEntry, QuotaBucket, QuotaGroup, QuotaSnapshot, RemoteControlStatus};
 use crate::storage::now_ms;
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,6 +253,7 @@ pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
             authenticated: true,
             account_email: None,
             detected_name: None,
+            avatar_url: None,
             plan_label: None,
         },
         None => AgyHealth {
@@ -262,6 +264,7 @@ pub fn check_agy_health_fast(explicit_path: Option<&str>) -> AgyHealth {
             authenticated: false,
             account_email: None,
             detected_name: None,
+            avatar_url: None,
             plan_label: None,
         },
     }
@@ -310,6 +313,411 @@ pub fn parse_remote_instance_name(raw: &str) -> Option<String> {
     None
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CachedGoogleProfile {
+    email: String,
+    name: Option<String>,
+    picture_url: Option<String>,
+    avatar_data_url: Option<String>,
+    fetched_at_ms: u64,
+}
+
+const GOOGLE_PROFILE_CACHE_FILE: &str = "google_profile_cache.json";
+const GOOGLE_PROFILE_CACHE_TTL_MS: u64 = 3_600_000;
+const MAX_AVATAR_BYTES: usize = 256 * 1024;
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn curl_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "curl.exe"
+    } else {
+        "curl"
+    }
+}
+
+fn read_google_profile_cache(cache_dir: &Path) -> Option<CachedGoogleProfile> {
+    let path = cache_dir.join(GOOGLE_PROFILE_CACHE_FILE);
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_google_profile_cache(cache_dir: &Path, profile: &CachedGoogleProfile) {
+    let path = cache_dir.join(GOOGLE_PROFILE_CACHE_FILE);
+    if fs::create_dir_all(cache_dir).is_ok() {
+        if let Ok(bytes) = serde_json::to_vec_pretty(profile) {
+            let _ = fs::write(path, bytes);
+        }
+    }
+}
+
+fn read_local_oauth_tokens() -> Vec<(Option<String>, Option<String>)> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let candidates = [
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token"),
+        home.join(".gemini")
+            .join("antigravity")
+            .join("antigravity-oauth-token"),
+        home.join(".gemini").join("jetski-standalone-oauth-token"),
+    ];
+    let mut results = Vec::new();
+    for path in candidates {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let email = val
+            .get("id_token_email")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let access_token = match val.get("token") {
+            Some(serde_json::Value::Object(map)) => map
+                .get("access_token")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            Some(serde_json::Value::String(s)) => serde_json::from_str::<serde_json::Value>(s)
+                .ok()
+                .and_then(|inner| {
+                    inner
+                        .get("access_token")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|t| t.trim().to_string())
+                })
+                .filter(|t| !t.is_empty()),
+            _ => None,
+        };
+        if email.is_some() || access_token.is_some() {
+            results.push((email, access_token));
+        }
+    }
+    results
+}
+
+fn is_safe_googleusercontent_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '\0'))
+    {
+        return false;
+    }
+    let after_scheme = &trimmed["https://".len()..];
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or_default();
+    let lower = host.to_ascii_lowercase();
+    lower.ends_with(".googleusercontent.com") && lower.len() > ".googleusercontent.com".len()
+}
+
+fn find_avatar_url_in_cli_logs() -> Option<String> {
+    let home = dirs::home_dir()?;
+    let log_paths = [
+        home.join(".gemini").join("antigravity").join("cli.log"),
+        home.join(".gemini").join("antigravity-cli").join("cli.log"),
+    ];
+    for p in log_paths {
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        for line in raw.lines().rev() {
+            if let Some(pos) = line.find("https://") {
+                let tail = &line[pos..];
+                let url = tail
+                    .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+                    .next()
+                    .unwrap_or_default();
+                if is_safe_googleusercontent_url(url) {
+                    return Some(url.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_avatar_data_url(picture_url: &str) -> Option<String> {
+    if !is_safe_googleusercontent_url(picture_url) {
+        return None;
+    }
+    let mut cmd = Command::new(curl_binary_name());
+    cmd.args(["-sS", "-fL", "-m", "5", picture_url.trim()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+
+    let out = tokio::time::timeout(Duration::from_secs(6), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() || out.stdout.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+    let bytes = &out.stdout;
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"\xFF\xD8") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else {
+        return None;
+    };
+    Some(format!("data:{mime};base64,{}", encode_base64(bytes)))
+}
+
+async fn fetch_google_userinfo_and_avatar(
+    access_token: &str,
+) -> Option<(Option<String>, Option<String>, Option<String>, Option<String>)> {
+    let trimmed = access_token.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '"' | '\0')) {
+        return None;
+    }
+    let mut cmd = Command::new(curl_binary_name());
+    cmd.args([
+        "-sS",
+        "-fL",
+        "-m",
+        "5",
+        "--config",
+        "-",
+        "https://www.googleapis.com/oauth2/v2/userinfo",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let cfg_line = format!("header = \"Authorization: Bearer {trimmed}\"\n");
+        let _ = stdin.write_all(cfg_line.as_bytes()).await;
+        let _ = stdin.flush().await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let email = val
+        .get("email")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let name = val
+        .get("name")
+        .or_else(|| val.get("given_name"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let picture = val
+        .get("picture")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_safe_googleusercontent_url(s));
+    let data_url = match picture.as_deref() {
+        Some(pic) => fetch_avatar_data_url(pic).await,
+        None => None,
+    };
+    Some((email, name, picture, data_url))
+}
+
+pub fn enrich_health_from_profile_cache(health: &mut AgyHealth, cache_dir: &Path) {
+    if !health.found {
+        return;
+    }
+    let oauth_tokens = read_local_oauth_tokens();
+    if health.account_email.is_none() {
+        health.account_email = oauth_tokens.iter().find_map(|(em, _)| em.clone());
+    }
+    if let Some(cached) = read_google_profile_cache(cache_dir) {
+        let email_matches = match health.account_email.as_deref() {
+            Some(em) => em.eq_ignore_ascii_case(&cached.email),
+            None => !cached.email.is_empty(),
+        };
+        if email_matches {
+            if health.account_email.is_none() && !cached.email.is_empty() {
+                health.account_email = Some(cached.email);
+            }
+            if health.detected_name.is_none() {
+                health.detected_name = cached.name;
+            }
+            if health.avatar_url.is_none() {
+                health.avatar_url = cached.avatar_data_url.or(cached.picture_url);
+            }
+        }
+    }
+    if health.detected_name.is_none() {
+        health.detected_name = health
+            .account_email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+    if health.avatar_url.is_none() {
+        health.avatar_url = find_avatar_url_in_cli_logs();
+    }
+}
+
+pub fn parse_pbtxt_installation_uuid(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("installation_uuid") {
+            let first_quote = trimmed.find('"')?;
+            let rest = &trimmed[first_quote + 1..];
+            let end_quote = rest.find('"')?;
+            let uuid = rest[..end_quote].trim();
+            if !uuid.is_empty()
+                && uuid
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                return Some(uuid.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_remote_id_from_cli_log(raw: &str) -> Option<String> {
+    for line in raw.lines().rev() {
+        if let Some(pos) = line.find("[remote-control-") {
+            let after = &line[pos + "[remote-control-".len()..];
+            if let Some(end) = after.find(']') {
+                let candidate = after[..end].trim();
+                if !candidate.is_empty()
+                    && candidate
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_remote_installation_id() -> Option<String> {
+    let home = dirs::home_dir()?;
+    let cli_pbtxt = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity_state.pbtxt");
+    if let Ok(raw) = fs::read_to_string(&cli_pbtxt) {
+        if let Some(uuid) = parse_pbtxt_installation_uuid(&raw) {
+            return Some(format!("{uuid}-v2"));
+        }
+    }
+    let cli_log = home.join(".gemini").join("antigravity-cli").join("cli.log");
+    if let Ok(raw) = fs::read_to_string(&cli_log) {
+        if let Some(rid) = parse_remote_id_from_cli_log(&raw) {
+            return Some(rid);
+        }
+    }
+    let app_pbtxt = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("antigravity_state.pbtxt");
+    if let Ok(raw) = fs::read_to_string(&app_pbtxt) {
+        if let Some(uuid) = parse_pbtxt_installation_uuid(&raw) {
+            return Some(format!("{uuid}-v2"));
+        }
+    }
+    None
+}
+
+pub fn build_remote_control_url(email: Option<&str>, remote_id: Option<&str>) -> String {
+    let target = match remote_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rid) => format!("https://antigravity.google.com/r/{rid}"),
+        None => "https://antigravity.google.com".to_string(),
+    };
+    match email.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(em) => format!(
+            "https://accounts.google.com/AccountChooser?Email={}&continue={}",
+            percent_encode_component(em),
+            percent_encode_component(&target),
+        ),
+        None => target,
+    }
+}
+
+pub fn validate_remote_device_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("Device name must be 1 to 64 characters.".to_string());
+    }
+    let Some(first) = trimmed.chars().next() else {
+        return Err("Device name cannot be empty.".to_string());
+    };
+    if !first.is_ascii_alphanumeric() {
+        return Err("Device name must start with a letter or digit.".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("Device name may only contain letters, digits, '-' and '_'.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 fn read_configured_remote_hostname() -> Option<String> {
     let home = dirs::home_dir()?;
     let cfg_path = home.join(".gemini").join("config").join("config.json");
@@ -328,15 +736,9 @@ fn read_configured_remote_hostname() -> Option<String> {
 }
 
 async fn detect_local_display_name(fallback_email: Option<&str>) -> Option<String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["config", "--global", "user.name"]).kill_on_drop(true);
-    configure_no_window(&mut cmd);
-    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
-        if out.status.success() {
-            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !name.is_empty() {
-                return Some(name);
-            }
+    if let Some(em) = fallback_email {
+        if let Some(local_part) = em.split('@').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(local_part.to_string());
         }
     }
     for key in ["USER", "USERNAME"] {
@@ -347,14 +749,13 @@ async fn detect_local_display_name(fallback_email: Option<&str>) -> Option<Strin
             }
         }
     }
-    fallback_email
-        .and_then(|e| e.split('@').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    None
 }
 
-pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
+pub async fn check_agy_health_with_cache(
+    explicit_path: Option<&str>,
+    cache_dir: Option<&Path>,
+) -> AgyHealth {
     let mut fast = check_agy_health_fast(explicit_path);
     if let Some(ref bin_str) = fast.binary_path {
         let bin_path = Path::new(bin_str);
@@ -362,20 +763,110 @@ pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
         match run_agy_short(bin_path, &["login", "--status"], 8).await {
             Ok(status_out) => {
                 fast.authenticated = true;
-                let email = parse_email_from_cli_output(&status_out);
-                fast.detected_name = detect_local_display_name(email.as_deref()).await;
+                let oauth_tokens = read_local_oauth_tokens();
+                let mut email = parse_email_from_cli_output(&status_out)
+                    .or_else(|| oauth_tokens.iter().find_map(|(em, _)| em.clone()));
+                let cached = cache_dir.and_then(read_google_profile_cache);
+                let cache_usable = cached.as_ref().is_some_and(|c| {
+                    let email_ok = email
+                        .as_deref()
+                        .map(|em| em.eq_ignore_ascii_case(&c.email))
+                        .unwrap_or(!c.email.is_empty());
+                    let fresh = now_ms().saturating_sub(c.fetched_at_ms) < GOOGLE_PROFILE_CACHE_TTL_MS;
+                    email_ok && fresh && c.name.is_some() && c.avatar_data_url.is_some()
+                });
+
+                if cache_usable {
+                    if let Some(ref c) = cached {
+                        if email.is_none() && !c.email.is_empty() {
+                            email = Some(c.email.clone());
+                        }
+                        fast.detected_name = c.name.clone();
+                        fast.avatar_url = c.avatar_data_url.clone().or_else(|| c.picture_url.clone());
+                    }
+                } else {
+                    let mut live_profile: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = None;
+                    for (tok_email, tok_access) in &oauth_tokens {
+                        let Some(ref at) = tok_access else {
+                            continue;
+                        };
+                        let matches_priority = match (&email, tok_email) {
+                            (Some(e1), Some(e2)) => e1.eq_ignore_ascii_case(e2),
+                            _ => true,
+                        };
+                        if !matches_priority {
+                            continue;
+                        }
+                        if let Some(info) = fetch_google_userinfo_and_avatar(at).await {
+                            live_profile = Some(info);
+                            break;
+                        }
+                    }
+                    if let Some((u_email, u_name, u_pic, u_data_url)) = live_profile {
+                        if let Some(em) = u_email.or(email.clone()) {
+                            email = Some(em);
+                        }
+                        let cached_same_email = cached.as_ref().filter(|c| {
+                            email
+                                .as_deref()
+                                .map(|em| em.eq_ignore_ascii_case(&c.email))
+                                .unwrap_or(false)
+                        });
+                        let final_name = u_name.or_else(|| cached_same_email.and_then(|c| c.name.clone()));
+                        let final_pic = u_pic.or_else(|| cached_same_email.and_then(|c| c.picture_url.clone()));
+                        let final_data_url =
+                            u_data_url.or_else(|| cached_same_email.and_then(|c| c.avatar_data_url.clone()));
+                        fast.detected_name = final_name.clone();
+                        fast.avatar_url = final_data_url.clone().or_else(|| final_pic.clone());
+                        if let (Some(dir), Some(em)) = (cache_dir, email.as_deref()) {
+                            write_google_profile_cache(
+                                dir,
+                                &CachedGoogleProfile {
+                                    email: em.to_string(),
+                                    name: final_name,
+                                    picture_url: final_pic,
+                                    avatar_data_url: final_data_url,
+                                    fetched_at_ms: now_ms(),
+                                },
+                            );
+                        }
+                    } else if let Some(ref c) = cached {
+                        let email_ok = email
+                            .as_deref()
+                            .map(|em| em.eq_ignore_ascii_case(&c.email))
+                            .unwrap_or(!c.email.is_empty());
+                        if email_ok {
+                            fast.detected_name = c.name.clone();
+                            fast.avatar_url = c.avatar_data_url.clone().or_else(|| c.picture_url.clone());
+                        }
+                    }
+                }
+
+                if fast.avatar_url.is_none() {
+                    if let Some(log_pic) = find_avatar_url_in_cli_logs() {
+                        fast.avatar_url = fetch_avatar_data_url(&log_pic).await.or(Some(log_pic));
+                    }
+                }
+                if fast.detected_name.is_none() {
+                    fast.detected_name = detect_local_display_name(email.as_deref()).await;
+                }
                 fast.account_email = email;
                 fast.plan_label = Some("Google Antigravity (Google OAuth)".to_string());
             }
             Err(_) => {
                 fast.authenticated = false;
                 fast.account_email = None;
+                fast.avatar_url = None;
                 fast.plan_label = None;
                 fast.detected_name = detect_local_display_name(None).await;
             }
         }
     }
     fast
+}
+
+pub async fn check_agy_health(explicit_path: Option<&str>) -> AgyHealth {
+    check_agy_health_with_cache(explicit_path, None).await
 }
 
 pub async fn logout_agy(explicit_path: Option<&str>) -> Result<AgyHealth, String> {
@@ -619,20 +1110,93 @@ pub async fn manage_remote_control(
     }
     let bin = locate_agy_binary(explicit_path)
         .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
-    let raw_output = run_agy_short(&bin, &["remote-control", action], 10).await?;
+    let configured_name = read_configured_remote_hostname()
+        .and_then(|n| validate_remote_device_name(&n).ok());
+    let raw_output = if action == "start" {
+        if let Some(ref name) = configured_name {
+            run_agy_short(&bin, &["remote-control", "start", "--name", name], 12).await?
+        } else {
+            run_agy_short(&bin, &["remote-control", "start"], 12).await?
+        }
+    } else {
+        run_agy_short(&bin, &["remote-control", action], 10).await?
+    };
     let lower = raw_output.to_ascii_lowercase();
     let running = (lower.contains("active") || lower.contains("running") || lower.contains("started"))
         && !lower.contains("inactive")
         && !lower.contains("stopped")
         && !lower.contains("failed");
-    let instance_name = parse_remote_instance_name(&raw_output).or_else(read_configured_remote_hostname);
-    let signed_in_email = parse_email_from_cli_output(&raw_output);
+    let instance_name = parse_remote_instance_name(&raw_output).or(configured_name);
+    let signed_in_email = parse_email_from_cli_output(&raw_output)
+        .or_else(|| read_local_oauth_tokens().into_iter().find_map(|(em, _)| em));
+    let remote_id = resolve_remote_installation_id();
+    let remote_url = Some(build_remote_control_url(
+        signed_in_email.as_deref(),
+        remote_id.as_deref(),
+    ));
     Ok(RemoteControlStatus {
         running,
         raw_output,
         instance_name,
         signed_in_email,
+        remote_id,
+        remote_url,
     })
+}
+
+pub async fn set_remote_device_name(
+    explicit_path: Option<&str>,
+    name: &str,
+) -> Result<RemoteControlStatus, String> {
+    let valid_name = validate_remote_device_name(name)?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Home directory unavailable to save remote device name".to_string())?;
+    let cfg_dir = home.join(".gemini").join("config");
+    let cfg_path = cfg_dir.join("config.json");
+    fs::create_dir_all(&cfg_dir)
+        .map_err(|e| format!("Failed creating config dir {}: {e}", cfg_dir.display()))?;
+    let mut root_val = fs::read(&cfg_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(root_obj) = root_val.as_object_mut() {
+        let user_settings = root_obj
+            .entry("userSettings")
+            .or_insert_with(|| serde_json::json!({}));
+        if !user_settings.is_object() {
+            *user_settings = serde_json::json!({});
+        }
+        if let Some(us_obj) = user_settings.as_object_mut() {
+            us_obj.insert(
+                "remoteControlHostname".to_string(),
+                serde_json::Value::String(valid_name.clone()),
+            );
+            us_obj.insert(
+                "cliRemoteControlHostname".to_string(),
+                serde_json::Value::String(valid_name.clone()),
+            );
+        }
+    }
+    let payload = serde_json::to_vec_pretty(&root_val)
+        .map_err(|e| format!("Failed serializing config.json: {e}"))?;
+    let tmp_path = cfg_dir.join(format!(".config.json.tmp.{}", now_ms()));
+    fs::write(&tmp_path, &payload)
+        .map_err(|e| format!("Failed writing {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, &cfg_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed updating {}: {e}", cfg_path.display())
+    })?;
+
+    let mut status = manage_remote_control(explicit_path, "status").await?;
+    if status.running {
+        if let Some(bin) = locate_agy_binary(explicit_path) {
+            let _ = run_agy_short(&bin, &["remote-control", "start", "--name", &valid_name], 12).await?;
+            status = manage_remote_control(explicit_path, "status").await?;
+        }
+    }
+    status.instance_name = Some(valid_name);
+    Ok(status)
 }
 
 pub fn fetch_usage_fallback_raw(raw_text: String) -> QuotaSnapshot {
@@ -934,5 +1498,34 @@ fn main() {
     async fn test_toggle_agy_plugin_rejects_unsafe_names() {
         assert!(toggle_agy_plugin(None, "bad name; rm -rf", true).await.is_err());
         assert!(toggle_agy_plugin(None, "", false).await.is_err());
+    }
+
+    #[test]
+    fn test_base64_percent_encode_remote_url_and_pbtxt_uuid() {
+        assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
+        assert_eq!(encode_base64(&[0x89, b'P', b'N', b'G']), "iVBORw==");
+        assert_eq!(
+            percent_encode_component("fikorahmadika@gmail.com"),
+            "fikorahmadika%40gmail.com"
+        );
+        let url = build_remote_control_url(
+            Some("fikorahmadika@gmail.com"),
+            Some("ddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2"),
+        );
+        assert_eq!(
+            url,
+            "https://accounts.google.com/AccountChooser?Email=fikorahmadika%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2"
+        );
+
+        let sample_pbtxt = "agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED\ninstallation_uuid:  \"ddb23bf0-8b90-4e0b-a0dc-9e4952657081\"\n";
+        assert_eq!(
+            parse_pbtxt_installation_uuid(sample_pbtxt).as_deref(),
+            Some("ddb23bf0-8b90-4e0b-a0dc-9e4952657081")
+        );
+
+        assert_eq!(validate_remote_device_name("mukti-radiant").as_deref(), Ok("mukti-radiant"));
+        assert!(validate_remote_device_name("--bad-flag").is_err());
+        assert!(validate_remote_device_name("bad name").is_err());
+        assert!(validate_remote_device_name("").is_err());
     }
 }

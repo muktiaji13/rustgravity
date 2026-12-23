@@ -97,6 +97,7 @@ pub fn run() {
             commands::get_project_git_diff,
             commands::refresh_models_cmd,
             commands::remote_control_cmd,
+            commands::set_remote_device_name_cmd,
             commands::refresh_usage_snapshot_cmd,
             commands::get_usage_cmd,
             commands::conversations_maintenance_cmd,

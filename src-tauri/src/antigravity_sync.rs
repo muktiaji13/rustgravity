@@ -849,6 +849,14 @@ pub fn summarize_local_token_usage(gemini_dirs: &[PathBuf]) -> String {
     lines.join("\n")
 }
 
+fn estimate_antigravity_tokens(byte_len: usize) -> usize {
+    if byte_len == 0 {
+        0
+    } else {
+        (byte_len + 2) / 3
+    }
+}
+
 fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
     let mut name = fallback_name.to_string();
     let mut desc = String::new();
@@ -856,16 +864,47 @@ fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
     if let Some(after_start) = normalized.strip_prefix("---\n") {
         if let Some(end_idx) = after_start.find("\n---") {
             let fm = &after_start[..end_idx];
-            for line in fm.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    let key = k.trim().to_ascii_lowercase();
-                    let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
-                    if key == "name" && !val.is_empty() {
-                        name = val;
-                    } else if key == "description" && !val.is_empty() {
-                        desc = val;
+            let lines: Vec<&str> = fm.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let line = lines[i];
+                if !line.starts_with([' ', '\t']) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val_trimmed = v.trim();
+                        if matches!(val_trimmed, "|" | ">" | "|-" | ">-") {
+                            let mut parts = Vec::new();
+                            i += 1;
+                            while i < lines.len()
+                                && (lines[i].starts_with([' ', '\t']) || lines[i].trim().is_empty())
+                            {
+                                let t = lines[i].trim();
+                                if !t.is_empty() {
+                                    parts.push(t);
+                                }
+                                i += 1;
+                            }
+                            let joined = parts.join(" ");
+                            if !joined.is_empty() {
+                                if key == "name" {
+                                    name = joined;
+                                } else if key == "description" {
+                                    desc = joined;
+                                }
+                            }
+                            continue;
+                        }
+                        let cleaned = val_trimmed.trim_matches('"').trim_matches('\'').to_string();
+                        if !cleaned.is_empty() {
+                            if key == "name" {
+                                name = cleaned;
+                            } else if key == "description" {
+                                desc = cleaned;
+                            }
+                        }
                     }
                 }
+                i += 1;
             }
             if desc.is_empty() {
                 let body = &after_start[end_idx + 4..];
@@ -876,7 +915,7 @@ fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
                     .unwrap_or("")
                     .to_string();
             }
-            return (name, truncate_chars(&desc, 220));
+            return (name, desc);
         }
     }
     desc = normalized
@@ -885,7 +924,7 @@ fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {
         .find(|l| !l.is_empty() && !l.starts_with('#'))
         .unwrap_or("")
         .to_string();
-    (name, truncate_chars(&desc, 220))
+    (name, desc)
 }
 
 fn collect_skills_from_root(
@@ -893,16 +932,13 @@ fn collect_skills_from_root(
     scope: &str,
     seen: &mut std::collections::HashSet<String>,
     out_skills: &mut Vec<CustomizationSkillItem>,
-    skills_tokens: &mut usize,
 ) {
     let Ok(entries) = fs::read_dir(skills_dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_dir() {
-            continue;
-        }
+    let mut subdirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subdirs.sort();
+    for p in subdirs {
         let skill_md = p.join("SKILL.md");
         if !skill_md.is_file() {
             continue;
@@ -914,17 +950,19 @@ fn collect_skills_from_root(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("skill");
-        let (name, description) = parse_skill_frontmatter(&raw, fallback_name);
+        let (name, full_desc) = parse_skill_frontmatter(&raw, fallback_name);
         if !seen.insert(name.to_ascii_lowercase()) {
             continue;
         }
-        let est = (raw.len() + 3) / 4;
-        *skills_tokens += est;
+        // Antigravity injects only the manifest index line into the system prompt, not the SKILL.md body
+        let manifest_line = format!("- {name} ({}): {full_desc}\n", skill_md.display());
+        let est = estimate_antigravity_tokens(manifest_line.len());
         out_skills.push(CustomizationSkillItem {
             name,
-            description,
+            description: truncate_chars(&full_desc, 220),
             scope: scope.to_string(),
             estimated_tokens: est,
+            excluded: false,
         });
     }
 }
@@ -944,71 +982,19 @@ pub fn scan_customizations(
     }
 
     let mut rules_tokens: usize = 0;
-    let mut skills_tokens: usize = 0;
-    let mut mcp_tokens: usize = 0;
     let mut rules = Vec::new();
     let mut skills = Vec::new();
     let mut plugins = Vec::new();
+    let mut enabled_plugins = Vec::new();
+    let mut disabled_plugins = std::collections::HashSet::<String>::new();
     let mut seen_skills = std::collections::HashSet::<String>::new();
     let mut seen_rules = std::collections::HashSet::<String>::new();
     let mut seen_plugins = std::collections::HashSet::<String>::new();
+    let mut seen_mcp_servers = std::collections::HashSet::<String>::new();
+    let mut mcp_index_blocks = Vec::new();
 
+    // First discover plugin states so MCP index and plugin skills reflect enabled plugins accurately
     for dir in gemini_dirs {
-        let agents_md = dir.join("AGENTS.md");
-        if agents_md.is_file() && seen_rules.insert("user_global".to_string()) {
-            if let Ok(text) = fs::read_to_string(&agents_md) {
-                let est = (text.len() + 3) / 4;
-                rules_tokens += est;
-                let preview = text
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("AGENTS.md workspace instructions");
-                rules.push(CustomizationRuleItem {
-                    name: "user_global".to_string(),
-                    scope: "Global".to_string(),
-                    preview: truncate_chars(preview, 180),
-                    estimated_tokens: est,
-                });
-            }
-        }
-
-        collect_skills_from_root(
-            &dir.join("config").join("skills"),
-            "Global",
-            &mut seen_skills,
-            &mut skills,
-            &mut skills_tokens,
-        );
-        collect_skills_from_root(
-            &dir.join("antigravity").join("builtin").join("skills"),
-            "Built-in",
-            &mut seen_skills,
-            &mut skills,
-            &mut skills_tokens,
-        );
-
-        let mcp_cfg = dir.join("config").join("mcp_config.json");
-        if let Ok(meta) = fs::metadata(&mcp_cfg) {
-            mcp_tokens += ((meta.len() as usize) + 3) / 4;
-        }
-        let mcp_dir = dir.join("antigravity").join("mcp");
-        if let Ok(servers) = fs::read_dir(&mcp_dir) {
-            for srv in servers.flatten() {
-                if srv.path().is_dir() {
-                    if let Ok(files) = fs::read_dir(srv.path()) {
-                        for f in files.flatten() {
-                            if let Ok(m) = fs::metadata(f.path()) {
-                                if m.is_file() {
-                                    mcp_tokens += ((m.len() as usize) + 3) / 4;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         let cfg_path = dir.join("config").join("config.json");
         if let Ok(bytes) = fs::read(&cfg_path) {
             if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
@@ -1021,6 +1007,11 @@ pub fn scan_customizations(
                             .get("enabled")
                             .and_then(Value::as_bool)
                             .unwrap_or(true);
+                        if enabled {
+                            enabled_plugins.push(name.clone());
+                        } else {
+                            disabled_plugins.insert(name.to_ascii_lowercase());
+                        }
                         let version = obj
                             .get("installedFrom")
                             .and_then(|f| f.get("version"))
@@ -1061,6 +1052,115 @@ pub fn scan_customizations(
             }
         }
     }
+    enabled_plugins.sort_by_key(|a| a.to_ascii_lowercase());
+
+    for dir in gemini_dirs {
+        let agents_md = dir.join("AGENTS.md");
+        if agents_md.is_file() && seen_rules.insert("user_global".to_string()) {
+            if let Ok(text) = fs::read_to_string(&agents_md) {
+                let est = estimate_antigravity_tokens(text.len());
+                rules_tokens += est;
+                let preview = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("AGENTS.md workspace instructions");
+                rules.push(CustomizationRuleItem {
+                    name: "user_global".to_string(),
+                    scope: "Global".to_string(),
+                    preview: truncate_chars(preview, 180),
+                    estimated_tokens: est,
+                });
+            }
+        }
+
+        collect_skills_from_root(
+            &dir.join("config").join("skills"),
+            "Global",
+            &mut seen_skills,
+            &mut skills,
+        );
+        let builtin_app = dir.join("antigravity").join("builtin").join("skills");
+        let builtin_cli = dir.join("antigravity-cli").join("builtin").join("skills");
+        if builtin_app.is_dir() {
+            collect_skills_from_root(&builtin_app, "Built-in", &mut seen_skills, &mut skills);
+        } else {
+            collect_skills_from_root(&builtin_cli, "Built-in", &mut seen_skills, &mut skills);
+        }
+        for pname in &enabled_plugins {
+            collect_skills_from_root(
+                &dir.join("config").join("plugins").join(pname).join("skills"),
+                "Plugin",
+                &mut seen_skills,
+                &mut skills,
+            );
+        }
+
+        // Antigravity injects `# <server>\nLazy:\n<tool_name>` indexes rather than raw .json tool schemas
+        let cli_mcp_dir = dir.join("antigravity-cli").join("mcp");
+        let app_mcp_dir = dir.join("antigravity").join("mcp");
+        let mcp_dir = if cli_mcp_dir.is_dir() {
+            cli_mcp_dir
+        } else {
+            app_mcp_dir
+        };
+        if let Ok(servers) = fs::read_dir(&mcp_dir) {
+            let mut srv_paths: Vec<PathBuf> = servers
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            srv_paths.sort();
+            for srv_path in srv_paths {
+                let Some(srv_name) = srv_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let srv_lower = srv_name.to_ascii_lowercase();
+                let is_disabled = disabled_plugins.iter().any(|dp| {
+                    srv_lower == *dp || srv_lower.starts_with(&format!("{dp}_"))
+                });
+                if is_disabled || !seen_mcp_servers.insert(srv_lower) {
+                    continue;
+                }
+                if let Ok(files) = fs::read_dir(&srv_path) {
+                    let mut tools: Vec<String> = files
+                        .flatten()
+                        .filter_map(|f| {
+                            let name = f.file_name().to_string_lossy().to_string();
+                            name.strip_suffix(".json").map(ToString::to_string)
+                        })
+                        .collect();
+                    tools.sort();
+                    if !tools.is_empty() {
+                        mcp_index_blocks.push(format!("# {srv_name}\nLazy:\n{}", tools.join("\n")));
+                    }
+                }
+            }
+        }
+    }
+
+    let mcp_tokens = if mcp_index_blocks.is_empty() {
+        0
+    } else {
+        estimate_antigravity_tokens(mcp_index_blocks.join("\n").len())
+    };
+    let token_budget: usize = 20_000;
+    let avail_skills_budget = token_budget.saturating_sub(mcp_tokens);
+    let mut by_size: Vec<usize> = (0..skills.len()).collect();
+    by_size.sort_by(|&a, &b| {
+        skills[a]
+            .estimated_tokens
+            .cmp(&skills[b].estimated_tokens)
+            .then_with(|| skills[a].name.to_ascii_lowercase().cmp(&skills[b].name.to_ascii_lowercase()))
+    });
+    let mut skills_tokens: usize = 0;
+    for idx in by_size {
+        if skills_tokens + skills[idx].estimated_tokens <= avail_skills_budget {
+            skills_tokens += skills[idx].estimated_tokens;
+        } else {
+            skills[idx].excluded = true;
+        }
+    }
 
     skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -1069,7 +1169,7 @@ pub fn scan_customizations(
         rules_tokens,
         skills_tokens,
         mcp_tokens,
-        token_budget: 20_000,
+        token_budget,
         skills,
         rules,
         plugins,
@@ -1585,9 +1685,19 @@ mod tests {
         std::fs::create_dir_all(&logs_dir).unwrap();
 
         std::fs::write(gemini.join("AGENTS.md"), "# Global Rules\nAlways test.").unwrap();
+        let large_body = "Detailed body line.\n".repeat(5500);
         std::fs::write(
             skill_dir.join("SKILL.md"),
-            "---\nname: code-humanizer\ndescription: Clean structural refactors.\n---\nBody",
+            format!("---\nname: code-humanizer\ndescription: >\n  Clean structural\n  refactors.\n---\n{large_body}"),
+        )
+        .unwrap();
+        // Add an overflow skill with a massive frontmatter description to test budget exclusion
+        let overflow_skill_dir = cfg.join("skills").join("huge-overflow");
+        std::fs::create_dir_all(&overflow_skill_dir).unwrap();
+        let huge_desc = "token ".repeat(11_000);
+        std::fs::write(
+            overflow_skill_dir.join("SKILL.md"),
+            format!("---\nname: huge-overflow\ndescription: {huge_desc}\n---\nBody"),
         )
         .unwrap();
         std::fs::write(
@@ -1615,8 +1725,14 @@ mod tests {
         assert_eq!(analytics.models[0].model, "gemini-4-carbon-high");
 
         let custom = scan_customizations(std::slice::from_ref(&gemini), true);
-        assert_eq!(custom.skills.len(), 1);
-        assert_eq!(custom.skills[0].name, "code-humanizer");
+        assert_eq!(custom.skills.len(), 2);
+        let ch = custom.skills.iter().find(|s| s.name == "code-humanizer").unwrap();
+        assert!(!ch.excluded);
+        assert!(ch.estimated_tokens < 200, "body size must not inflate manifest tokens: {}", ch.estimated_tokens);
+        assert_eq!(ch.description, "Clean structural refactors.");
+        let ov = custom.skills.iter().find(|s| s.name == "huge-overflow").unwrap();
+        assert!(ov.excluded);
+        assert!(custom.skills_tokens + custom.mcp_tokens <= 20_000);
         assert_eq!(custom.rules.len(), 1);
         assert_eq!(custom.plugins.len(), 1);
         assert_eq!(custom.plugins[0].name, "context7");

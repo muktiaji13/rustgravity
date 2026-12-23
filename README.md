@@ -13,7 +13,7 @@ Built with **Rust + Tauri v2** and a zero-framework Vanilla TypeScript dark matt
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.0**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**RAM Comparison**](#ram--resource-comparison) · [**Features**](#features) · [**Install**](#download--install) · [**FAQ**](#faq)
+[**Website**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.1**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**RAM Comparison**](#ram--resource-comparison) · [**Features**](#features) · [**Install**](#download--install) · [**FAQ**](#faq)
 
 <br/>
 
@@ -73,33 +73,33 @@ The result is a fast, crisp **Antigravity CLI** desktop experience designed to s
 
 ## Download & Install
 
-Prebuilt cross-platform installers for **Linux** and **Windows** are published on the [GitHub Releases page](https://github.com/muktiaji13/rustgravity/releases/latest) (latest: **`v0.2.0`**):
+Prebuilt cross-platform installers for **Linux** and **Windows** are published on the [GitHub Releases page](https://github.com/muktiaji13/rustgravity/releases/latest) (latest: **`v0.2.1`**):
 
 | Platform | Package | Download | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.0_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_amd64.deb) | 4.3 MB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.0_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_amd64.AppImage) | 80.4 MB |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.0-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/rustgravity-0.2.0-linux-x86_64.tar.gz) | 5.5 MB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` installer | [`RustGravity_0.2.0_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_x64-setup.exe) | 3.4 MB |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.0_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/RustGravity_0.2.0_x64_en-US.msi) | 4.9 MB |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.0/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.1_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/RustGravity_0.2.1_amd64.deb) | ~6.3 MB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.1_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/RustGravity_0.2.1_amd64.AppImage) | ~84.4 MB |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.1-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/rustgravity-0.2.1-linux-x86_64.tar.gz) | ~6.0 MB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` installer | [`RustGravity_0.2.1_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/RustGravity_0.2.1_x64-setup.exe) | ~3.7 MB |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.1_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/RustGravity_0.2.1_x64_en-US.msi) | ~5.4 MB |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.1/SHA256SUMS.txt) | < 1 KB |
 
 ### Quick Install
 
 **Debian / Ubuntu:**
 ```bash
-sudo apt install ./RustGravity_0.2.0_amd64.deb
+sudo apt install ./RustGravity_0.2.1_amd64.deb
 rustgravity
 ```
 
 **Linux AppImage:**
 ```bash
-chmod +x RustGravity_0.2.0_amd64.AppImage
-./RustGravity_0.2.0_amd64.AppImage
+chmod +x RustGravity_0.2.1_amd64.AppImage
+./RustGravity_0.2.1_amd64.AppImage
 ```
 
 **Windows 10 / 11:**
-Download and run `RustGravity_0.2.0_x64-setup.exe` or `RustGravity_0.2.0_x64_en-US.msi`.
+Download and run `RustGravity_0.2.1_x64-setup.exe` or `RustGravity_0.2.1_x64_en-US.msi`.
 
 ---
 

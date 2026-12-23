@@ -40,11 +40,36 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: "/clear", desc: "Start a fresh conversation in this project" },
 ];
 
-export const MODE_OPTIONS: Array<{ value: ExecutionMode; label: string }> = [
-  { value: "request-review", label: "Request Review" },
-  { value: "accept-edits", label: "Accept Edits" },
-  { value: "plan", label: "Plan" },
-  { value: "turbo", label: "Turbo" },
+export const MODE_OPTIONS: Array<{
+  value: ExecutionMode;
+  label: string;
+  desc: string;
+  icon: keyof typeof ICONS;
+}> = [
+  {
+    value: "request-review",
+    label: "Request Review",
+    desc: "Every command requires approval.",
+    icon: "eye",
+  },
+  {
+    value: "accept-edits",
+    label: "Accept Edits",
+    desc: "Ask before sensitive operations.",
+    icon: "lock",
+  },
+  {
+    value: "plan",
+    label: "Plan",
+    desc: "Write an implementation plan before editing.",
+    icon: "layers",
+  },
+  {
+    value: "turbo",
+    label: "Turbo",
+    desc: "Run all commands without restrictions.",
+    icon: "zap",
+  },
 ];
 
 export function formatEffortLabel(effort: string | null): string {
@@ -531,12 +556,16 @@ export function renderComposerHtml(
   popoverHtml: string,
   modelMenu: ModelMenuState = { open: false, activeSubmenu: null },
   usageBusy = false,
+  modeMenuOpen = false,
+  contextMenuOpen = false,
 ): string {
   const activeConv = state.conversations.find(
     (c) => c.local_id === state.activeConversationId,
   );
   const currentModel = activeConv?.model || state.settings.default_model;
   const currentMode = activeConv?.mode || state.settings.default_mode;
+  const activeModeOpt =
+    MODE_OPTIONS.find((opt) => opt.value === currentMode) ?? MODE_OPTIONS[0];
   const isBusy = activeConv
     ? Boolean(state.inFlightByConv[activeConv.local_id])
     : false;
@@ -567,6 +596,58 @@ export function renderComposerHtml(
     return `<option value="${opt.value}"${selected}>${escapeHtml(opt.label)}</option>`;
   }).join("");
 
+  const modeMenuHtml = modeMenuOpen
+    ? `
+      <div class="rg-mode-menu" role="menu" aria-label="Execution Mode">
+        <div class="rg-model-menu-header">This Conversation</div>
+        ${MODE_OPTIONS.map((opt) => {
+          const isExact = opt.value === currentMode;
+          const isGlobalDefault = opt.value === state.settings.default_mode;
+          return `
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked="${isExact}"
+              class="rg-mode-menu-item${isExact ? " is-selected" : ""}"
+              data-action="pick-composer-mode"
+              data-mode-value="${opt.value}"
+            >
+              <span class="rg-mode-item-icon">${ICONS[opt.icon]}</span>
+              <span class="rg-mode-item-body">
+                <span class="rg-mode-item-title-row">
+                  <span class="rg-mode-item-title">${escapeHtml(opt.label)}</span>
+                  ${isGlobalDefault ? `<span class="rg-mode-default-pill">Default</span>` : ""}
+                </span>
+                <span class="rg-mode-item-desc">${escapeHtml(opt.desc)}</span>
+              </span>
+              <span class="rg-model-check">${isExact ? ICONS.check : ""}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    `
+    : "";
+
+  const contextMenuHtml = contextMenuOpen
+    ? `
+      <div class="rg-context-menu" role="menu" aria-label="Add Context">
+        <div class="rg-model-menu-header">Add Context</div>
+        <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-files">
+          <span class="rg-model-item-main">${ICONS.fileText}<span>Files</span></span>
+        </button>
+        <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-folder">
+          <span class="rg-model-item-main">${ICONS.folder}<span>Folder</span></span>
+        </button>
+        <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-mentions">
+          <span class="rg-model-item-main">${ICONS.atSign}<span>Mentions</span></span>
+        </button>
+        <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-actions">
+          <span class="rg-model-item-main">${ICONS.zap}<span>Actions</span></span>
+        </button>
+      </div>
+    `
+    : "";
+
   const placeholder =
     state.settings.send_key === "ctrl-enter"
       ? "Ask Antigravity anything... (@ file, / command, Ctrl+Enter to send)"
@@ -587,12 +668,37 @@ export function renderComposerHtml(
         >${escapeHtml(draftText)}</textarea>
         <div class="rg-composer-controls">
           <div class="rg-composer-left">
-            <button type="button" class="rg-icon-btn" data-action="attach-file" title="Attach file reference">${ICONS.plus}</button>
+            <div class="rg-context-picker" id="composer-context-slot">
+              <button
+                type="button"
+                class="rg-icon-btn${contextMenuOpen ? " is-open" : ""}"
+                data-action="toggle-context-menu"
+                aria-haspopup="menu"
+                aria-expanded="${contextMenuOpen}"
+                title="Add Context"
+              >${ICONS.plus}</button>
+              ${contextMenuHtml}
+            </div>
             <div id="composer-model-slot">${renderModelPickerHtml(state, currentModel, modelMenu, usageBusy)}</div>
           </div>
           <div class="rg-composer-right">
-            <span style="color:var(--text-muted);display:inline-flex;align-items:center" title="Permission Policy">${ICONS.shield}</span>
-            <select id="composer-mode-select" class="rg-select-pill" title="Execution & Permission Mode">
+            <div class="rg-mode-picker" id="composer-mode-slot">
+              <button
+                type="button"
+                id="composer-mode-trigger"
+                class="rg-mode-pill${modeMenuOpen ? " is-open" : ""}"
+                data-action="toggle-mode-menu"
+                aria-haspopup="menu"
+                aria-expanded="${modeMenuOpen}"
+                title="Execution & Permission Mode"
+              >
+                <span class="rg-mode-pill-icon">${ICONS.shield}</span>
+                <span>${escapeHtml(activeModeOpt.label)}</span>
+                ${ICONS.chevronDown}
+              </button>
+              ${modeMenuHtml}
+            </div>
+            <select id="composer-mode-select" style="display:none" aria-hidden="true" tabindex="-1">
               ${modeSelectHtml}
             </select>
             <button

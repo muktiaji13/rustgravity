@@ -53,6 +53,7 @@ export interface AppState {
   dismissedDenialTurns: Record<string, boolean>;
   sidebarCollapsed: boolean;
   settingsOpen: boolean;
+  remoteQrModalOpen: boolean;
   settingsTab: SettingsTab;
   selectedSettingsProjectId: string | null;
   shortcutsQuery: string;
@@ -120,6 +121,7 @@ export function createInitialState(): AppState {
       authenticated: true,
       account_email: null,
       detected_name: null,
+      avatar_url: null,
       plan_label: null,
     },
     remoteStatus: null,
@@ -134,6 +136,7 @@ export function createInitialState(): AppState {
     dismissedDenialTurns: {},
     sidebarCollapsed: false,
     settingsOpen: false,
+    remoteQrModalOpen: false,
     settingsTab: "general",
     selectedSettingsProjectId: null,
     shortcutsQuery: "",

@@ -67,6 +67,7 @@ export interface ApiClient {
   ): Promise<GitDiffSummary>;
   refreshModels(): Promise<ModelEntry[]>;
   remoteControl(action: "status" | "start" | "stop"): Promise<RemoteControlStatus>;
+  setRemoteDeviceName?(name: string): Promise<RemoteControlStatus>;
   refreshUsageSnapshot?(): Promise<QuotaSnapshot>;
   getUsage(): Promise<string>;
   conversationsMaintenance(action: "list" | "compact"): Promise<string>;
@@ -184,6 +185,8 @@ export function createTauriApiClient(): ApiClient {
     refreshModels: () => invoke<ModelEntry[]>("refresh_models_cmd"),
     remoteControl: (action) =>
       invoke<RemoteControlStatus>("remote_control_cmd", { action }),
+    setRemoteDeviceName: (name) =>
+      invoke<RemoteControlStatus>("set_remote_device_name_cmd", { name }),
     refreshUsageSnapshot: () =>
       invoke<QuotaSnapshot>("refresh_usage_snapshot_cmd"),
     getUsage: () => invoke<string>("get_usage_cmd"),

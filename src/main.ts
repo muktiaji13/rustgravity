@@ -43,6 +43,7 @@ import { renderRightPanelHtml } from "./ui/right_panel";
 import {
   type SettingsAuxOutput,
   renderSettingsModalHtml,
+  resolveRemoteControlUrl,
 } from "./ui/settings_modal";
 import { renderSidebarHtml } from "./ui/sidebar";
 import {
@@ -69,6 +70,8 @@ export async function mountApp(
   let draftText = "";
   let popover: PopoverState = { kind: "none" };
   const modelMenu: ModelMenuState = { open: false, activeSubmenu: null };
+  let modeMenuOpen = false;
+  let contextMenuOpen = false;
   let diffFileFilter: string | null = null;
   let disposed = false;
   let selectSeq = 0;
@@ -83,6 +86,9 @@ export async function mountApp(
     usageLoading: false,
     maintenanceText: "",
     accountStatusText: "",
+    remoteUrlCopied: false,
+    remoteError: "",
+    remoteStatusText: "",
   };
   const authUi: AuthBannerUiState = {
     loginUrl: null,
@@ -186,7 +192,7 @@ export async function mountApp(
         <div id="sidebar-slot" class="rg-sidebar-slot">${renderSidebarHtml(state, collapsedProjects)}</div>
         <main class="rg-center">
           <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi)}</div>
-          <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy)}</div>
+          <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy, modeMenuOpen, contextMenuOpen)}</div>
         </main>
         <div id="diff-drawer-slot">${renderRightPanelHtml(state, diffFileFilter)}</div>
       </div>
@@ -254,6 +260,40 @@ export async function mountApp(
     );
   }
 
+  function refreshComposerMenusOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#composer-slot");
+    if (!slot) {
+      renderFullShell();
+      return;
+    }
+    const activeEl = document.activeElement;
+    const wasComposerFocused = activeEl?.id === "composer-input";
+    const selStart = wasComposerFocused
+      ? (activeEl as HTMLTextAreaElement).selectionStart
+      : null;
+    const selEnd = wasComposerFocused
+      ? (activeEl as HTMLTextAreaElement).selectionEnd
+      : null;
+    slot.innerHTML = renderComposerHtml(
+      state,
+      draftText,
+      renderPopoverHtml(),
+      modelMenu,
+      usageRefreshBusy,
+      modeMenuOpen,
+      contextMenuOpen,
+    );
+    if (wasComposerFocused) {
+      const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
+      if (inp) {
+        inp.focus();
+        if (selStart !== null && selEnd !== null) {
+          inp.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
+  }
+
   function refreshSidebarOnly(): void {
     const slot = root.querySelector<HTMLElement>("#sidebar-slot");
     if (!slot) {
@@ -303,18 +343,24 @@ export async function mountApp(
     }
   }
 
-  function refreshSettingsOnly(): void {
+  function refreshSettingsOnly(resetScroll = false): void {
     const slot = root.querySelector<HTMLElement>("#settings-modal-slot");
     if (!slot) {
       renderFullShell();
       return;
     }
+    const prevBodyScroll = resetScroll
+      ? 0
+      : (root.querySelector<HTMLElement>("#settings-modal-body")?.scrollTop ?? 0);
+    const prevNavScroll =
+      root.querySelector<HTMLElement>(".rg-modal-nav-scroll")?.scrollTop ?? 0;
+
     const activeEl = document.activeElement as HTMLInputElement | null;
     const focusId = activeEl?.id || "";
     const keepFocus = [
       "settings-shortcuts-search",
       "settings-skills-search",
-      "settings-profile-name",
+      "settings-remote-device-name",
       "settings-browser-domains",
       "settings-agy-path",
       "agy-login-code-input",
@@ -330,6 +376,15 @@ export async function mountApp(
         : null;
 
     slot.innerHTML = renderSettingsModalHtml(state, settingsAux, authUi);
+
+    const nextBody = root.querySelector<HTMLElement>("#settings-modal-body");
+    if (nextBody) {
+      nextBody.scrollTop = prevBodyScroll;
+    }
+    const nextNav = root.querySelector<HTMLElement>(".rg-modal-nav-scroll");
+    if (nextNav) {
+      nextNav.scrollTop = prevNavScroll;
+    }
 
     if (keepFocus) {
       const nextEl = root.querySelector<HTMLInputElement>(`#${focusId}`);
@@ -1254,6 +1309,9 @@ export async function mountApp(
         if (!disposed) {
           state = { ...state, agyHealth: health };
           refreshChatAreaOnly();
+          if (state.settingsOpen) {
+            refreshSettingsOnly();
+          }
         }
       }
       const liveModels = await client.refreshModels();
@@ -1345,8 +1403,8 @@ export async function mountApp(
       "data-settings-tab",
     ) as SettingsTab | null;
     if (tabAttr) {
-      state = { ...state, settingsTab: tabAttr };
-      refreshSettingsOnly();
+      state = { ...state, settingsTab: tabAttr, remoteQrModalOpen: false };
+      refreshSettingsOnly(true);
       if (tabAttr === "models") {
         if (!state.usageSnapshot) {
           void refreshUsageInBackground();
@@ -1423,7 +1481,24 @@ export async function mountApp(
         }
         case "close-settings":
         case "backdrop-close": {
-          state = { ...state, settingsOpen: false };
+          state = { ...state, settingsOpen: false, remoteQrModalOpen: false };
+          refreshSettingsOnly();
+          break;
+        }
+        case "open-remote-qr-modal": {
+          settingsAux.remoteUrlCopied = false;
+          state = { ...state, remoteQrModalOpen: true };
+          refreshSettingsOnly();
+          break;
+        }
+        case "close-remote-qr-modal": {
+          if (
+            target.classList.contains("rg-qr-modal-backdrop") &&
+            e.target !== target
+          ) {
+            break;
+          }
+          state = { ...state, remoteQrModalOpen: false };
           refreshSettingsOnly();
           break;
         }
@@ -1669,7 +1744,21 @@ export async function mountApp(
           }
           break;
         }
+        case "toggle-context-menu": {
+          e.stopPropagation();
+          contextMenuOpen = !contextMenuOpen;
+          if (contextMenuOpen) {
+            modeMenuOpen = false;
+            modelMenu.open = false;
+            modelMenu.activeSubmenu = null;
+          }
+          refreshComposerMenusOnly();
+          break;
+        }
+        case "context-add-files":
         case "attach-file": {
+          e.stopPropagation();
+          contextMenuOpen = false;
           const activeConv = state.conversations.find(
             (c) => c.local_id === state.activeConversationId,
           );
@@ -1684,8 +1773,83 @@ export async function mountApp(
           );
           if (filePath) {
             draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${filePath} `;
-            renderFullShell(true);
           }
+          renderFullShell(true);
+          break;
+        }
+        case "context-add-folder": {
+          e.stopPropagation();
+          contextMenuOpen = false;
+          const folderPath = await client.pickProjectFolderDialog();
+          if (folderPath) {
+            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${folderPath} `;
+          }
+          renderFullShell(true);
+          break;
+        }
+        case "context-add-mentions": {
+          e.stopPropagation();
+          contextMenuOpen = false;
+          const needsSpace =
+            draftText.length > 0 && !/\s$/.test(draftText) && !draftText.endsWith("@");
+          if (!draftText.endsWith("@")) {
+            draftText = `${draftText}${needsSpace ? " " : ""}@`;
+          }
+          const activeConv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          const projId = activeConv ? activeConv.project_id : state.activeProjectId;
+          if (projId) {
+            try {
+              const files = await client.listProjectFiles(projId, "", 15);
+              popover = {
+                kind: "files",
+                atIndex: draftText.lastIndexOf("@"),
+                files,
+              };
+            } catch {
+              popover = { kind: "none" };
+            }
+          }
+          renderFullShell(true);
+          break;
+        }
+        case "context-add-actions": {
+          e.stopPropagation();
+          contextMenuOpen = false;
+          if (!draftText.startsWith("/")) {
+            draftText = "/";
+          }
+          popover = { kind: "slash", items: SLASH_COMMANDS };
+          renderFullShell(true);
+          break;
+        }
+        case "toggle-mode-menu": {
+          e.stopPropagation();
+          modeMenuOpen = !modeMenuOpen;
+          if (modeMenuOpen) {
+            contextMenuOpen = false;
+            modelMenu.open = false;
+            modelMenu.activeSubmenu = null;
+          }
+          refreshComposerMenusOnly();
+          break;
+        }
+        case "pick-composer-mode": {
+          e.stopPropagation();
+          const chosenMode = target.getAttribute("data-mode-value") as
+            | ExecutionMode
+            | null;
+          if (!chosenMode) break;
+          modeMenuOpen = false;
+          const activeConv = state.conversations.find(
+            (c) => c.local_id === state.activeConversationId,
+          );
+          const chosenModel = activeConv?.model || state.settings.default_model;
+          const chosenEffort =
+            activeConv?.effort || state.settings.default_effort;
+          await applyComposerConfig(chosenModel, chosenEffort, chosenMode);
+          refreshComposerMenusOnly();
           break;
         }
         case "pick-slash": {
@@ -2178,8 +2342,37 @@ export async function mountApp(
           break;
         }
         case "copy-remote-url": {
+          const remoteUrl = resolveRemoteControlUrl(state);
           if (navigator.clipboard) {
-            await navigator.clipboard.writeText("https://antigravity.google.com");
+            await navigator.clipboard.writeText(remoteUrl);
+          }
+          settingsAux.remoteUrlCopied = true;
+          refreshSettingsOnly();
+          break;
+        }
+        case "save-remote-device-name": {
+          const inp = root.querySelector<HTMLInputElement>(
+            "#settings-remote-device-name",
+          );
+          const desired = inp?.value.trim() || "";
+          if (!client.setRemoteDeviceName) break;
+          settingsAux.remoteError = "";
+          settingsAux.remoteStatusText = "Saving device name...";
+          refreshSettingsOnly();
+          try {
+            const res = await client.setRemoteDeviceName(desired);
+            if (!disposed) {
+              state = { ...state, remoteStatus: res };
+              settingsAux.remoteStatusText = `Device name saved: ${res.instance_name || desired}`;
+              refreshSettingsOnly();
+            }
+          } catch (err) {
+            if (!disposed) {
+              settingsAux.remoteError =
+                err instanceof Error ? err.message : String(err);
+              settingsAux.remoteStatusText = "";
+              refreshSettingsOnly();
+            }
           }
           break;
         }
@@ -2314,18 +2507,6 @@ export async function mountApp(
           }
           break;
         }
-        case "save-profile-name": {
-          const inp = root.querySelector<HTMLInputElement>(
-            "#settings-profile-name",
-          );
-          await saveAndApplySettings({
-            ...state.settings,
-            profile_display_name: inp?.value.trim() || "",
-          });
-          settingsAux.accountStatusText = "Profile display name updated.";
-          refreshSettingsOnly();
-          break;
-        }
         case "toggle-telemetry": {
           await saveAndApplySettings({
             ...state.settings,
@@ -2399,15 +2580,19 @@ export async function mountApp(
             | "status"
             | "start"
             | "stop";
+          settingsAux.remoteError = "";
+          settingsAux.remoteStatusText = "";
           try {
             const res = await client.remoteControl(op);
             state = { ...state, remoteStatus: res };
           } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            settingsAux.remoteError = msg;
             state = {
               ...state,
               remoteStatus: {
                 running: false,
-                raw_output: err instanceof Error ? err.message : String(err),
+                raw_output: msg,
               },
             };
           }
@@ -2744,6 +2929,12 @@ export async function mountApp(
           refreshModelMenuSlot();
           return;
         }
+        if (modeMenuOpen || contextMenuOpen) {
+          modeMenuOpen = false;
+          contextMenuOpen = false;
+          refreshComposerMenusOnly();
+          return;
+        }
         if (state.convMenuOpen) {
           state = { ...state, convMenuOpen: false };
           refreshConvMoreMenuOnly();
@@ -2752,6 +2943,11 @@ export async function mountApp(
         if (popover.kind !== "none") {
           popover = { kind: "none" };
           refreshPopoverSlot();
+          return;
+        }
+        if (state.remoteQrModalOpen) {
+          state = { ...state, remoteQrModalOpen: false };
+          refreshSettingsOnly();
           return;
         }
         if (state.settingsOpen) {
@@ -2880,6 +3076,13 @@ export async function mountApp(
       }
 
       const active = document.activeElement;
+      if (active && active.id === "settings-remote-device-name" && e.key === "Enter") {
+        e.preventDefault();
+        root
+          .querySelector<HTMLButtonElement>("[data-action='save-remote-device-name']")
+          ?.click();
+        return;
+      }
       if (active && active.id === "agy-login-code-input" && e.key === "Enter") {
         e.preventDefault();
         root
@@ -2966,6 +3169,18 @@ export async function mountApp(
       modelMenu.open = false;
       modelMenu.activeSubmenu = null;
       refreshModelMenuSlot();
+    }
+    if (
+      (modeMenuOpen && !rawTarget?.closest("#composer-mode-slot")) ||
+      (contextMenuOpen && !rawTarget?.closest("#composer-context-slot"))
+    ) {
+      if (modeMenuOpen && !rawTarget?.closest("#composer-mode-slot")) {
+        modeMenuOpen = false;
+      }
+      if (contextMenuOpen && !rawTarget?.closest("#composer-context-slot")) {
+        contextMenuOpen = false;
+      }
+      refreshComposerMenusOnly();
     }
     if (state.convMenuOpen && !rawTarget?.closest("#conv-more-menu-slot")) {
       state = { ...state, convMenuOpen: false };

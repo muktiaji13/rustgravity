@@ -114,6 +114,7 @@ export interface AgyHealth {
   authenticated?: boolean;
   account_email?: string | null;
   detected_name?: string | null;
+  avatar_url?: string | null;
   plan_label?: string | null;
 }
 
@@ -122,6 +123,8 @@ export interface RemoteControlStatus {
   raw_output: string;
   instance_name?: string | null;
   signed_in_email?: string | null;
+  remote_id?: string | null;
+  remote_url?: string | null;
 }
 
 export interface GitFileChange {
@@ -201,6 +204,7 @@ export interface CustomizationSkillItem {
   description: string;
   scope: string;
   estimated_tokens: number;
+  excluded?: boolean;
 }
 
 export interface CustomizationRuleItem {

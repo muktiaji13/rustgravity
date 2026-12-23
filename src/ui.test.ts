@@ -721,7 +721,8 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       install_hint: "",
       authenticated: true,
       account_email: "fikorahmadika@gmail.com",
-      detected_name: "Mukti",
+      detected_name: "Negeri Dongeng",
+      avatar_url: "data:image/png;base64,iVBORw0KGgo=",
       plan_label: "Google Antigravity (Google OAuth)",
     });
     client.remoteControl = vi.fn().mockResolvedValue({
@@ -827,14 +828,29 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     expect(root.textContent).toContain("Browser");
     expect(root.textContent).toContain("Conversations");
 
-    // Bottom-left clickable Profile card shows email & opens Account tab
+    // Bottom-left clickable Profile card shows Google name, avatar photo, and opens Account tab (without manual display name input)
     const accountCard = root.querySelector<HTMLButtonElement>(
       ".rg-modal-account-btn[data-settings-tab='account']",
     )!;
-    expect(accountCard.textContent).toContain("Mukti");
+    expect(accountCard.textContent).toContain("Negeri Dongeng");
     expect(accountCard.textContent).toContain("fikorahmadika@gmail.com");
+    expect(accountCard.querySelector("img.rg-profile-avatar-img")?.getAttribute("src")).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    // Pinned close button lives inside .rg-modal-main outside the scrollable #settings-modal-body
+    const closeBtn = root.querySelector<HTMLElement>(".rg-modal-main > .rg-modal-close");
+    expect(closeBtn).not.toBeNull();
+    expect(root.querySelector("#settings-modal-body .rg-modal-close")).toBeNull();
+
     accountCard.click();
+    expect(root.querySelector("#settings-profile-name")).toBeNull();
     expect(root.textContent).toContain("Your plan: Google Antigravity");
+    const bodyEl = root.querySelector<HTMLElement>("#settings-modal-body")!;
+    bodyEl.scrollTop = 180;
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-telemetry']")!.click();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>("#settings-modal-body")?.scrollTop).toBe(180);
+
     root.querySelector<HTMLButtonElement>("[data-action='logout-agy']")!.click();
     await Promise.resolve();
     expect(client.logoutAgy).toHaveBeenCalled();
@@ -991,5 +1007,151 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     await Promise.resolve();
     expect(root.querySelector(".rg-overview-floating")).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it("renders real Remote Control QR lightbox with AccountChooser URL, saves device name, shows excluded skills & composer popovers", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client } = createMockClient();
+
+    const fullRemoteUrl =
+      "https://accounts.google.com/AccountChooser?Email=fikorahmadika%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fr%2Fddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    client.probeAgyHealth = vi.fn().mockResolvedValue({
+      found: true,
+      binary_path: "/usr/bin/agy",
+      version: "1.6.0",
+      install_hint: "",
+      authenticated: true,
+      account_email: "fikorahmadika@gmail.com",
+      detected_name: "Negeri Dongeng",
+      avatar_url: "data:image/png;base64,iVBORw0KGgo=",
+      plan_label: "Google Antigravity (Google OAuth)",
+    });
+    client.remoteControl = vi.fn().mockResolvedValue({
+      running: true,
+      raw_output: "Daemon status: active",
+      instance_name: "mukti-radiant",
+      signed_in_email: "fikorahmadika@gmail.com",
+      remote_id: "ddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2",
+      remote_url: fullRemoteUrl,
+    });
+    client.setRemoteDeviceName = vi.fn().mockImplementation(async (name: string) => ({
+      running: true,
+      raw_output: "Daemon status: active",
+      instance_name: name,
+      signed_in_email: "fikorahmadika@gmail.com",
+      remote_id: "ddb23bf0-8b90-4e0b-a0dc-9e4952657081-v2",
+      remote_url: fullRemoteUrl,
+    }));
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules_tokens: 4639,
+      skills_tokens: 19680,
+      mcp_tokens: 11,
+      token_budget: 20000,
+      skills: [
+        {
+          name: "active-skill",
+          description: "Included manifest",
+          scope: "Global",
+          estimated_tokens: 120,
+          excluded: false,
+        },
+        {
+          name: "huge-skill",
+          description: "Overflowing manifest",
+          scope: "Global",
+          estimated_tokens: 1400,
+          excluded: true,
+        },
+      ],
+      rules: [
+        {
+          name: "user_global",
+          scope: "Global",
+          preview: "Operating policy",
+          estimated_tokens: 4639,
+        },
+      ],
+      plugins: [],
+    });
+
+    await mountApp(root, client);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Open Settings -> Application
+    root.querySelector<HTMLButtonElement>("[data-action='open-settings']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-settings-tab='application']")!.click();
+
+    const devInput = root.querySelector<HTMLInputElement>("#settings-remote-device-name")!;
+    expect(devInput.value).toBe("mukti-radiant");
+    devInput.value = "mukti-workstation";
+    root.querySelector<HTMLButtonElement>("[data-action='save-remote-device-name']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.setRemoteDeviceName).toHaveBeenCalledWith("mukti-workstation");
+    expect(
+      root.querySelector<HTMLInputElement>("#settings-remote-device-name")?.value,
+    ).toBe("mukti-workstation");
+
+    // Inline QR renders a real QR <path> and opens the centered lightbox modal
+    const qrBadge = root.querySelector<HTMLButtonElement>(".rg-qr-badge[data-action='open-remote-qr-modal']")!;
+    expect(qrBadge.querySelector("svg.rg-qr-svg path")).not.toBeNull();
+    qrBadge.click();
+
+    const qrCard = root.querySelector(".rg-qr-modal-card")!;
+    expect(qrCard).not.toBeNull();
+    expect(qrCard.textContent).toContain("Open in Remote Control");
+    expect(qrCard.textContent).toContain(fullRemoteUrl);
+    expect(qrCard.querySelector("svg.rg-qr-svg-large path")).not.toBeNull();
+
+    qrCard.querySelector<HTMLButtonElement>("[data-action='copy-remote-url']")!.click();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith(fullRemoteUrl);
+
+    // Escape closes QR lightbox without closing Settings
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(root.querySelector(".rg-qr-modal-card")).toBeNull();
+    expect(root.querySelector(".rg-modal")).not.toBeNull();
+
+    // Switch to Conversations -> verify breakdown rows and Excluded badge
+    root.querySelector<HTMLButtonElement>("[data-settings-tab='conversations']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.textContent).toContain("Rules (4,639 tokens)");
+    expect(root.textContent).toContain("Skills (19,680 tokens)");
+    expect(root.textContent).toContain("1 active, 1 excluded");
+    expect(root.textContent).toContain("Mcp Tools (11 tokens)");
+    expect(root.querySelector(".rg-status-pill.is-warn")?.textContent).toBe("Excluded");
+
+    // Close Settings and test Antigravity-style Composer Mode & Add Context popovers
+    root.querySelector<HTMLButtonElement>("[data-action='close-settings']")!.click();
+    root.querySelector<HTMLButtonElement>("#composer-mode-trigger")!.click();
+    expect(root.querySelector(".rg-mode-menu")?.textContent).toContain("This Conversation");
+    root
+      .querySelector<HTMLButtonElement>("[data-action='pick-composer-mode'][data-mode-value='turbo']")!
+      .click();
+    await Promise.resolve();
+    expect(client.updateConversationConfig).toHaveBeenCalledWith(
+      "conv-1",
+      "gemini-4-carbon-high",
+      "high",
+      "turbo",
+    );
+
+    root.querySelector<HTMLButtonElement>("[data-action='toggle-context-menu']")!.click();
+    const ctxMenu = root.querySelector(".rg-context-menu")!;
+    expect(ctxMenu.textContent).toContain("Add Context");
+    expect(ctxMenu.textContent).toContain("Files");
+    expect(ctxMenu.textContent).toContain("Mentions");
+    expect(ctxMenu.textContent).toContain("Actions");
+
+    expect(/[\u{1F300}-\u{1FAFF}]/u.test(root.textContent || "")).toBe(false);
   });
 });

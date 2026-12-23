@@ -481,7 +481,7 @@ impl Storage {
     }
 
     pub fn clear_ui_caches(&self) -> Result<(), String> {
-        for filename in ["models_cache.json", "usage_cache.json"] {
+        for filename in ["models_cache.json", "usage_cache.json", "google_profile_cache.json"] {
             let p = self.root.join(filename);
             if p.exists() {
                 fs::remove_file(&p)

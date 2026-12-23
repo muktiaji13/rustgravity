@@ -1,7 +1,8 @@
 use crate::agy_cli::{
-    check_agy_health, check_agy_health_fast, fetch_models, fetch_usage_snapshot,
-    load_cached_or_fallback_models, load_cached_usage, logout_agy, manage_remote_control,
-    run_conversations_maintenance, toggle_agy_plugin, AgyLoginManager, SleepInhibitorManager,
+    check_agy_health_fast, check_agy_health_with_cache, enrich_health_from_profile_cache,
+    fetch_models, fetch_usage_snapshot, load_cached_or_fallback_models, load_cached_usage,
+    logout_agy, manage_remote_control, run_conversations_maintenance, set_remote_device_name,
+    toggle_agy_plugin, AgyLoginManager, SleepInhibitorManager,
 };
 use crate::antigravity_sync::{
     compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
@@ -41,7 +42,8 @@ pub async fn get_bootstrap_state(ctx: State<'_, AppContext>) -> Result<Bootstrap
     ctx.sleep_inhibitor.apply(settings.prevent_sleep).await;
     let projects = ctx.storage.list_projects()?;
     let conversations = ctx.storage.list_conversations()?;
-    let agy_health = check_agy_health_fast(settings.agy_path.as_deref());
+    let mut agy_health = check_agy_health_fast(settings.agy_path.as_deref());
+    enrich_health_from_profile_cache(&mut agy_health, ctx.storage.root_dir());
     let models = load_cached_or_fallback_models(ctx.storage.root_dir());
     let cached_usage = load_cached_usage(ctx.storage.root_dir());
     Ok(BootstrapState {
@@ -85,9 +87,18 @@ pub async fn complete_agy_login_cmd(
     code: String,
 ) -> Result<AgyHealth, String> {
     let settings = ctx.storage.load_settings()?;
-    ctx.login
+    let mut health = ctx
+        .login
         .complete_no_browser(settings.agy_path.as_deref(), &code)
-        .await
+        .await?;
+    if health.authenticated {
+        health = check_agy_health_with_cache(
+            settings.agy_path.as_deref(),
+            Some(ctx.storage.root_dir()),
+        )
+        .await;
+    }
+    Ok(health)
 }
 
 #[tauri::command]
@@ -99,7 +110,11 @@ pub async fn cancel_agy_login_cmd(ctx: State<'_, AppContext>) -> Result<(), Stri
 #[tauri::command]
 pub async fn probe_agy_health_cmd(ctx: State<'_, AppContext>) -> Result<AgyHealth, String> {
     let settings = ctx.storage.load_settings()?;
-    Ok(check_agy_health(settings.agy_path.as_deref()).await)
+    Ok(check_agy_health_with_cache(
+        settings.agy_path.as_deref(),
+        Some(ctx.storage.root_dir()),
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -325,6 +340,15 @@ pub async fn remote_control_cmd(
 }
 
 #[tauri::command]
+pub async fn set_remote_device_name_cmd(
+    ctx: State<'_, AppContext>,
+    name: String,
+) -> Result<RemoteControlStatus, String> {
+    let settings = ctx.storage.load_settings()?;
+    set_remote_device_name(settings.agy_path.as_deref(), &name).await
+}
+
+#[tauri::command]
 pub async fn refresh_usage_snapshot_cmd(ctx: State<'_, AppContext>) -> Result<QuotaSnapshot, String> {
     let settings = ctx.storage.load_settings()?;
     fetch_usage_snapshot(settings.agy_path.as_deref(), ctx.storage.root_dir()).await
@@ -374,6 +398,7 @@ pub async fn conversations_maintenance_cmd(
 
 #[tauri::command]
 pub async fn logout_agy_cmd(ctx: State<'_, AppContext>) -> Result<AgyHealth, String> {
+    let _ = std::fs::remove_file(ctx.storage.root_dir().join("google_profile_cache.json"));
     let settings = ctx.storage.load_settings()?;
     logout_agy(settings.agy_path.as_deref()).await
 }

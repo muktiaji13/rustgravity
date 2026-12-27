@@ -523,7 +523,7 @@ pub fn load_brain_transcript_from_dirs(
                 .join("logs")
                 .join("transcript.jsonl");
             if let Ok(meta) = fs::metadata(&candidate) {
-                if meta.is_file() && meta.len() > 0 {
+                if meta.is_file() && (meta.len() > 0 || sub == "antigravity-cli") {
                     let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
                     let take = best_choice
                         .as_ref()
@@ -555,6 +555,16 @@ pub fn load_brain_transcript_from_dirs(
                 });
             }
         }
+    }
+
+    if best_sub == "antigravity-cli" && (len == 0 || db_max_step == Some(None)) {
+        if let Ok(mut cache) = transcript_cache().lock() {
+            cache.insert(path, (len, mtime_ms, db_max_step, Vec::new()));
+        }
+        return Some(Transcript {
+            local_id: local_id.to_string(),
+            turns: Vec::new(),
+        });
     }
 
     let content = read_tail_window_string(&path, len)?;
@@ -2525,5 +2535,72 @@ mod tests {
         assert_eq!(tr.turns.len(), 1);
         assert_eq!(tr.turns[0].user_text, "turn one");
         assert_eq!(tr.turns[0].steps[0].text, "answer one");
+    }
+
+    #[test]
+    fn test_load_brain_transcript_does_not_fallback_to_ide_after_turn_one_undo_zeros_cli_transcript() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let ide_logs = gemini
+            .join("antigravity")
+            .join("brain")
+            .join("conv-undo-t1")
+            .join(".system_generated")
+            .join("logs");
+        let cli_root = gemini.join("antigravity-cli");
+        let conv_dir = cli_root.join("conversations");
+        let cli_logs = cli_root
+            .join("brain")
+            .join("conv-undo-t1")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&ide_logs).unwrap();
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&cli_logs).unwrap();
+
+        let turn_one_lines = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:00:00Z","content":"turn one"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:00:02Z","content":"answer one"}"#,
+        ]
+        .join("\n");
+        std::fs::write(ide_logs.join("transcript.jsonl"), &turn_one_lines).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        let db_path = conv_dir.join("conv-undo-t1.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY);
+             INSERT INTO steps VALUES (0, 14, X'7475726E2031'), (1, 15, X'616E7331');
+             INSERT INTO gen_metadata VALUES (0), (1);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let cli_transcript = cli_logs.join("transcript.jsonl");
+        std::fs::write(&cli_transcript, &turn_one_lines).unwrap();
+
+        let rolled = rollback_cli_conversation_to_turn(
+            std::slice::from_ref(&gemini),
+            "conv-undo-t1",
+            "turn one",
+            parse_timestamp_ms("2026-12-27T01:00:00Z").unwrap(),
+        )
+        .unwrap();
+        assert!(rolled);
+        assert_eq!(std::fs::metadata(&cli_transcript).unwrap().len(), 0);
+
+        let tr = load_brain_transcript_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-undo-t1",
+            "conv-undo-t1",
+        )
+        .expect("should return empty transcript instead of falling back to stale IDE snapshot");
+        assert!(
+            tr.turns.is_empty(),
+            "expected 0 turns after Turn 1 undo even with IDE snapshot present, got {}",
+            tr.turns.len()
+        );
     }
 }

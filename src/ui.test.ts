@@ -1525,4 +1525,259 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("test_queue_panel_renders_above_composer_box_with_full_text_edit_and_trash_actions", async () => {
+    const { client, emit } = createMockClient();
+    let resolveFirst!: (turnId: string) => void;
+    client.sendChatMessage = vi.fn().mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      input.value = "First active prompt";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const fullQueuedPrompt =
+        "Please refactor the entire authentication middleware and update tests for token expiry edge cases";
+      const inputDuringRun =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      inputDuringRun.value = fullQueuedPrompt;
+      inputDuringRun.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const wrap = root.querySelector<HTMLElement>(".rg-composer-wrap")!;
+      const box = root.querySelector<HTMLElement>(".rg-composer-box")!;
+      const panel = root.querySelector<HTMLElement>(".rg-queue-panel")!;
+      expect(wrap).toBeTruthy();
+      expect(box).toBeTruthy();
+      expect(panel).toBeTruthy();
+      expect(box.querySelector(".rg-queue-panel")).toBeNull();
+      expect(
+        panel.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const itemText =
+        panel.querySelector<HTMLElement>(".rg-queue-item-text")?.textContent ||
+        panel.textContent ||
+        "";
+      expect(itemText).toContain(fullQueuedPrompt);
+      expect(panel.querySelector("[data-action='edit-queued']")).toBeTruthy();
+      expect(panel.querySelector("[data-action='remove-queued']")).toBeTruthy();
+
+      panel
+        .querySelector<HTMLButtonElement>("[data-action='edit-queued']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const editedInput =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      expect(editedInput.value).toBe(fullQueuedPrompt);
+      expect(document.activeElement?.id).toBe("composer-input");
+      expect(root.querySelector(".rg-queue-panel")).toBeNull();
+
+      editedInput.value = `${fullQueuedPrompt} with audit logging`;
+      editedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const reQueuedPanel = root.querySelector<HTMLElement>(".rg-queue-panel")!;
+      expect(reQueuedPanel).toBeTruthy();
+      expect(reQueuedPanel.textContent).toContain(
+        `${fullQueuedPrompt} with audit logging`,
+      );
+
+      reQueuedPanel
+        .querySelector<HTMLButtonElement>("[data-action='remove-queued']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(root.querySelector(".rg-queue-panel")).toBeNull();
+
+      resolveFirst("turn-1");
+      emit({
+        type: "turn_finished",
+        local_id: "conv-1",
+        turn_id: "turn-1",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+      await Promise.resolve();
+    } finally {
+      unmount();
+    }
+  });
+
+  it("test_edit_queued_and_undo_preserve_sequential_drafts_in_lifo_stash_and_isolate_per_conversation", async () => {
+    const { client } = createMockClient();
+    const boot = await client.getBootstrapState();
+    boot.conversations.push({
+      local_id: "conv-2",
+      agy_conversation_id: "agy-2",
+      title: "Second Conv",
+      project_id: "proj-1",
+      pinned: false,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      created_at_ms: 1000,
+      updated_at_ms: 1900,
+      last_usage: null,
+    });
+    client.sendChatMessage = vi.fn().mockImplementation(() => new Promise(() => {}));
+    client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: { local_id: "conv-1", turns: [] },
+      restored_prompt: "Turn one prompt",
+    });
+    client.getConversationTranscript = vi
+      .fn()
+      .mockImplementation(async (convId: string) => ({
+        local_id: convId,
+        turns: [],
+      }));
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const inp1 = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      inp1.value = "Turn one prompt";
+      inp1.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const inp2 = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      inp2.value = "Queued item A";
+      inp2.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const inp3 = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      inp3.value = "Draft one";
+      inp3.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+
+      root
+        .querySelector<HTMLButtonElement>("[data-action='edit-queued']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Queued item A");
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("Draft one");
+
+      root
+        .querySelector<HTMLButtonElement>("[data-action='undo-turn']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Turn one prompt");
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("Queued item A");
+
+      root
+        .querySelector<HTMLButtonElement>(
+          "[data-action='restore-stashed-draft']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Queued item A");
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("Turn one prompt");
+
+      root
+        .querySelector<HTMLButtonElement>(
+          "[data-action='dismiss-stashed-draft']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("Draft one");
+
+      root
+        .querySelector<HTMLElement>(
+          "[data-action='select-conv'][data-conv-id='conv-2']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("");
+      expect(root.querySelector(".rg-draft-stash-bar")).toBeNull();
+
+      const conv2Inp =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      conv2Inp.value = "Draft in conv-2";
+      conv2Inp.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+
+      root
+        .querySelector<HTMLElement>(
+          "[data-action='select-conv'][data-conv-id='conv-1']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Queued item A");
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("Draft one");
+    } finally {
+      unmount();
+    }
+  });
 });

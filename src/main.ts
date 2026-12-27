@@ -6,12 +6,19 @@ import {
   type RightPanelTab,
   type SettingsTab,
   applyStreamEventToTranscript,
+  cleanupConvUiState,
   clearConvUnread,
   createInitialState,
+  discardStashedDraft,
+  editQueuedPrompt,
   formatRelativeAge,
+  getActiveDraft,
   markConvUnreadOnFinish,
   onTurnFinishedDequeue,
   removeQueuedPrompt,
+  restorePromptOnUndo,
+  restoreStashedDraft,
+  setActiveDraft,
   submitComposerPrompt,
 } from "./state";
 import { StreamBatcher } from "./stream_batcher";
@@ -74,7 +81,6 @@ export async function mountApp(
   client: ApiClient = createTauriApiClient(),
 ): Promise<() => void> {
   let state: AppState = createInitialState();
-  let draftText = "";
   let popover: PopoverState = { kind: "none" };
   const modelMenu: ModelMenuState = { open: false, activeSubmenu: null };
   let modeMenuOpen = false;
@@ -239,7 +245,7 @@ export async function mountApp(
         <div id="sidebar-slot" class="rg-sidebar-slot">${renderSidebarHtml(state, collapsedProjects)}</div>
         <main class="rg-center">
           <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi, turnDurationMsByTurn)}</div>
-          <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy, modeMenuOpen, contextMenuOpen)}</div>
+          <div id="composer-slot">${renderComposerHtml(state, getActiveDraft(state), renderPopoverHtml(), modelMenu, usageRefreshBusy, modeMenuOpen, contextMenuOpen)}</div>
         </main>
         <div id="diff-drawer-slot">${renderRightPanelHtml(state, diffFileFilter)}</div>
       </div>
@@ -324,7 +330,7 @@ export async function mountApp(
       : null;
     slot.innerHTML = renderComposerHtml(
       state,
-      draftText,
+      getActiveDraft(state),
       renderPopoverHtml(),
       modelMenu,
       usageRefreshBusy,
@@ -841,7 +847,29 @@ export async function mountApp(
     return false;
   }
 
+  function syncLiveDraftFromDom(): string {
+    const liveInput =
+      root.querySelector<HTMLTextAreaElement>("#composer-input");
+    if (liveInput) {
+      state = setActiveDraft(state, liveInput.value);
+      return liveInput.value;
+    }
+    return getActiveDraft(state);
+  }
+
+  function placeComposerCaretAtEnd(len: number): void {
+    const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
+    if (inp) {
+      inp.style.height = "auto";
+      inp.style.height = `${Math.min(inp.scrollHeight, 180)}px`;
+      if (typeof inp.setSelectionRange === "function") {
+        inp.setSelectionRange(len, len);
+      }
+    }
+  }
+
   async function selectConversation(convId: string): Promise<void> {
+    syncLiveDraftFromDom();
     const seq = ++selectSeq;
     const conv = state.conversations.find((c) => c.local_id === convId);
     const alreadyCached = Boolean(state.transcripts[convId]);
@@ -896,17 +924,26 @@ export async function mountApp(
   async function createConversationForProject(
     projectId: string | null,
   ): Promise<string> {
+    const prevActiveId = state.activeConversationId;
+    syncLiveDraftFromDom();
     const created = await client.createNewConversation({
       projectId,
       model: state.settings.default_model,
       effort: state.settings.default_effort,
       mode: state.settings.default_mode,
     });
+    const migratedDraft = prevActiveId === null ? state.pendingNewDraft : "";
+    const nextDraftByConv =
+      migratedDraft !== ""
+        ? { ...state.draftByConv, [created.local_id]: migratedDraft }
+        : state.draftByConv;
     state = {
       ...state,
       conversations: [created, ...state.conversations],
       activeConversationId: created.local_id,
       activeProjectId: projectId,
+      draftByConv: nextDraftByConv,
+      pendingNewDraft: prevActiveId === null ? "" : state.pendingNewDraft,
       overviewOpen: false,
       convMenuOpen: false,
       selectedTaskId: null,
@@ -1004,14 +1041,11 @@ export async function mountApp(
   }
 
   async function handleSendOrStop(): Promise<void> {
-    const liveInput = root.querySelector<HTMLTextAreaElement>("#composer-input");
-    if (liveInput) {
-      draftText = liveInput.value;
-    }
+    const currentDraft = syncLiveDraftFromDom();
     let convId = state.activeConversationId;
     const isBusy = convId ? Boolean(state.inFlightByConv[convId]) : false;
 
-    if (isBusy && draftText.trim().length === 0 && convId) {
+    if (isBusy && currentDraft.trim().length === 0 && convId) {
       stoppedByUser[convId] = true;
       try {
         await client.stopChatGeneration(convId);
@@ -1025,13 +1059,13 @@ export async function mountApp(
       return;
     }
 
-    const trimmed = draftText.trim();
+    const trimmed = currentDraft.trim();
     if (!trimmed) {
       return;
     }
 
     if (trimmed === "/clear") {
-      draftText = "";
+      state = setActiveDraft(state, "");
       popover = { kind: "none" };
       await createConversationForProject(state.activeProjectId);
       renderFullShell(true);
@@ -1039,7 +1073,7 @@ export async function mountApp(
     }
 
     if (trimmed === "/usage" || trimmed === "/quota") {
-      draftText = "";
+      state = setActiveDraft(state, "");
       await openUsageView();
       return;
     }
@@ -1047,7 +1081,7 @@ export async function mountApp(
     if (state.agyHealth.found && state.agyHealth.authenticated === false) {
       pendingPromptAfterLogin = trimmed;
       authUi.hasQueuedSend = true;
-      draftText = "";
+      state = setActiveDraft(state, "");
       popover = { kind: "none" };
       if (!authUi.loginUrl && !authUi.busy && client.startAgyLogin) {
         authUi.busy = true;
@@ -1074,8 +1108,7 @@ export async function mountApp(
     }
 
     const result = submitComposerPrompt(state, convId, trimmed);
-    state = result.nextState;
-    draftText = "";
+    state = setActiveDraft(result.nextState, "");
     popover = { kind: "none" };
 
     if (result.dispatchNow) {
@@ -1557,7 +1590,11 @@ export async function mountApp(
           // ignore
         }
       } else if (codeAction === "quote-code" && code) {
-        draftText = `${draftText ? `${draftText}\n` : ""}\`\`\`\n${code}\n\`\`\`\n`;
+        const cur = getActiveDraft(state);
+        state = setActiveDraft(
+          state,
+          `${cur ? `${cur}\n` : ""}\`\`\`\n${code}\n\`\`\`\n`,
+        );
         renderFullShell(true);
       }
       return;
@@ -1768,14 +1805,18 @@ export async function mountApp(
                 : remaining.find(
                     (c) => c.local_id === state.activeConversationId,
                   ) || null;
-            state = {
-              ...state,
-              conversations: remaining,
-              activeConversationId: nextActiveConv?.local_id || null,
-              activeProjectId: nextActiveConv
-                ? nextActiveConv.project_id
-                : state.activeProjectId,
-            };
+            state = cleanupConvUiState(
+              {
+                ...state,
+                conversations: remaining,
+                activeConversationId: nextActiveConv?.local_id || null,
+                activeProjectId: nextActiveConv
+                  ? nextActiveConv.project_id
+                  : state.activeProjectId,
+              },
+              cid,
+            );
+            syncLiveElapsedTimer();
             if (nextActiveConv) {
               await ensureTranscriptLoaded(nextActiveConv.local_id);
             }
@@ -1912,10 +1953,47 @@ export async function mountApp(
           }
           break;
         }
+        case "edit-queued": {
+          const idx = Number(target.getAttribute("data-queue-idx") || "-1");
+          const cid = state.activeConversationId;
+          if (idx >= 0 && cid) {
+            const currentDraft = syncLiveDraftFromDom();
+            const edited = editQueuedPrompt(state, cid, idx, currentDraft);
+            state = edited.nextState;
+            popover = { kind: "none" };
+            renderFullShell(true);
+            if (edited.nextDraft !== null) {
+              placeComposerCaretAtEnd(edited.nextDraft.length);
+            }
+          }
+          break;
+        }
         case "remove-queued": {
           const idx = Number(target.getAttribute("data-queue-idx") || "-1");
           if (idx >= 0 && state.activeConversationId) {
+            syncLiveDraftFromDom();
             state = removeQueuedPrompt(state, state.activeConversationId, idx);
+            renderFullShell(true);
+          }
+          break;
+        }
+        case "restore-stashed-draft": {
+          const cid = state.activeConversationId;
+          if (cid) {
+            const currentDraft = syncLiveDraftFromDom();
+            const res = restoreStashedDraft(state, cid, currentDraft);
+            state = res.nextState;
+            popover = { kind: "none" };
+            renderFullShell(true);
+            placeComposerCaretAtEnd(res.nextDraft.length);
+          }
+          break;
+        }
+        case "dismiss-stashed-draft": {
+          const cid = state.activeConversationId;
+          if (cid) {
+            syncLiveDraftFromDom();
+            state = discardStashedDraft(state, cid);
             renderFullShell(true);
           }
           break;
@@ -1948,7 +2026,11 @@ export async function mountApp(
             activeProj?.path || null,
           );
           if (filePath) {
-            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${filePath} `;
+            const cur = getActiveDraft(state);
+            state = setActiveDraft(
+              state,
+              `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${filePath} `,
+            );
           }
           renderFullShell(true);
           break;
@@ -1958,7 +2040,11 @@ export async function mountApp(
           contextMenuOpen = false;
           const folderPath = await client.pickProjectFolderDialog();
           if (folderPath) {
-            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${folderPath} `;
+            const cur = getActiveDraft(state);
+            state = setActiveDraft(
+              state,
+              `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${folderPath} `,
+            );
           }
           renderFullShell(true);
           break;
@@ -1966,10 +2052,12 @@ export async function mountApp(
         case "context-add-mentions": {
           e.stopPropagation();
           contextMenuOpen = false;
+          let cur = getActiveDraft(state);
           const needsSpace =
-            draftText.length > 0 && !/\s$/.test(draftText) && !draftText.endsWith("@");
-          if (!draftText.endsWith("@")) {
-            draftText = `${draftText}${needsSpace ? " " : ""}@`;
+            cur.length > 0 && !/\s$/.test(cur) && !cur.endsWith("@");
+          if (!cur.endsWith("@")) {
+            cur = `${cur}${needsSpace ? " " : ""}@`;
+            state = setActiveDraft(state, cur);
           }
           const activeConv = state.conversations.find(
             (c) => c.local_id === state.activeConversationId,
@@ -1980,7 +2068,7 @@ export async function mountApp(
               const files = await client.listProjectFiles(projId, "", 15);
               popover = {
                 kind: "files",
-                atIndex: draftText.lastIndexOf("@"),
+                atIndex: cur.lastIndexOf("@"),
                 files,
               };
             } catch {
@@ -1993,8 +2081,8 @@ export async function mountApp(
         case "context-add-actions": {
           e.stopPropagation();
           contextMenuOpen = false;
-          if (!draftText.startsWith("/")) {
-            draftText = "/";
+          if (!getActiveDraft(state).startsWith("/")) {
+            state = setActiveDraft(state, "/");
           }
           popover = { kind: "slash", items: SLASH_COMMANDS };
           renderFullShell(true);
@@ -2030,7 +2118,7 @@ export async function mountApp(
         }
         case "pick-slash": {
           const cmd = target.getAttribute("data-slash-cmd") || "";
-          draftText = `${cmd} `;
+          state = setActiveDraft(state, `${cmd} `);
           popover = { kind: "none" };
           renderFullShell(true);
           break;
@@ -2038,7 +2126,11 @@ export async function mountApp(
         case "pick-file-mention": {
           const rel = target.getAttribute("data-file-mention") || "";
           if (popover.kind === "files") {
-            draftText = `${draftText.slice(0, popover.atIndex)}@${rel} `;
+            const cur = getActiveDraft(state);
+            state = setActiveDraft(
+              state,
+              `${cur.slice(0, popover.atIndex)}@${rel} `,
+            );
           }
           popover = { kind: "none" };
           renderFullShell(true);
@@ -2145,24 +2237,25 @@ export async function mountApp(
                 };
               }
             }
-            state = {
-              ...state,
-              inFlightByConv: { ...state.inFlightByConv, [cid]: false },
-              lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
-              transcripts: { ...state.transcripts, [cid]: nextTranscript },
-            };
+            const currentDraft = syncLiveDraftFromDom();
+            const { [cid]: _droppedStartedAt, ...restTurnStartedAt } =
+              state.turnStartedAtByConv;
+            const undone = restorePromptOnUndo(
+              {
+                ...state,
+                inFlightByConv: { ...state.inFlightByConv, [cid]: false },
+                turnStartedAtByConv: restTurnStartedAt,
+                lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+                transcripts: { ...state.transcripts, [cid]: nextTranscript },
+              },
+              cid,
+              restored,
+              currentDraft,
+            );
+            state = undone.nextState;
             syncLiveElapsedTimer();
-            draftText = restored;
             renderFullShell(true);
-            const inp =
-              root.querySelector<HTMLTextAreaElement>("#composer-input");
-            if (inp) {
-              inp.style.height = "auto";
-              inp.style.height = `${Math.min(inp.scrollHeight, 180)}px`;
-              if (typeof inp.setSelectionRange === "function") {
-                inp.setSelectionRange(draftText.length, draftText.length);
-              }
-            }
+            placeComposerCaretAtEnd(undone.nextDraft.length);
           } catch (err) {
             state = {
               ...state,
@@ -2371,7 +2464,11 @@ export async function mountApp(
         case "mention-preview-file": {
           const fp = target.getAttribute("data-file-path");
           if (fp) {
-            draftText = `${draftText}${draftText.endsWith(" ") || !draftText ? "" : " "}@${fp} `;
+            const cur = getActiveDraft(state);
+            state = setActiveDraft(
+              state,
+              `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${fp} `,
+            );
             renderFullShell(true);
           }
           break;
@@ -2516,15 +2613,19 @@ export async function mountApp(
               (c) => c.local_id !== cid,
             );
             const nextActiveConv = remaining[0] || null;
-            state = {
-              ...state,
-              conversations: remaining,
-              activeConversationId: nextActiveConv?.local_id || null,
-              activeProjectId: nextActiveConv
-                ? nextActiveConv.project_id
-                : state.activeProjectId,
-              overviewOpen: false,
-            };
+            state = cleanupConvUiState(
+              {
+                ...state,
+                conversations: remaining,
+                activeConversationId: nextActiveConv?.local_id || null,
+                activeProjectId: nextActiveConv
+                  ? nextActiveConv.project_id
+                  : state.activeProjectId,
+                overviewOpen: false,
+              },
+              cid,
+            );
+            syncLiveElapsedTimer();
             if (nextActiveConv) {
               await ensureTranscriptLoaded(nextActiveConv.local_id);
             }
@@ -2988,7 +3089,8 @@ export async function mountApp(
 
     if (el.id === "composer-input") {
       const ta = el as HTMLTextAreaElement;
-      draftText = ta.value;
+      const nextDraft = ta.value;
+      state = setActiveDraft(state, nextDraft);
       ta.style.height = "auto";
       ta.style.height = `${Math.min(170, ta.scrollHeight)}px`;
 
@@ -2999,17 +3101,17 @@ export async function mountApp(
         ? Boolean(state.inFlightByConv[state.activeConversationId])
         : false;
       if (sendBtn) {
-        const showStop = isBusy && draftText.trim().length === 0;
+        const showStop = isBusy && nextDraft.trim().length === 0;
         sendBtn.classList.toggle("is-stop", showStop);
         sendBtn.innerHTML = showStop ? ICONS.stop : ICONS.send;
       }
 
-      if (draftText.startsWith("/") && !draftText.includes(" ")) {
+      if (nextDraft.startsWith("/") && !nextDraft.includes(" ")) {
         if (fileLookupTimer) {
           clearTimeout(fileLookupTimer);
           fileLookupTimer = null;
         }
-        const q = draftText.toLowerCase();
+        const q = nextDraft.toLowerCase();
         popover = {
           kind: "slash",
           items: SLASH_COMMANDS.filter((s) => s.cmd.startsWith(q)),
@@ -3023,13 +3125,13 @@ export async function mountApp(
         return;
       }
 
-      const lastAt = draftText.lastIndexOf("@");
+      const lastAt = nextDraft.lastIndexOf("@");
       if (
         lastAt >= 0 &&
-        (lastAt === 0 || /\s/.test(draftText[lastAt - 1])) &&
-        !draftText.slice(lastAt + 1).includes(" ")
+        (lastAt === 0 || /\s/.test(nextDraft[lastAt - 1])) &&
+        !nextDraft.slice(lastAt + 1).includes(" ")
       ) {
-        const query = draftText.slice(lastAt + 1);
+        const query = nextDraft.slice(lastAt + 1);
         const activeConv = state.conversations.find(
           (c) => c.local_id === state.activeConversationId,
         );

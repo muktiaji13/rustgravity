@@ -952,24 +952,106 @@ button {
   border-color: #3a4150;
 }
 
-.rg-queue-bar {
+/* Separated Queue Panel above composer */
+.rg-queue-panel {
+  margin-bottom: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
+  padding: 6px 10px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border-subtle);
+  flex-direction: column;
+  gap: 5px;
 }
 
-.rg-queue-chip {
+.rg-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rg-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rg-queue-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+}
+
+.rg-queue-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-top: 2px;
+}
+
+.rg-queue-item-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rg-queue-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rg-mini-btn-danger:hover {
+  color: var(--accent-red);
+}
+
+.rg-draft-stash-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 4px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.rg-draft-stash-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.rg-draft-stash-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.rg-draft-stash-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--bg-pill);
-  border: 1px solid var(--border-card);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .rg-composer-textarea {
@@ -1329,7 +1411,7 @@ button {
   border: 1px solid var(--border-composer);
   border-radius: 10px;
   padding: 5px;
-  z-index: 30;
+  z-index: 40;
 }
 
 .rg-popover-item {

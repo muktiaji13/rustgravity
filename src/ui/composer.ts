@@ -572,21 +572,49 @@ export function renderComposerHtml(
   const queued = activeConv
     ? state.queuedPromptsByConv[activeConv.local_id] || []
     : [];
+  const stashedDrafts = activeConv
+    ? state.stashedDraftsByConv[activeConv.local_id] || []
+    : [];
+  const latestStashed =
+    stashedDrafts.length > 0 ? stashedDrafts[stashedDrafts.length - 1] : null;
 
   const queueHtml =
     queued.length > 0
       ? `
-      <div class="rg-queue-bar">
-        ${queued
-          .map(
-            (q, idx) => `
-          <span class="rg-queue-chip">
-            <span>Queued #${idx + 1}: ${escapeHtml(q.slice(0, 42))}${q.length > 42 ? "..." : ""}</span>
-            <button type="button" class="rg-mini-btn" data-action="remove-queued" data-queue-idx="${idx}" title="Remove">${ICONS.close}</button>
-          </span>
-        `,
-          )
-          .join("")}
+      <div class="rg-queue-panel">
+        <div class="rg-queue-header">
+          <span>Queued (${queued.length})</span>
+        </div>
+        <div class="rg-queue-list">
+          ${queued
+            .map(
+              (q, idx) => `
+            <div class="rg-queue-item" data-queue-idx="${idx}">
+              <span class="rg-queue-badge">Queued #${idx + 1}</span>
+              <span class="rg-queue-item-text">${escapeHtml(q)}</span>
+              <div class="rg-queue-item-actions">
+                <button type="button" class="rg-mini-btn" data-action="edit-queued" data-queue-idx="${idx}" title="Edit queued message" aria-label="Edit queued message">${ICONS.edit}</button>
+                <button type="button" class="rg-mini-btn rg-mini-btn-danger" data-action="remove-queued" data-queue-idx="${idx}" title="Delete queued message" aria-label="Delete queued message">${ICONS.trash}</button>
+              </div>
+            </div>
+          `,
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+      : "";
+
+  const draftStashHtml =
+    latestStashed !== null
+      ? `
+      <div class="rg-draft-stash-bar">
+        <span class="rg-draft-stash-label">${stashedDrafts.length > 1 ? `Stashed drafts (${stashedDrafts.length}):` : "Stashed draft:"}</span>
+        <span class="rg-draft-stash-preview">${escapeHtml(latestStashed)}</span>
+        <div class="rg-draft-stash-actions">
+          <button type="button" class="rg-link-btn" data-action="restore-stashed-draft">Restore</button>
+          <button type="button" class="rg-mini-btn" data-action="dismiss-stashed-draft" title="Discard stashed draft" aria-label="Discard stashed draft">${ICONS.close}</button>
+        </div>
       </div>
     `
       : "";
@@ -657,9 +685,10 @@ export function renderComposerHtml(
 
   return `
     <div class="rg-composer-wrap">
+      ${queueHtml}
       <div class="rg-composer-box">
         <div id="composer-popover-slot">${popoverHtml}</div>
-        ${queueHtml}
+        ${draftStashHtml}
         <textarea
           id="composer-input"
           class="rg-composer-textarea"

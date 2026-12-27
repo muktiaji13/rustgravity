@@ -25,6 +25,9 @@ import type {
 import {
   type AuthBannerUiState,
   describeLiveTurnProgress,
+  formatElapsedDuration,
+  formatThinkingRowLabel,
+  formatToolRowLabelHtml,
   formatToolStepBody,
   renderChatAreaHtml,
   stepDomKey,
@@ -85,6 +88,8 @@ export async function mountApp(
   let usageRefreshBusy = false;
   const prefetchedConvs = new Set<string>();
   const stoppedByUser: Record<string, boolean> = {};
+  const turnDurationMsByTurn: Record<string, number> = {};
+  let liveElapsedTimerId: ReturnType<typeof setInterval> | null = null;
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
     usageLoading: false,
@@ -143,6 +148,44 @@ export async function mountApp(
     `;
   }
 
+  function syncLiveElapsedTimer(): void {
+    const anyInFlight = Object.values(state.inFlightByConv).some(Boolean);
+    if (!anyInFlight) {
+      if (liveElapsedTimerId !== null) {
+        clearInterval(liveElapsedTimerId);
+        liveElapsedTimerId = null;
+      }
+      return;
+    }
+    if (liveElapsedTimerId !== null) {
+      return;
+    }
+    liveElapsedTimerId = setInterval(() => {
+      if (disposed) {
+        return;
+      }
+      const cid = state.activeConversationId;
+      if (!cid || !state.inFlightByConv[cid]) {
+        return;
+      }
+      const startedAt = state.turnStartedAtByConv[cid];
+      if (!startedAt) {
+        return;
+      }
+      const text = formatElapsedDuration(Date.now() - startedAt);
+      const pillElapsed = root.querySelector<HTMLElement>("#live-turn-elapsed");
+      if (pillElapsed && pillElapsed.textContent !== text) {
+        pillElapsed.textContent = text;
+      }
+      const groupElapsed = root.querySelector<HTMLElement>(
+        "#live-turn-group-elapsed",
+      );
+      if (groupElapsed && groupElapsed.textContent !== text) {
+        groupElapsed.textContent = text;
+      }
+    }, 1000);
+  }
+
   function renderFullShell(forceComposerFocus = false): void {
     const oldScroller = root.querySelector<HTMLElement>(
       "#chat-scroll-container",
@@ -195,7 +238,7 @@ export async function mountApp(
       <div class="rg-shell">
         <div id="sidebar-slot" class="rg-sidebar-slot">${renderSidebarHtml(state, collapsedProjects)}</div>
         <main class="rg-center">
-          <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi)}</div>
+          <div id="chat-area-slot" class="rg-chat-area-slot">${renderChatAreaHtml(state, authUi, turnDurationMsByTurn)}</div>
           <div id="composer-slot">${renderComposerHtml(state, draftText, renderPopoverHtml(), modelMenu, usageRefreshBusy, modeMenuOpen, contextMenuOpen)}</div>
         </main>
         <div id="diff-drawer-slot">${renderRightPanelHtml(state, diffFileFilter)}</div>
@@ -203,6 +246,7 @@ export async function mountApp(
 
       <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux, authUi)}</div>
     `;
+    syncLiveElapsedTimer();
 
     const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
     if (scroller) {
@@ -340,11 +384,12 @@ export async function mountApp(
         oldScroller.clientHeight <=
         48;
     const prevScroll = oldScroller?.scrollTop ?? 0;
-    slot.innerHTML = renderChatAreaHtml(state, authUi);
+    slot.innerHTML = renderChatAreaHtml(state, authUi, turnDurationMsByTurn);
     const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
     if (scroller) {
       scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
     }
+    syncLiveElapsedTimer();
   }
 
   function refreshSettingsOnly(resetScroll = false): void {
@@ -923,13 +968,21 @@ export async function mountApp(
             },
           },
         };
+        if (convId === state.activeConversationId) {
+          root
+            .querySelectorAll<HTMLElement>(`[data-turn-id="${tempTurnId}"]`)
+            .forEach((el) => el.setAttribute("data-turn-id", realTurnId));
+        }
       }
     } catch (err) {
       // Roll back unsent optimistic turn on failure
       const currentTranscript = state.transcripts[convId];
+      const nextStarted = { ...state.turnStartedAtByConv };
+      delete nextStarted[convId];
       state = {
         ...state,
         inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+        turnStartedAtByConv: nextStarted,
         transcripts: currentTranscript
           ? {
               ...state.transcripts,
@@ -1038,6 +1091,18 @@ export async function mountApp(
     );
     const label = status === "active" ? "active" : status;
     badges.forEach((badge) => {
+      if (badge.classList.contains("rg-step-state")) {
+        badge.classList.toggle("is-active", status === "active");
+        badge.classList.toggle("is-error", status === "error");
+        badge.innerHTML =
+          status === "active"
+            ? `<span class="rg-spinner" aria-hidden="true"></span>`
+            : status === "error"
+              ? ICONS.shield
+              : "";
+        badge.closest(".rg-step-row")?.classList.toggle("is-error", status === "error");
+        return;
+      }
       badge.textContent = badge.closest("#diff-drawer-slot") && status === "active" ? "running" : label;
       badge.classList.toggle("is-active", status === "active");
       badge.classList.toggle("is-error", status === "error");
@@ -1160,6 +1225,12 @@ export async function mountApp(
         });
       } else if (existingNode && ev.step.kind === "thinking") {
         updateStepStatusBadgeDom(domKey, ev.step.status);
+        const labelEl = root.querySelector<HTMLElement>(
+          `[data-step-label-key="${domKey}"]`,
+        );
+        if (labelEl) {
+          labelEl.textContent = formatThinkingRowLabel(ev.step);
+        }
         const targetText = ev.step.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
           const liveNode = root.querySelector<HTMLElement>(
@@ -1174,6 +1245,12 @@ export async function mountApp(
         (ev.step.kind === "tool" || ev.step.kind === "permission-denied")
       ) {
         updateStepStatusBadgeDom(domKey, ev.step.status);
+        const labelEl = root.querySelector<HTMLElement>(
+          `[data-step-label-key="${domKey}"]`,
+        );
+        if (labelEl) {
+          labelEl.innerHTML = formatToolRowLabelHtml(ev.step);
+        }
         const targetText = formatToolStepBody(ev.step);
         const liveOutputText =
           [
@@ -1251,6 +1328,10 @@ export async function mountApp(
       }
 
       const finishedAtMs = Date.now();
+      const startedAt = state.turnStartedAtByConv[convId];
+      if (startedAt && turnDurationMsByTurn[ev.turn_id] == null) {
+        turnDurationMsByTurn[ev.turn_id] = Math.max(0, finishedAtMs - startedAt);
+      }
       state = {
         ...state,
         conversations: state.conversations.map((c) =>
@@ -2070,6 +2151,7 @@ export async function mountApp(
               lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
               transcripts: { ...state.transcripts, [cid]: nextTranscript },
             };
+            syncLiveElapsedTimer();
             draftText = restored;
             renderFullShell(true);
             const inp =
@@ -2117,6 +2199,10 @@ export async function mountApp(
             state = {
               ...state,
               inFlightByConv: { ...state.inFlightByConv, [cid]: true },
+              turnStartedAtByConv: {
+                ...state.turnStartedAtByConv,
+                [cid]: Date.now(),
+              },
               lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
             };
             renderFullShell();
@@ -3405,6 +3491,10 @@ export async function mountApp(
   return () => {
     disposed = true;
     clearInterval(ageTickId);
+    if (liveElapsedTimerId !== null) {
+      clearInterval(liveElapsedTimerId);
+      liveElapsedTimerId = null;
+    }
     if (fileLookupTimer) {
       clearTimeout(fileLookupTimer);
       fileLookupTimer = null;

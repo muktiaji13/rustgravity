@@ -28,54 +28,441 @@ export function formatToolStepBody(step: StepRecord): string {
   return bodyParts || "Running...";
 }
 
-function renderStep(
+export function formatElapsedDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins >= 60) {
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  }
+  return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+}
+
+export interface FormattedToolActivity {
+  verb: string;
+  target: string;
+  extBadge: string | null;
+  fullTitle: string;
+  lineRange: string | null;
+}
+
+function extractFileDisplay(rawPath: string): {
+  label: string;
+  extBadge: string | null;
+} {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) {
+    return { label: "", extBadge: null };
+  }
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  const base = parts[parts.length - 1] || cleaned;
+  const genericNames = new Set(["skill.md", "index.ts", "index.js", "mod.rs", "readme.md"]);
+  const label =
+    genericNames.has(base.toLowerCase()) && parts.length >= 2
+      ? `${parts[parts.length - 2]}/${base}`
+      : base;
+  const extMatch = base.match(/\.([a-zA-Z0-9]{1,5})$/);
+  const extBadge = extMatch ? extMatch[1].toLowerCase() : null;
+  return { label, extBadge };
+}
+
+function parseParamsRecord(raw: string | null): Record<string, unknown> | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function pickStr(
+  obj: Record<string, unknown> | null,
+  keys: string[],
+): string {
+  if (!obj) {
+    return "";
+  }
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function pickNum(
+  obj: Record<string, unknown> | null,
+  keys: string[],
+): number | null {
+  if (!obj) {
+    return null;
+  }
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+export function formatToolActivity(step: StepRecord): FormattedToolActivity {
+  const parsed = parseParamsRecord(step.tool_params_json);
+  const toolRaw = step.tool_name || "tool";
+  const toolLower = toolRaw.toLowerCase();
+
+  const rawPath = pickStr(parsed, [
+    "Path",
+    "path",
+    "AbsolutePath",
+    "TargetFile",
+    "file_path",
+    "FilePath",
+    "filename",
+    "DirectoryPath",
+    "SearchPath",
+  ]);
+  const startLine = pickNum(parsed, ["StartLine", "start_line"]);
+  const endLine = pickNum(parsed, ["EndLine", "end_line"]);
+  const lineRange =
+    startLine !== null && endLine !== null
+      ? `#L${startLine}-${endLine}`
+      : startLine !== null
+        ? `#L${startLine}`
+        : null;
+
+  if (step.kind === "permission-denied") {
+    return {
+      verb: "Blocked",
+      target: toolRaw,
+      extBadge: null,
+      fullTitle: step.error_message || toolRaw,
+      lineRange: null,
+    };
+  }
+
+  if (
+    toolLower === "read_file" ||
+    toolLower === "view_file" ||
+    toolLower === "view_file_outline" ||
+    toolLower === "view_code_item"
+  ) {
+    const { label, extBadge } = extractFileDisplay(rawPath);
+    return {
+      verb: "Analyzed",
+      target: label || toolRaw,
+      extBadge,
+      fullTitle: rawPath || toolRaw,
+      lineRange,
+    };
+  }
+
+  if (
+    toolLower === "edit_file" ||
+    toolLower === "replace_file_content" ||
+    toolLower === "multi_replace_file_content"
+  ) {
+    const { label, extBadge } = extractFileDisplay(rawPath);
+    return {
+      verb: "Edited",
+      target: label || toolRaw,
+      extBadge,
+      fullTitle: rawPath || toolRaw,
+      lineRange,
+    };
+  }
+
+  if (toolLower === "write_file" || toolLower === "write_to_file") {
+    const { label, extBadge } = extractFileDisplay(rawPath);
+    return {
+      verb: "Created",
+      target: label || toolRaw,
+      extBadge,
+      fullTitle: rawPath || toolRaw,
+      lineRange,
+    };
+  }
+
+  if (toolLower === "list_dir") {
+    const { label } = extractFileDisplay(rawPath);
+    return {
+      verb: "Listed",
+      target: label || rawPath || ".",
+      extBadge: null,
+      fullTitle: rawPath || ".",
+      lineRange: null,
+    };
+  }
+
+  if (toolLower === "grep_search" || toolLower === "find_by_name") {
+    const query = pickStr(parsed, ["Query", "query", "Pattern", "pattern"]);
+    const target = query || rawPath || toolRaw;
+    return {
+      verb: "Searched",
+      target: target.length > 52 ? `${target.slice(0, 52)}...` : target,
+      extBadge: null,
+      fullTitle: rawPath ? `${target} (${rawPath})` : target,
+      lineRange: null,
+    };
+  }
+
+  if (
+    toolLower === "run_command" ||
+    toolLower === "execute_command" ||
+    toolLower === "bash" ||
+    toolLower === "command_status"
+  ) {
+    const summary = pickStr(parsed, ["toolSummary", "Description"]);
+    const cmd = pickStr(parsed, ["CommandLine", "command", "cmd"]);
+    const raw = (summary || cmd || step.tool_params_json || toolRaw)
+      .replace(/\s+/g, " ")
+      .trim();
+    const target = raw.length > 60 ? `${raw.slice(0, 60)}...` : raw;
+    return {
+      verb: "Ran",
+      target,
+      extBadge: null,
+      fullTitle: cmd || raw,
+      lineRange: null,
+    };
+  }
+
+  if (toolLower === "search_web") {
+    const q = pickStr(parsed, ["query", "Query"]) || toolRaw;
+    return {
+      verb: "Searched web",
+      target: q.length > 52 ? `${q.slice(0, 52)}...` : q,
+      extBadge: null,
+      fullTitle: q,
+      lineRange: null,
+    };
+  }
+
+  if (toolLower === "read_url_content") {
+    const u = pickStr(parsed, ["Url", "url"]) || toolRaw;
+    return {
+      verb: "Read",
+      target: u.length > 56 ? `${u.slice(0, 56)}...` : u,
+      extBadge: null,
+      fullTitle: u,
+      lineRange: null,
+    };
+  }
+
+  if (toolLower === "invoke_subagent" || toolLower === "manage_subagents") {
+    const role = pickStr(parsed, ["Role", "role", "TypeName", "Action"]) || toolRaw;
+    return {
+      verb: "Subagent",
+      target: role,
+      extBadge: null,
+      fullTitle: role,
+      lineRange: null,
+    };
+  }
+
+  return {
+    verb: "Used",
+    target: toolRaw,
+    extBadge: null,
+    fullTitle: step.tool_params_json || toolRaw,
+    lineRange: null,
+  };
+}
+
+export function summarizeActivityGroup(steps: StepRecord[]): string {
+  let hasThink = false;
+  let hasExplore = false;
+  let hasCmd = false;
+  let hasEdit = false;
+  let hasSubagent = false;
+  let hasActive = false;
+
+  for (const s of steps) {
+    if (s.status === "active") {
+      hasActive = true;
+    }
+    if (s.kind === "thinking") {
+      hasThink = true;
+      continue;
+    }
+    const name = (s.tool_name || "").toLowerCase();
+    if (
+      name === "read_file" ||
+      name === "view_file" ||
+      name === "view_file_outline" ||
+      name === "view_code_item" ||
+      name === "list_dir" ||
+      name === "grep_search" ||
+      name === "find_by_name" ||
+      name === "search_web" ||
+      name === "read_url_content"
+    ) {
+      hasExplore = true;
+    } else if (
+      name === "run_command" ||
+      name === "execute_command" ||
+      name === "bash" ||
+      name === "command_status"
+    ) {
+      hasCmd = true;
+    } else if (
+      name === "edit_file" ||
+      name === "replace_file_content" ||
+      name === "multi_replace_file_content" ||
+      name === "write_file" ||
+      name === "write_to_file"
+    ) {
+      hasEdit = true;
+    } else if (name === "invoke_subagent" || name === "manage_subagents") {
+      hasSubagent = true;
+    } else {
+      hasExplore = true;
+    }
+  }
+
+  const parts: string[] = [];
+  if (hasExplore && hasEdit) {
+    parts.push("Explored and edited files");
+  } else {
+    if (hasExplore) parts.push("Explored files");
+    if (hasEdit) parts.push("Edited files");
+  }
+  if (hasCmd) parts.push(parts.length > 0 ? "ran commands" : "Ran commands");
+  if (hasSubagent) parts.push(parts.length > 0 ? "ran subagents" : "Ran subagents");
+
+  if (parts.length > 0) {
+    return parts.join(", ");
+  }
+  if (hasThink) {
+    return hasActive ? "Thinking" : "Thought process";
+  }
+  return "Worked on steps";
+}
+
+export function formatToolRowLabelHtml(step: StepRecord): string {
+  const info = formatToolActivity(step);
+  const badgeHtml = info.extBadge
+    ? `<span class="rg-ext-badge">${escapeHtml(info.extBadge)}</span>`
+    : "";
+  const rangeHtml = info.lineRange
+    ? `<span class="rg-step-range">${escapeHtml(info.lineRange)}</span>`
+    : "";
+  return `<span class="rg-step-verb">${escapeHtml(info.verb)}</span>${badgeHtml}<span class="rg-step-target">${escapeHtml(info.target)}</span>${rangeHtml}`;
+}
+
+export function formatThinkingRowLabel(step: StepRecord): string {
+  const dur =
+    step.duration_seconds != null
+      ? ` for ${Math.max(1, Math.round(step.duration_seconds))}s`
+      : "";
+  return step.status === "active" ? "Thinking..." : `Thought${dur}`;
+}
+
+function renderActivityStepRow(
   turnId: string,
   step: StepRecord,
   verboseSteps = false,
 ): string {
   const domKey = escapeHtml(stepDomKey(turnId, step.step_index, step.kind));
-  const statusClass =
-    step.status === "active"
-      ? " is-active"
-      : step.status === "error"
-        ? " is-error"
-        : "";
-  const dur =
-    step.duration_seconds != null
-      ? ` - ${step.duration_seconds.toFixed(1)}s`
-      : "";
+  const isActive = step.status === "active";
+  const isErr = step.status === "error" || step.kind === "permission-denied";
+  const stateIcon = isActive
+    ? `<span class="rg-step-state is-active" data-step-status-key="${domKey}"><span class="rg-spinner" aria-hidden="true"></span></span>`
+    : isErr
+      ? `<span class="rg-step-state is-error" data-step-status-key="${domKey}">${ICONS.shield}</span>`
+      : `<span class="rg-step-state" data-step-status-key="${domKey}"></span>`;
 
   if (step.kind === "thinking") {
+    const label = formatThinkingRowLabel(step);
     return `
-      <details class="rg-step-card"${step.status === "active" || verboseSteps ? " open" : ""}>
-        <summary>
-          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.thinking}<span>Thinking${escapeHtml(dur)}</span></span>
-          <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
+      <details class="rg-step-row"${isActive || verboseSteps ? " open" : ""}>
+        <summary class="rg-step-row-summary">
+          <span class="rg-step-row-main">
+            ${stateIcon}
+            <span class="rg-step-verb" data-step-label-key="${domKey}">${escapeHtml(label)}</span>
+          </span>
+          <span class="rg-step-row-chevron">${ICONS.chevronRight}</span>
         </summary>
         <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(step.text)}</div>
       </details>
     `;
   }
 
-  if (step.kind === "tool" || step.kind === "permission-denied") {
-    const label = step.tool_name || "tool";
-    return `
-      <details class="rg-step-card"${step.kind === "permission-denied" || verboseSteps ? " open" : ""}>
-        <summary>
-          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.tool}<span>Tool: ${escapeHtml(label)}${escapeHtml(dur)}</span></span>
-          <span style="display:inline-flex;align-items:center;gap:6px">
-            <button type="button" class="rg-mini-btn" data-action="inspect-step-task" data-task-id="live:${domKey}" title="Inspect output in Right Side Panel">Output</button>
-            <span class="rg-status-pill${statusClass}" data-step-status-key="${domKey}">${escapeHtml(step.status)}</span>
-          </span>
-        </summary>
-        <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(formatToolStepBody(step))}</div>
-      </details>
-    `;
-  }
+  const info = formatToolActivity(step);
 
   return `
-    <div class="rg-markdown" data-step-key="${domKey}">${renderSafeMarkdown(step.text)}</div>
+    <details class="rg-step-row${isErr ? " is-error" : ""}"${step.kind === "permission-denied" || verboseSteps ? " open" : ""}>
+      <summary class="rg-step-row-summary" title="${escapeHtml(info.fullTitle)}">
+        <span class="rg-step-row-main">
+          ${stateIcon}
+          <span class="rg-step-label-text" data-step-label-key="${domKey}">${formatToolRowLabelHtml(step)}</span>
+        </span>
+        <span class="rg-step-row-right">
+          <button type="button" class="rg-mini-btn rg-step-inspect-btn" data-action="inspect-step-task" data-task-id="live:${domKey}" title="Inspect output in Right Side Panel">Output</button>
+          <span class="rg-step-row-chevron">${ICONS.chevronRight}</span>
+        </span>
+      </summary>
+      <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(formatToolStepBody(step))}</div>
+    </details>
   `;
+}
+
+type TurnBlock =
+  | { kind: "activity"; steps: StepRecord[] }
+  | { kind: "response"; step: StepRecord };
+
+function groupTurnSteps(steps: StepRecord[]): TurnBlock[] {
+  const blocks: TurnBlock[] = [];
+  let pending: StepRecord[] = [];
+  for (const s of steps) {
+    if (s.kind === "agent-response") {
+      if (pending.length > 0) {
+        blocks.push({ kind: "activity", steps: pending });
+        pending = [];
+      }
+      blocks.push({ kind: "response", step: s });
+    } else {
+      pending.push(s);
+    }
+  }
+  if (pending.length > 0) {
+    blocks.push({ kind: "activity", steps: pending });
+  }
+  return blocks;
+}
+
+function resolveTurnElapsedMs(
+  turn: TurnRecord,
+  startedAtMs: number | undefined,
+  isTurnRunning: boolean,
+  recordedDurationMs: number | undefined,
+): number | null {
+  if (isTurnRunning && startedAtMs) {
+    return Math.max(0, Date.now() - startedAtMs);
+  }
+  if (recordedDurationMs != null) {
+    return Math.max(0, recordedDurationMs);
+  }
+  let secSum = 0;
+  let hasAny = false;
+  for (const s of turn.steps) {
+    if (s.duration_seconds != null) {
+      secSum += s.duration_seconds;
+      hasAny = true;
+    }
+  }
+  return hasAny ? Math.round(secSum * 1000) : null;
 }
 
 function renderTurn(
@@ -83,6 +470,7 @@ function renderTurn(
   convId: string,
   turn: TurnRecord,
   isLatest: boolean,
+  turnDurations: Record<string, number> = {},
 ): string {
   const hasPermissionBlock =
     !state.dismissedDenialTurns[turn.turn_id] &&
@@ -127,11 +515,61 @@ function renderTurn(
     : "";
 
   const isTurnRunning = isLatest && Boolean(state.inFlightByConv[convId]);
+  const verbose = state.settings.conversation_steps === "verbose";
+  const elapsedMs = resolveTurnElapsedMs(
+    turn,
+    state.turnStartedAtByConv[convId],
+    isTurnRunning,
+    turnDurations[turn.turn_id],
+  );
+  const elapsedText = elapsedMs != null ? formatElapsedDuration(elapsedMs) : "0s";
+
+  const blocks = groupTurnSteps(turn.steps);
+  let activityRendered = false;
+  const blocksHtml = blocks
+    .map((block) => {
+      if (block.kind === "response") {
+        const domKey = escapeHtml(
+          stepDomKey(turn.turn_id, block.step.step_index, block.step.kind),
+        );
+        return `<div class="rg-markdown" data-step-key="${domKey}">${renderSafeMarkdown(block.step.text)}</div>`;
+      }
+      const isFirstActivity = !activityRendered;
+      activityRendered = true;
+      const phaseTitle = summarizeActivityGroup(block.steps);
+      const headerLabel = isTurnRunning
+        ? `Working for <span id="live-turn-group-elapsed">${escapeHtml(elapsedText)}</span>`
+        : elapsedMs != null
+          ? `Worked for ${escapeHtml(elapsedText)}`
+          : `Worked (${block.steps.length} ${block.steps.length === 1 ? "step" : "steps"})`;
+      const showTopSummary = isFirstActivity;
+      const openAttr = isTurnRunning || verbose ? " open" : "";
+      return `
+        <details class="rg-activity-group${isTurnRunning ? " is-running" : ""}"${openAttr}>
+          <summary class="rg-activity-summary">
+            <span class="rg-activity-summary-left">
+              ${isTurnRunning ? `<span class="rg-spinner" aria-hidden="true"></span>` : ""}
+              <span>${showTopSummary ? headerLabel : escapeHtml(phaseTitle)}</span>
+            </span>
+            <span class="rg-step-row-chevron">${ICONS.chevronDown}</span>
+          </summary>
+          <div class="rg-activity-body">
+            ${showTopSummary ? `<div class="rg-activity-phase">${escapeHtml(phaseTitle)}</div>` : ""}
+            <div class="rg-activity-rows">
+              ${block.steps.map((s) => renderActivityStepRow(turn.turn_id, s, verbose)).join("")}
+            </div>
+          </div>
+        </details>
+      `;
+    })
+    .join("");
+
   const liveProgressHtml = isTurnRunning
     ? `
       <div class="rg-live-turn-bar" id="live-turn-progress-bar" data-turn-id="${escapeHtml(turn.turn_id)}">
         <span class="rg-spinner" aria-hidden="true"></span>
         <span class="rg-live-turn-label" id="live-turn-progress-label">${escapeHtml(describeLiveTurnProgress(turn))}</span>
+        <span class="rg-live-turn-elapsed" id="live-turn-elapsed">${escapeHtml(elapsedText)}</span>
       </div>
     `
     : "";
@@ -155,9 +593,20 @@ function renderTurn(
 
   return `
     <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
-      <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
+      <div class="rg-user-msg-row">
+        <button
+          type="button"
+          class="rg-mini-btn rg-user-undo-btn"
+          data-action="undo-turn"
+          data-conv-id="${escapeHtml(convId)}"
+          data-turn-id="${escapeHtml(turn.turn_id)}"
+          data-user-text="${escapeHtml(turn.user_text)}"
+          title="Undo sent message and edit in composer"
+        >${ICONS.undo}<span>Undo</span></button>
+        <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
+      </div>
       <div class="rg-assistant-block">
-        ${turn.steps.map((s) => renderStep(turn.turn_id, s, state.settings.conversation_steps === "verbose")).join("")}
+        ${blocksHtml}
         ${liveProgressHtml}
         ${permissionCardHtml}
         <div class="rg-turn-footer">
@@ -225,6 +674,7 @@ export interface AuthBannerUiState {
 export function renderChatAreaHtml(
   state: AppState,
   authUi?: AuthBannerUiState,
+  turnDurations: Record<string, number> = {},
 ): string {
   const activeConv = state.conversations.find(
     (c) => c.local_id === state.activeConversationId,
@@ -333,7 +783,13 @@ export function renderChatAreaHtml(
     turns.length > 0
       ? turns
           .map((t, idx) =>
-            renderTurn(state, activeConv!.local_id, t, idx === turns.length - 1),
+            renderTurn(
+              state,
+              activeConv!.local_id,
+              t,
+              idx === turns.length - 1,
+              turnDurations,
+            ),
           )
           .join("")
       : isLoadingTranscript

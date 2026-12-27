@@ -1376,4 +1376,153 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("groups tools into flat Antigravity activity rows and ticks continuous elapsed progress across steps", async () => {
+    vi.useFakeTimers();
+    const t0 = new Date("2026-12-27T11:00:00Z").getTime();
+    vi.setSystemTime(t0);
+    let unmount: (() => void) | null = null;
+    try {
+      document.body.innerHTML = `<div id="app"></div>`;
+      const root = document.getElementById("app")!;
+      const { client, emit } = createMockClient();
+      client.sendChatMessage = vi.fn().mockResolvedValue("turn-act-1");
+
+      unmount = await mountApp(root, client);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      input.value = "Inspect and update files";
+      root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Sent prompt exposes Undo directly on user message row while Copy/tokens stay hidden
+      expect(
+        root.querySelector(".rg-user-msg-row [data-action='undo-turn'][data-turn-id='turn-act-1']"),
+      ).not.toBeNull();
+      expect(root.querySelector("[data-action='copy-turn']")).toBeNull();
+      expect(root.querySelector("#live-turn-elapsed")?.textContent).toBe("0s");
+
+      vi.advanceTimersByTime(3000);
+      expect(root.querySelector("#live-turn-elapsed")?.textContent).toBe("3s");
+
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-act-1",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "read_file",
+          tool_params_json: JSON.stringify({
+            Path: "/home/mukti/Projects/RustGravity/src/state.ts",
+            StartLine: 1,
+            EndLine: 316,
+          }),
+          tool_output: "export interface AppState {}",
+          error_message: null,
+          duration_seconds: 0.4,
+        },
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-act-1",
+        delta: null,
+        step: {
+          step_index: 2,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "run_command",
+          tool_params_json: JSON.stringify({
+            CommandLine: "find . -maxdepth 2",
+            toolSummary: "List project files",
+          }),
+          tool_output: "src/",
+          error_message: null,
+          duration_seconds: 0.8,
+        },
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-act-1",
+        delta: null,
+        step: {
+          step_index: 3,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "edit_file",
+          tool_params_json: JSON.stringify({ Path: "src/ui/chat.ts" }),
+          tool_output: "Edited",
+          error_message: null,
+          duration_seconds: 0.5,
+        },
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-act-1",
+        delta: null,
+        step: {
+          step_index: 4,
+          kind: "tool",
+          status: "active",
+          text: "",
+          tool_name: "write_file",
+          tool_params_json: JSON.stringify({ Path: "src/new_helper.ts" }),
+          tool_output: null,
+          error_message: null,
+          duration_seconds: null,
+        },
+      });
+
+      expect(root.querySelectorAll(".rg-step-card").length).toBe(0);
+      const group = root.querySelector(".rg-activity-group")!;
+      expect(group).not.toBeNull();
+      const rows = group.querySelectorAll(".rg-step-row");
+      expect(rows.length).toBe(4);
+      expect(rows[0].textContent).toContain("Analyzed");
+      expect(rows[0].textContent).toContain("ts");
+      expect(rows[0].textContent).toContain("state.ts");
+      expect(rows[0].textContent).toContain("#L1-316");
+      expect(rows[1].textContent).toContain("Ran");
+      expect(rows[1].textContent).toContain("List project files");
+      expect(rows[2].textContent).toContain("Edited");
+      expect(rows[2].textContent).toContain("chat.ts");
+      expect(rows[3].textContent).toContain("Created");
+      expect(rows[3].textContent).toContain("new_helper.ts");
+
+      // Advance timer while still in flight -> live elapsed keeps ticking
+      vi.advanceTimersByTime(2000);
+      expect(root.querySelector("#live-turn-elapsed")?.textContent).toBe("5s");
+
+      // Finish turn -> live progress disappears, Copy appears, Worked for 5s shown
+      emit({
+        type: "turn_finished",
+        local_id: "conv-1",
+        turn_id: "turn-act-1",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+
+      expect(root.querySelector("#live-turn-progress-bar")).toBeNull();
+      expect(root.querySelector("[data-action='copy-turn']")).not.toBeNull();
+      expect(root.querySelector(".rg-activity-group summary")?.textContent).toContain(
+        "Worked for 5s",
+      );
+    } finally {
+      unmount?.();
+      vi.useRealTimers();
+    }
+  });
 });

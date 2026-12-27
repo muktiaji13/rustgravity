@@ -591,7 +591,7 @@ export function renderComposerHtml(
               (q, idx) => `
             <div class="rg-queue-item" data-queue-idx="${idx}">
               <span class="rg-queue-badge">Queued #${idx + 1}</span>
-              <span class="rg-queue-item-text">${escapeHtml(q)}</span>
+              <span class="rg-queue-item-text" title="${escapeHtml(q)}">${escapeHtml(q)}</span>
               <div class="rg-queue-item-actions">
                 <button type="button" class="rg-mini-btn" data-action="edit-queued" data-queue-idx="${idx}" title="Edit queued message" aria-label="Edit queued message">${ICONS.edit}</button>
                 <button type="button" class="rg-mini-btn rg-mini-btn-danger" data-action="remove-queued" data-queue-idx="${idx}" title="Delete queued message" aria-label="Delete queued message">${ICONS.trash}</button>

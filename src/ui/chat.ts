@@ -364,7 +364,7 @@ export function formatToolRowLabelHtml(step: StepRecord): string {
 export function formatThinkingRowLabel(step: StepRecord): string {
   const dur =
     step.duration_seconds != null
-      ? ` for ${Math.max(1, Math.round(step.duration_seconds))}s`
+      ? ` for ${formatElapsedDuration(Math.max(1000, Math.round(step.duration_seconds * 1000)))}`
       : "";
   return step.status === "active" ? "Thinking..." : `Thought${dur}`;
 }
@@ -525,9 +525,15 @@ function renderTurn(
   const elapsedText = elapsedMs != null ? formatElapsedDuration(elapsedMs) : "0s";
 
   const blocks = groupTurnSteps(turn.steps);
+  let lastActivityIdx = -1;
+  blocks.forEach((b, i) => {
+    if (b.kind === "activity") {
+      lastActivityIdx = i;
+    }
+  });
   let activityRendered = false;
   const blocksHtml = blocks
-    .map((block) => {
+    .map((block, blockIdx) => {
       if (block.kind === "response") {
         const domKey = escapeHtml(
           stepDomKey(turn.turn_id, block.step.step_index, block.step.kind),
@@ -537,18 +543,25 @@ function renderTurn(
       const isFirstActivity = !activityRendered;
       activityRendered = true;
       const phaseTitle = summarizeActivityGroup(block.steps);
+      const groupHasActive = block.steps.some((s) => s.status === "active");
+      const groupRunning =
+        isTurnRunning && (groupHasActive || blockIdx === lastActivityIdx);
       const headerLabel = isTurnRunning
         ? `Working for <span id="live-turn-group-elapsed">${escapeHtml(elapsedText)}</span>`
         : elapsedMs != null
           ? `Worked for ${escapeHtml(elapsedText)}`
           : `Worked (${block.steps.length} ${block.steps.length === 1 ? "step" : "steps"})`;
       const showTopSummary = isFirstActivity;
-      const openAttr = isTurnRunning || verbose ? " open" : "";
+      const openAttr =
+        (isTurnRunning && (isFirstActivity || groupHasActive || blockIdx === lastActivityIdx)) ||
+        verbose
+          ? " open"
+          : "";
       return `
-        <details class="rg-activity-group${isTurnRunning ? " is-running" : ""}"${openAttr}>
+        <details class="rg-activity-group${groupRunning ? " is-running" : ""}"${openAttr}>
           <summary class="rg-activity-summary">
             <span class="rg-activity-summary-left">
-              ${isTurnRunning ? `<span class="rg-spinner" aria-hidden="true"></span>` : ""}
+              ${groupRunning ? `<span class="rg-spinner" aria-hidden="true"></span>` : ""}
               <span>${showTopSummary ? headerLabel : escapeHtml(phaseTitle)}</span>
             </span>
             <span class="rg-step-row-chevron">${ICONS.chevronDown}</span>

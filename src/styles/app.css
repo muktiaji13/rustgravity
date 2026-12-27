@@ -548,6 +548,7 @@ button {
 
 .rg-user-undo-btn {
   opacity: 0;
+  pointer-events: none;
   transition: opacity 120ms ease;
   display: inline-flex;
   align-items: center;
@@ -558,6 +559,7 @@ button {
 .rg-user-msg-row:hover .rg-user-undo-btn,
 .rg-user-msg-row:focus-within .rg-user-undo-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .rg-user-msg {
@@ -954,7 +956,8 @@ button {
 
 /* Separated Queue Panel above composer */
 .rg-queue-panel {
-  margin-bottom: 8px;
+  max-width: 780px;
+  margin: 0 auto 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-card);
   border-radius: 10px;
@@ -977,6 +980,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .rg-queue-item {
@@ -1006,6 +1011,10 @@ button {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .rg-queue-item-actions {

@@ -1780,4 +1780,306 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
     }
   });
+
+  it("test_async_undo_mid_switch_isolates_drafts_and_prevents_focus_or_stash_leak", async () => {
+    const { client } = createMockClient();
+    const boot = await client.getBootstrapState();
+    boot.conversations.push({
+      local_id: "conv-2",
+      agy_conversation_id: "agy-2",
+      title: "Second Conv",
+      project_id: "proj-1",
+      pinned: false,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      created_at_ms: 1000,
+      updated_at_ms: 2100,
+      last_usage: null,
+    });
+    // Put conv-1 first in list so initial selection is conv-1
+    client.getConversationTranscript = vi
+      .fn()
+      .mockImplementation(async (convId: string) =>
+        convId === "conv-2"
+          ? {
+              local_id: "conv-2",
+              turns: [
+                {
+                  turn_id: "turn-2-1",
+                  user_text: "Prompt two",
+                  created_at_ms: 2050,
+                  steps: [
+                    {
+                      step_index: 1,
+                      kind: "agent-response",
+                      status: "done",
+                      text: "Answer two",
+                      tool_name: null,
+                      tool_params_json: null,
+                      tool_output: null,
+                      error_message: null,
+                      duration_seconds: 1,
+                    },
+                  ],
+                  usage: null,
+                  denied_actions: [],
+                },
+              ],
+            }
+          : { local_id: convId, turns: [] },
+      );
+
+    let resolveUndo!: (val: {
+      transcript: { local_id: string; turns: [] };
+      restored_prompt: string;
+    }) => void;
+    client.undoConversationTurn = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUndo = resolve;
+        }),
+    );
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const conv1Inp =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      conv1Inp.value = "Active draft on conv-1";
+      conv1Inp.dispatchEvent(new Event("input", { bubbles: true }));
+
+      root
+        .querySelector<HTMLElement>(
+          "[data-action='select-conv'][data-conv-id='conv-2']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const conv2Inp =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      conv2Inp.value = "In-progress draft conv-2";
+      conv2Inp.dispatchEvent(new Event("input", { bubbles: true }));
+
+      // Trigger async Undo on conv-2
+      root
+        .querySelector<HTMLButtonElement>(
+          "[data-action='undo-turn'][data-turn-id='turn-2-1']",
+        )!
+        .click();
+      await Promise.resolve();
+
+      // Switch back to conv-1 BEFORE undoConversationTurn resolves
+      root
+        .querySelector<HTMLElement>(
+          "[data-action='select-conv'][data-conv-id='conv-1']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const backToConv1Inp =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      backToConv1Inp.value = "Still typing in conv-1";
+      backToConv1Inp.dispatchEvent(new Event("input", { bubbles: true }));
+
+      resolveUndo({
+        transcript: { local_id: "conv-2", turns: [] },
+        restored_prompt: "Prompt two",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // conv-1 draft must stay untouched & conv-1 must not show conv-2 stash or undo prompt
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Still typing in conv-1");
+      expect(root.querySelector(".rg-draft-stash-bar")).toBeNull();
+      expect(
+        root.querySelector(".rg-conv-item.is-active")?.getAttribute("data-conv-id"),
+      ).toBe("conv-1");
+
+      // Switching to conv-2 reveals restored prompt and stashed draft for conv-2
+      root
+        .querySelector<HTMLElement>(
+          "[data-action='select-conv'][data-conv-id='conv-2']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Prompt two");
+      expect(
+        root.querySelector<HTMLElement>(".rg-draft-stash-bar")?.textContent,
+      ).toContain("In-progress draft conv-2");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("test_undo_in_flight_keeps_queue_and_inplace_delta_plus_bg_finish_preserve_open_details", async () => {
+    const { client, emit } = createMockClient();
+    const boot = await client.getBootstrapState();
+    boot.conversations.push({
+      local_id: "conv-bg-2",
+      agy_conversation_id: "agy-bg-2",
+      title: "BG Conv",
+      project_id: "proj-1",
+      pinned: false,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      created_at_ms: 1000,
+      updated_at_ms: 1800,
+      last_usage: null,
+    });
+    client.sendChatMessage = vi.fn().mockImplementation(() => new Promise(() => {}));
+    client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: { local_id: "conv-1", turns: [] },
+      restored_prompt: "Active turn prompt",
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const inp = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      inp.value = "Active turn prompt";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const realTurnId = root
+        .querySelector<HTMLElement>("[data-turn-id]")!
+        .getAttribute("data-turn-id")!;
+
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: realTurnId,
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "active",
+          text: "",
+          tool_name: "read_file",
+          tool_params_json: JSON.stringify({
+            TargetFile: "src/main.ts",
+            StartLine: 1,
+            EndLine: 10,
+          }),
+          tool_output: "Reading...",
+          error_message: null,
+          duration_seconds: null,
+        },
+      });
+
+      const stepRow = root.querySelector<HTMLDetailsElement>(".rg-step-row")!;
+      stepRow.open = true;
+
+      // Update SAME step in-place -> <details>.open stays true and summary title updates
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: realTurnId,
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "read_file",
+          tool_params_json: JSON.stringify({
+            TargetFile: "src/main.ts",
+            StartLine: 1,
+            EndLine: 99,
+          }),
+          tool_output: "Completed read",
+          error_message: null,
+          duration_seconds: 0.4,
+        },
+      });
+
+      const sameStepRow =
+        root.querySelector<HTMLDetailsElement>(".rg-step-row")!;
+      expect(sameStepRow).toBe(stepRow);
+      expect(sameStepRow.open).toBe(true);
+      expect(
+        sameStepRow.querySelector("summary")?.getAttribute("title"),
+      ).toContain("src/main.ts");
+      expect(sameStepRow.textContent).toContain("#L1-99");
+
+      // Background conversation runs and finishes -> active chat DOM NOT rebuilt (open preserved)
+      emit({
+        type: "turn_started",
+        local_id: "conv-bg-2",
+        turn_id: "turn-bg-2",
+        pid: 999,
+      });
+      emit({
+        type: "turn_finished",
+        local_id: "conv-bg-2",
+        turn_id: "turn-bg-2",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+
+      expect(root.querySelector<HTMLDetailsElement>(".rg-step-row")).toBe(
+        stepRow,
+      );
+      expect(
+        root.querySelector<HTMLDetailsElement>(".rg-step-row")?.open,
+      ).toBe(true);
+
+      // Queue prompt while conv-1 is still in-flight, then Undo in-flight turn -> queued NOT dequeued
+      const qInp = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      qInp.value = "Queued after undo";
+      qInp.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(client.sendChatMessage).toHaveBeenCalledTimes(1);
+
+      root
+        .querySelector<HTMLButtonElement>("[data-action='undo-turn']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(root.querySelector("#live-turn-progress-bar")).toBeNull();
+      expect(
+        root.querySelector(".rg-conv-item[data-conv-id='conv-1'] .rg-conv-running"),
+      ).toBeNull();
+      expect(
+        root.querySelector<HTMLTextAreaElement>("#composer-input")?.value,
+      ).toBe("Active turn prompt");
+      expect(
+        root.querySelector<HTMLElement>(".rg-queue-panel")?.textContent,
+      ).toContain("Queued after undo");
+      expect(client.sendChatMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
 });

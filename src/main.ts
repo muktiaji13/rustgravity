@@ -34,10 +34,12 @@ import {
   describeLiveTurnProgress,
   formatElapsedDuration,
   formatThinkingRowLabel,
+  formatToolActivity,
   formatToolRowLabelHtml,
   formatToolStepBody,
   renderChatAreaHtml,
   stepDomKey,
+  summarizeActivityGroup,
 } from "./ui/chat";
 import {
   type ModelMenuState,
@@ -861,10 +863,28 @@ export async function mountApp(
     const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
     if (inp) {
       inp.style.height = "auto";
-      inp.style.height = `${Math.min(inp.scrollHeight, 180)}px`;
+      inp.style.height = `${Math.min(inp.scrollHeight, 170)}px`;
       if (typeof inp.setSelectionRange === "function") {
         inp.setSelectionRange(len, len);
       }
+    }
+  }
+
+  function markConvIdle(convId: string): void {
+    delete stoppedByUser[convId];
+    const { [convId]: _droppedStart, ...restStartedAt } =
+      state.turnStartedAtByConv;
+    state = {
+      ...state,
+      inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+      turnStartedAtByConv: restStartedAt,
+    };
+  }
+
+  function deleteConvLocalRefs(cid: string): void {
+    delete stoppedByUser[cid];
+    for (const turn of state.transcripts[cid]?.turns ?? []) {
+      delete turnDurationMsByTurn[turn.turn_id];
     }
   }
 
@@ -1050,10 +1070,7 @@ export async function mountApp(
       try {
         await client.stopChatGeneration(convId);
       } catch {
-        state = {
-          ...state,
-          inFlightByConv: { ...state.inFlightByConv, [convId]: false },
-        };
+        markConvIdle(convId);
         renderFullShell(true);
       }
       return;
@@ -1283,6 +1300,13 @@ export async function mountApp(
         );
         if (labelEl) {
           labelEl.innerHTML = formatToolRowLabelHtml(ev.step);
+          const summaryEl = labelEl.closest("summary");
+          if (summaryEl) {
+            summaryEl.setAttribute(
+              "title",
+              formatToolActivity(ev.step).fullTitle,
+            );
+          }
         }
         const targetText = formatToolStepBody(ev.step);
         const liveOutputText =
@@ -1332,6 +1356,40 @@ export async function mountApp(
         if (liveLabel && activeTurn) {
           liveLabel.textContent = describeLiveTurnProgress(activeTurn);
         }
+        const groupEl = root
+          .querySelector<HTMLElement>(`[data-step-label-key="${domKey}"]`)
+          ?.closest<HTMLElement>(".rg-activity-group");
+        if (groupEl && activeTurn) {
+          const steps = activeTurn.steps;
+          const stepPos = steps.findIndex(
+            (s) => s.step_index === ev.step.step_index && s.kind === ev.step.kind,
+          );
+          if (stepPos >= 0) {
+            let start = stepPos;
+            while (start > 0 && steps[start - 1].kind !== "agent-response") {
+              start -= 1;
+            }
+            let end = stepPos;
+            while (
+              end + 1 < steps.length &&
+              steps[end + 1].kind !== "agent-response"
+            ) {
+              end += 1;
+            }
+            const nextPhase = summarizeActivityGroup(steps.slice(start, end + 1));
+            const phaseEl = groupEl.querySelector<HTMLElement>(".rg-activity-phase");
+            if (phaseEl) {
+              phaseEl.textContent = nextPhase;
+            } else {
+              const secTitle = groupEl.querySelector<HTMLElement>(
+                ".rg-activity-summary-left > span:last-child",
+              );
+              if (secTitle && !secTitle.querySelector("#live-turn-group-elapsed")) {
+                secTitle.textContent = nextPhase;
+              }
+            }
+          }
+        }
       }
       return;
     }
@@ -1347,11 +1405,10 @@ export async function mountApp(
 
       // Turn was undone while in flight; clear stale inFlight state quietly
       if (!hasFinishedTurn) {
+        delete stoppedByUser[convId];
         if (!latestTurnId && state.inFlightByConv[convId]) {
-          state = {
-            ...state,
-            inFlightByConv: { ...state.inFlightByConv, [convId]: false },
-          };
+          markConvIdle(convId);
+          syncLiveElapsedTimer();
           refreshSidebarOnly();
           if (convId === state.activeConversationId) {
             refreshChatAreaOnly();
@@ -1399,7 +1456,11 @@ export async function mountApp(
             convId === state.activeConversationId,
           );
         }
-        refreshChatAreaOnly();
+        if (convId === state.activeConversationId) {
+          refreshChatAreaOnly();
+        } else {
+          syncLiveElapsedTimer();
+        }
         refreshSidebarOnly();
         void refreshUsageInBackground();
         triggerAgentNotification(
@@ -1421,13 +1482,7 @@ export async function mountApp(
           void dispatchPromptToBackend(convId, dq.dispatchNext);
         }
       } else {
-        const nextStarted = { ...state.turnStartedAtByConv };
-        delete nextStarted[convId];
-        state = {
-          ...state,
-          inFlightByConv: { ...state.inFlightByConv, [convId]: false },
-          turnStartedAtByConv: nextStarted,
-        };
+        markConvIdle(convId);
         if (!wasUserStopped && ev.status !== "INTERRUPTED") {
           state = markConvUnreadOnFinish(
             state,
@@ -1435,7 +1490,11 @@ export async function mountApp(
             convId === state.activeConversationId,
           );
         }
-        refreshChatAreaOnly();
+        if (convId === state.activeConversationId) {
+          refreshChatAreaOnly();
+        } else {
+          syncLiveElapsedTimer();
+        }
         refreshSidebarOnly();
         if (ev.status === "ERROR") {
           triggerAgentNotification(
@@ -1590,7 +1649,7 @@ export async function mountApp(
           // ignore
         }
       } else if (codeAction === "quote-code" && code) {
-        const cur = getActiveDraft(state);
+        const cur = syncLiveDraftFromDom();
         state = setActiveDraft(
           state,
           `${cur ? `${cur}\n` : ""}\`\`\`\n${code}\n\`\`\`\n`,
@@ -1795,6 +1854,7 @@ export async function mountApp(
           e.stopPropagation();
           const cid = target.getAttribute("data-conv-id");
           if (cid) {
+            deleteConvLocalRefs(cid);
             await client.deleteConversation(cid);
             const remaining = state.conversations.filter(
               (c) => c.local_id !== cid,
@@ -2026,7 +2086,7 @@ export async function mountApp(
             activeProj?.path || null,
           );
           if (filePath) {
-            const cur = getActiveDraft(state);
+            const cur = syncLiveDraftFromDom();
             state = setActiveDraft(
               state,
               `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${filePath} `,
@@ -2040,7 +2100,7 @@ export async function mountApp(
           contextMenuOpen = false;
           const folderPath = await client.pickProjectFolderDialog();
           if (folderPath) {
-            const cur = getActiveDraft(state);
+            const cur = syncLiveDraftFromDom();
             state = setActiveDraft(
               state,
               `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${folderPath} `,
@@ -2052,7 +2112,7 @@ export async function mountApp(
         case "context-add-mentions": {
           e.stopPropagation();
           contextMenuOpen = false;
-          let cur = getActiveDraft(state);
+          let cur = syncLiveDraftFromDom();
           const needsSpace =
             cur.length > 0 && !/\s$/.test(cur) && !cur.endsWith("@");
           if (!cur.endsWith("@")) {
@@ -2081,7 +2141,7 @@ export async function mountApp(
         case "context-add-actions": {
           e.stopPropagation();
           contextMenuOpen = false;
-          if (!getActiveDraft(state).startsWith("/")) {
+          if (!syncLiveDraftFromDom().startsWith("/")) {
             state = setActiveDraft(state, "/");
           }
           popover = { kind: "slash", items: SLASH_COMMANDS };
@@ -2126,7 +2186,7 @@ export async function mountApp(
         case "pick-file-mention": {
           const rel = target.getAttribute("data-file-mention") || "";
           if (popover.kind === "files") {
-            const cur = getActiveDraft(state);
+            const cur = syncLiveDraftFromDom();
             state = setActiveDraft(
               state,
               `${cur.slice(0, popover.atIndex)}@${rel} `,
@@ -2212,6 +2272,7 @@ export async function mountApp(
           if (!cid || !tid) {
             break;
           }
+          syncLiveDraftFromDom();
           if (state.inFlightByConv[cid]) {
             stoppedByUser[cid] = true;
           }
@@ -2223,6 +2284,7 @@ export async function mountApp(
             let restored = utext;
             if (client.undoConversationTurn) {
               const res = await client.undoConversationTurn(cid, tid, utext);
+              if (disposed) return;
               nextTranscript = res.transcript;
               restored = res.restored_prompt;
             } else {
@@ -2237,7 +2299,10 @@ export async function mountApp(
                 };
               }
             }
-            const currentDraft = syncLiveDraftFromDom();
+            const stillActive = state.activeConversationId === cid;
+            const currentDraft = stillActive
+              ? syncLiveDraftFromDom()
+              : (state.draftByConv[cid] ?? "");
             const { [cid]: _droppedStartedAt, ...restTurnStartedAt } =
               state.turnStartedAtByConv;
             const undone = restorePromptOnUndo(
@@ -2254,9 +2319,13 @@ export async function mountApp(
             );
             state = undone.nextState;
             syncLiveElapsedTimer();
-            renderFullShell(true);
-            placeComposerCaretAtEnd(undone.nextDraft.length);
+            renderFullShell(stillActive);
+            if (stillActive) {
+              placeComposerCaretAtEnd(undone.nextDraft.length);
+            }
           } catch (err) {
+            if (disposed) return;
+            syncLiveDraftFromDom();
             state = {
               ...state,
               lastErrorByConv: {
@@ -2289,6 +2358,7 @@ export async function mountApp(
           const mode: ExecutionMode =
             action === "approve-retry-turbo" ? "turbo" : "accept-edits";
           if (cid) {
+            stoppedByUser[cid] = false;
             state = {
               ...state,
               inFlightByConv: { ...state.inFlightByConv, [cid]: true },
@@ -2302,14 +2372,15 @@ export async function mountApp(
             try {
               await client.retryTurnWithMode(cid, mode);
             } catch (err) {
+              markConvIdle(cid);
               state = {
                 ...state,
-                inFlightByConv: { ...state.inFlightByConv, [cid]: false },
                 lastErrorByConv: {
                   ...state.lastErrorByConv,
                   [cid]: err instanceof Error ? err.message : String(err),
                 },
               };
+              syncLiveElapsedTimer();
               renderFullShell();
             }
           }
@@ -2464,7 +2535,7 @@ export async function mountApp(
         case "mention-preview-file": {
           const fp = target.getAttribute("data-file-path");
           if (fp) {
-            const cur = getActiveDraft(state);
+            const cur = syncLiveDraftFromDom();
             state = setActiveDraft(
               state,
               `${cur}${cur.endsWith(" ") || !cur ? "" : " "}@${fp} `,
@@ -2608,6 +2679,7 @@ export async function mountApp(
           const cid = state.activeConversationId;
           state = { ...state, convMenuOpen: false };
           if (cid) {
+            deleteConvLocalRefs(cid);
             await client.deleteConversation(cid);
             const remaining = state.conversations.filter(
               (c) => c.local_id !== cid,

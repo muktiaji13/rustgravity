@@ -7,6 +7,7 @@ import {
   formatResetCountdown,
   groupModelsByFamily,
   renderQuotaRingSvg,
+  resolveModelSelectionId,
 } from "./composer";
 import { ICONS } from "./icons";
 import { renderQrCodeSvg } from "./qr";
@@ -523,12 +524,17 @@ function renderNotificationsTab(state: AppState): string {
 
 function renderModelsTab(state: AppState, aux: SettingsAuxOutput): string {
   const s = state.settings;
-  const modelOpts = groupModelsByFamily(state.models, s.default_model)
+  const resolvedDefaultModel = resolveModelSelectionId(
+    state.models,
+    s.default_model,
+    s.default_effort,
+  );
+  const modelOpts = groupModelsByFamily(state.models, resolvedDefaultModel)
     .map((group) => {
       const options = group.entries
         .map((m) => {
           const label = formatEffortLabel(m.effort) || m.display_name;
-          return `<option value="${escapeHtml(m.id)}"${s.default_model === m.id ? " selected" : ""}>${escapeHtml(group.entries.length > 1 ? `${group.familyLabel} (${label})` : m.display_name)}</option>`;
+          return `<option value="${escapeHtml(m.id)}"${resolvedDefaultModel === m.id ? " selected" : ""}>${escapeHtml(group.entries.length > 1 ? `${group.familyLabel} (${label})` : m.display_name)}</option>`;
         })
         .join("");
       return group.entries.length > 1

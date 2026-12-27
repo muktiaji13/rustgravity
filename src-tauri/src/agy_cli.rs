@@ -127,14 +127,29 @@ pub fn parse_models_output(raw: &str) -> Vec<ModelEntry> {
 
 pub fn fallback_models() -> Vec<ModelEntry> {
     let defaults = [
-        ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
-        ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
-        ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
-        ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
-        ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
-        ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
-        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+        ("gemini-4-neon-high", "Gemini Neon (High)"),
+        ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+        ("gemini-4-neon-low", "Gemini Neon (Low)"),
+        ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+        ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+        ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+        ("gemini-helium-high", "Gemini Helium (High)"),
+        ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        ("gemini-helium-medium", "Gemini Helium (Medium)"),
+        ("gemini-helium-low", "Gemini Helium (Low)"),
+        ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+        ("gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"),
+        ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+        ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+        ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+        ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
         ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
     ];
     defaults
         .into_iter()
@@ -1550,5 +1565,28 @@ fn main() {
         assert!(is_explicit_unauthenticated_error("Authentication required"));
         assert!(!is_explicit_unauthenticated_error("agy [\"login\", \"--status\"] timed out after 15s"));
         assert!(!is_explicit_unauthenticated_error("connection reset by peer"));
+    }
+
+    #[test]
+    fn test_fallback_models_include_gemini_neon_medium_and_full_catalog() {
+        let models = fallback_models();
+        let neon_med = models
+            .iter()
+            .find(|m| m.id == "gemini-4-neon-medium")
+            .expect("gemini-4-neon-medium must exist in fallback models");
+        assert_eq!(neon_med.effort.as_deref(), Some("medium"));
+        for required_id in [
+            "gemini-4-neon-low",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-helium-medium",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-neon",
+        ] {
+            assert!(
+                models.iter().any(|m| m.id == required_id),
+                "missing fallback model {required_id}"
+            );
+        }
     }
 }

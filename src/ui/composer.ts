@@ -284,13 +284,38 @@ function renderUsageHoverCardHtml(
   `;
 }
 
+export function resolveModelSelectionId(
+  models: ModelEntry[],
+  modelId: string,
+  effort?: string | null,
+): string {
+  if (models.some((m) => m.id === modelId)) {
+    return modelId;
+  }
+  const eff = effort?.trim().toLowerCase();
+  if (eff) {
+    const withEffort = models.find((m) => m.id === `${modelId}-${eff}`);
+    if (withEffort) {
+      return withEffort.id;
+    }
+  }
+  const byPrefix = models.find((m) => m.id.startsWith(`${modelId}-`));
+  return byPrefix ? byPrefix.id : modelId;
+}
+
 export function resolveInitialModelSubmenu(
   models: ModelEntry[],
   currentModel: string,
+  currentEffort = "",
 ): string | null {
-  const groups = groupModelsByFamily(models, currentModel);
+  const effectiveModel = resolveModelSelectionId(
+    models,
+    currentModel,
+    currentEffort,
+  );
+  const groups = groupModelsByFamily(models, effectiveModel);
   const selectedGroup = groups.find((g) =>
-    g.entries.some((e) => e.id === currentModel),
+    g.entries.some((e) => e.id === effectiveModel),
   );
   if (!selectedGroup) {
     return null;
@@ -306,8 +331,14 @@ export function renderModelPickerHtml(
   currentModel: string,
   menu: ModelMenuState,
   usageBusy = false,
+  currentEffort = "",
 ): string {
-  const rawGroups = groupModelsByFamily(state.models, currentModel);
+  const effectiveModel = resolveModelSelectionId(
+    state.models,
+    currentModel,
+    currentEffort,
+  );
+  const rawGroups = groupModelsByFamily(state.models, effectiveModel);
   const orchestratorEntries: ModelEntry[] = [];
   let orchestratorInsertAt = -1;
   const nonOrchGroups: ModelGroup[] = [];
@@ -339,11 +370,11 @@ export function renderModelPickerHtml(
     );
   }
 
-  const selectedOrch = orchestratorEntries.find((e) => e.id === currentModel);
+  const selectedOrch = orchestratorEntries.find((e) => e.id === effectiveModel);
   const selectedGroup =
-    rawGroups.find((g) => g.entries.some((e) => e.id === currentModel)) ??
+    rawGroups.find((g) => g.entries.some((e) => e.id === effectiveModel)) ??
     rawGroups[0];
-  const selectedEntry = pickGroupDisplayEntry(selectedGroup, currentModel);
+  const selectedEntry = pickGroupDisplayEntry(selectedGroup, effectiveModel);
   const triggerPrimary = selectedOrch
     ? "Orchestrator"
     : selectedGroup.familyLabel;
@@ -360,7 +391,7 @@ export function renderModelPickerHtml(
             .map((item) => {
               if (item.kind === "orchestrator") {
                 const isSelectedGroup = item.entries.some(
-                  (e) => e.id === currentModel,
+                  (e) => e.id === effectiveModel,
                 );
                 const isExpanded =
                   menu.activeSubmenu === ORCHESTRATOR_SUBMENU_KEY;
@@ -375,7 +406,7 @@ export function renderModelPickerHtml(
                       <div class="rg-model-menu-header">Orchestrator</div>
                       ${item.entries
                         .map((entry) => {
-                          const isExact = entry.id === currentModel;
+                          const isExact = entry.id === effectiveModel;
                           const label = formatOrchestratorVariant(entry);
                           return `
                             <button
@@ -424,12 +455,12 @@ export function renderModelPickerHtml(
 
               const { group } = item;
               const isSelectedGroup = group.entries.some(
-                (e) => e.id === currentModel,
+                (e) => e.id === effectiveModel,
               );
               const hasSubmenu = group.entries.length > 1;
               const isExpanded =
                 hasSubmenu && menu.activeSubmenu === group.familyLabel;
-              const previewEntry = pickGroupDisplayEntry(group, currentModel);
+              const previewEntry = pickGroupDisplayEntry(group, effectiveModel);
               const effortText = formatEffortLabel(previewEntry.effort);
 
               if (hasSubmenu) {
@@ -439,7 +470,7 @@ export function renderModelPickerHtml(
                       <div class="rg-model-menu-header">Thinking effort</div>
                       ${group.entries
                         .map((entry) => {
-                          const isExact = entry.id === currentModel;
+                          const isExact = entry.id === effectiveModel;
                           const label =
                             formatEffortLabel(entry.effort) || entry.display_name;
                           return `
@@ -488,7 +519,7 @@ export function renderModelPickerHtml(
               }
 
               const single = group.entries[0];
-              const isExact = single.id === currentModel;
+              const isExact = single.id === effectiveModel;
               return `
                 <button
                   type="button"
@@ -563,6 +594,7 @@ export function renderComposerHtml(
     (c) => c.local_id === state.activeConversationId,
   );
   const currentModel = activeConv?.model || state.settings.default_model;
+  const currentEffort = activeConv?.effort || state.settings.default_effort;
   const currentMode = activeConv?.mode || state.settings.default_mode;
   const activeModeOpt =
     MODE_OPTIONS.find((opt) => opt.value === currentMode) ?? MODE_OPTIONS[0];
@@ -708,7 +740,7 @@ export function renderComposerHtml(
               >${ICONS.plus}</button>
               ${contextMenuHtml}
             </div>
-            <div id="composer-model-slot">${renderModelPickerHtml(state, currentModel, modelMenu, usageBusy)}</div>
+            <div id="composer-model-slot">${renderModelPickerHtml(state, currentModel, modelMenu, usageBusy, currentEffort)}</div>
           </div>
           <div class="rg-composer-right">
             <div class="rg-mode-picker" id="composer-mode-slot">

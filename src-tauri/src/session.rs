@@ -1,4 +1,4 @@
-use crate::agy_cli::{configure_no_window, locate_agy_binary};
+use crate::agy_cli::{configure_no_window, locate_agy_binary, strip_ansi_and_spinners};
 use crate::models::{
     ExecutionMode, FrontendStreamEvent, StepKind, StepRecord, StepStatus, TurnRecord,
 };
@@ -438,20 +438,21 @@ impl SessionManager {
 
         // Capture last stderr line in case process exits immediately with auth/flag error
         let last_stderr = Arc::new(StdMutex::new(String::new()));
-        if let Some(err_pipe) = stderr {
+        let stderr_handle = stderr.map(|err_pipe| {
             let stderr_buf = last_stderr.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(err_pipe).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let trimmed = line.trim();
+                    let cleaned = strip_ansi_and_spinners(&line);
+                    let trimmed = cleaned.trim();
                     if !trimmed.is_empty() {
                         if let Ok(mut slot) = stderr_buf.lock() {
                             *slot = trimmed.to_string();
                         }
                     }
                 }
-            });
-        }
+            })
+        });
 
         // Background stdout NDJSON event loop
         {
@@ -658,6 +659,9 @@ impl SessionManager {
 
                 // Child stdout hit EOF
                 alive_clone.store(false, Ordering::SeqCst);
+                if let Some(handle) = stderr_handle {
+                    let _ = tokio::time::timeout(Duration::from_millis(250), handle).await;
+                }
                 let exit_status = child_clone.lock().await.wait().await.ok();
                 if let Some(mut unfinished) = active_turn_clone.lock().await.take() {
                     let was_cancelled = cancelled_clone.load(Ordering::SeqCst);
@@ -1181,5 +1185,66 @@ fn main() {
         // Calling prewarm again for conv2 while idle cleanly swaps to conv2
         mgr.prewarm(conv2.local_id.clone()).await.unwrap();
         assert!(mgr.active_pid(&conv2.local_id).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_early_stderr_crash_preserves_real_cli_error_before_stdout_eof() {
+        let dir = tempdir().unwrap();
+        let fake_agy = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_stderr_crash",
+            r#"use std::io::{self, Write};
+fn main() {
+    // Sleep briefly before writing stderr after stdout drops to simulate stderr reader race
+    drop(io::stdout());
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let mut err = io::stderr();
+    writeln!(err, "error: invalid model selection (--model \"gemini-4-neon-medium\" --effort \"high\")").unwrap();
+    let _ = err.flush();
+    std::process::exit(1);
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(fake_agy.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv = store
+            .create_conversation(
+                None,
+                "Crash Test",
+                "gemini-4-neon-medium",
+                "medium",
+                ExecutionMode::RequestReview,
+            )
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store,
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.send_turn(conv.local_id.clone(), "Trigger stderr race".into(), None)
+            .await
+            .unwrap();
+
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+        {
+            if let FrontendStreamEvent::TurnFinished { status, error, .. } = ev {
+                assert_eq!(status, "ERROR");
+                let msg = error.unwrap_or_default();
+                assert!(
+                    msg.contains("invalid model selection"),
+                    "expected captured stderr message, got: {msg:?}"
+                );
+                return;
+            }
+        }
+        panic!("timed out waiting for TurnFinished");
     }
 }

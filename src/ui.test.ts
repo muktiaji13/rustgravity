@@ -2082,4 +2082,114 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
     }
   });
+
+  it("test_gemini_neon_medium_alias_tasks_drawer_refresh_and_ctrl_alt_o_overview", async () => {
+    const { client } = createMockClient();
+    const boot = await client.getBootstrapState();
+    boot.models = [
+      {
+        id: "gemini-4-carbon-high",
+        display_name: "Gemini Carbon (High)",
+        family_label: "Gemini Carbon",
+        effort: "high",
+      },
+      {
+        id: "gemini-4-neon-low",
+        display_name: "Gemini Neon (Low)",
+        family_label: "Gemini Neon",
+        effort: "low",
+      },
+      {
+        id: "gemini-4-neon-medium",
+        display_name: "Gemini Neon (Medium)",
+        family_label: "Gemini Neon",
+        effort: "medium",
+      },
+      {
+        id: "gemini-4-neon-high",
+        display_name: "Gemini Neon (High)",
+        family_label: "Gemini Neon",
+        effort: "high",
+      },
+    ];
+    client.refreshModels = vi.fn().mockResolvedValue(boot.models);
+    // Simulate bare model alias (`gemini-4-neon`) + `medium` effort from CLI/Issue #1
+    boot.conversations[0].model = "gemini-4-neon";
+    boot.conversations[0].effort = "medium";
+    boot.settings.default_model = "gemini-4-neon";
+    boot.settings.default_effort = "medium";
+
+    client.getConversationOverview = vi.fn().mockResolvedValue({
+      artifacts: [],
+      brain_tasks: [
+        {
+          id: "Brain Task A",
+          filename: "task_a.md",
+          preview_line: "Synced task log",
+        },
+      ],
+      subagents: [],
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Model pill must resolve bare `gemini-4-neon` + `medium` to `Gemini Neon` + `Medium`
+      const trigger = root.querySelector("#composer-model-trigger")!;
+      expect(trigger.textContent).toContain("Gemini Neon");
+      expect(trigger.textContent).toContain("Medium");
+
+      // Opening Settings -> Models selects `gemini-4-neon-medium`
+      root
+        .querySelector<HTMLButtonElement>("[data-action='open-settings']")!
+        .click();
+      root
+        .querySelector<HTMLElement>("[data-settings-tab='models']")!
+        .click();
+      const sel = root.querySelector<HTMLSelectElement>(
+        "#settings-default-model",
+      )!;
+      expect(sel.value).toBe("gemini-4-neon-medium");
+
+      // Switching Right Side Panel to Tasks must render brain tasks once getConversationOverview resolves
+      root
+        .querySelector<HTMLButtonElement>("[data-action='close-settings']")!
+        .click();
+      root
+        .querySelector<HTMLButtonElement>("[data-action='toggle-diff-drawer']")!
+        .click();
+      await Promise.resolve();
+      root
+        .querySelector<HTMLButtonElement>(
+          "[data-action='switch-right-tab'][data-right-tab='tasks']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(root.querySelector(".rg-drawer")?.textContent).toContain(
+        "Brain Task A",
+      );
+
+      // Ctrl+Alt+O closes drawer & opens overview while loading conversation overview
+      vi.mocked(client.getConversationOverview).mockClear();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "o",
+          ctrlKey: true,
+          altKey: true,
+          bubbles: true,
+        }),
+      );
+      await Promise.resolve();
+      expect(client.getConversationOverview).toHaveBeenCalledWith("conv-1");
+    } finally {
+      unmount();
+    }
+  });
 });

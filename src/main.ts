@@ -308,11 +308,13 @@ export async function mountApp(
       (c) => c.local_id === state.activeConversationId,
     );
     const currentModel = activeConv?.model || state.settings.default_model;
+    const currentEffort = activeConv?.effort || state.settings.default_effort;
     slot.innerHTML = renderModelPickerHtml(
       state,
       currentModel,
       modelMenu,
       usageRefreshBusy,
+      currentEffort,
     );
   }
 
@@ -691,6 +693,9 @@ export async function mountApp(
     } else if (tab === "tasks") {
       if (cid && !state.overviewByConv[cid]) {
         await loadConversationOverview(cid);
+        if (!disposed && state.diffDrawerOpen && state.rightPanelTab === "tasks") {
+          refreshRightPanelOnly();
+        }
       }
     } else if (tab === "artifacts") {
       if (cid && !state.overviewByConv[cid]) {
@@ -2206,9 +2211,12 @@ export async function mountApp(
               (c) => c.local_id === state.activeConversationId,
             );
             const currentModel = activeConv?.model || state.settings.default_model;
+            const currentEffort =
+              activeConv?.effort || state.settings.default_effort;
             modelMenu.activeSubmenu = resolveInitialModelSubmenu(
               state.models,
               currentModel,
+              currentEffort,
             );
             refreshPopoverSlot();
           } else {
@@ -3274,6 +3282,9 @@ export async function mountApp(
           ...state.settings,
           default_mode: val,
         });
+        if (!state.activeConversationId) {
+          refreshComposerMenusOnly();
+        }
         refreshSettingsOnly();
         return;
       }
@@ -3360,6 +3371,9 @@ export async function mountApp(
           default_model: val,
           default_effort: entry?.effort || state.settings.default_effort,
         });
+        if (!state.activeConversationId) {
+          refreshComposerMenusOnly();
+        }
         refreshSettingsOnly();
       }
     } catch {
@@ -3466,6 +3480,14 @@ export async function mountApp(
         };
         refreshRightPanelOnly();
         refreshOverviewOnly();
+        if (state.overviewOpen) {
+          void loadConversationOverview(state.activeConversationId);
+          void loadGitDiff().then(() => {
+            if (!disposed && state.overviewOpen && !state.diffDrawerOpen) {
+              refreshOverviewOnly();
+            }
+          });
+        }
         return;
       }
 

@@ -228,6 +228,26 @@ pub fn parse_agy_line(line: &str) -> ParsedAgyEvent {
     }
 }
 
+fn model_disallows_effort(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().contains("orchestrator")
+}
+
+fn extract_model_effort_suffix(model: &str) -> Option<&'static str> {
+    let lower = model.trim().to_ascii_lowercase();
+    for (suffix, effort) in [
+        ("-xhigh", "xhigh"),
+        ("-medium", "medium"),
+        ("-high", "high"),
+        ("-low", "low"),
+        ("-max", "max"),
+    ] {
+        if lower.ends_with(suffix) {
+            return Some(effort);
+        }
+    }
+    None
+}
+
 pub fn build_session_args(
     model: &str,
     effort: &str,
@@ -242,13 +262,26 @@ pub fn build_session_args(
         "--output-format".to_string(),
         "stream-json".to_string(),
     ];
-    if !model.trim().is_empty() {
+    let trimmed_model = model.trim();
+    if !trimmed_model.is_empty() {
         args.push("--model".to_string());
-        args.push(model.trim().to_string());
+        args.push(trimmed_model.to_string());
     }
-    if !effort.trim().is_empty() {
+    let effective_effort = if model_disallows_effort(trimmed_model) {
+        None
+    } else if let Some(suffix_effort) = extract_model_effort_suffix(trimmed_model) {
+        Some(suffix_effort)
+    } else {
+        let trimmed_effort = effort.trim();
+        if trimmed_effort.is_empty() {
+            None
+        } else {
+            Some(trimmed_effort)
+        }
+    };
+    if let Some(eff) = effective_effort {
         args.push("--effort".to_string());
-        args.push(effort.trim().to_string());
+        args.push(eff.to_string());
     }
     if let Some(conv_id) = agy_conversation_id {
         if !conv_id.trim().is_empty() {
@@ -359,6 +392,50 @@ mod tests {
                 assert_eq!(tool_output.as_deref(), Some("Cargo.toml\nsrc/"));
             }
             other => panic!("unexpected: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_build_session_args_syncs_neon_medium_and_omits_orchestrator_effort() {
+        let bare_neon_med = build_session_args(
+            "gemini-4-neon",
+            "medium",
+            ExecutionMode::RequestReview,
+            false,
+            false,
+            None,
+        );
+        let m_idx = bare_neon_med.iter().position(|a| a == "--model").unwrap();
+        assert_eq!(bare_neon_med[m_idx + 1], "gemini-4-neon");
+        let e_idx = bare_neon_med.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(bare_neon_med[e_idx + 1], "medium");
+
+        // Stale "high" effort must never conflict with explicit "-medium" model ID
+        let suffixed_stale = build_session_args(
+            "gemini-4-neon-medium",
+            "high",
+            ExecutionMode::RequestReview,
+            false,
+            false,
+            None,
+        );
+        let se_idx = suffixed_stale.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(suffixed_stale[se_idx + 1], "medium");
+
+        // Orchestrator models reject any --effort flag on agy CLI
+        for orch in ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"] {
+            let orch_args = build_session_args(
+                orch,
+                "high",
+                ExecutionMode::RequestReview,
+                false,
+                false,
+                None,
+            );
+            assert!(
+                !orch_args.iter().any(|a| a == "--effort"),
+                "expected no --effort for orchestrator model {orch}: {orch_args:?}"
+            );
         }
     }
 }

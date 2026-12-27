@@ -7,6 +7,7 @@ function renderConversationRow(
   conv: ConversationMeta,
   activeId: string | null,
   projectBadge: string | null,
+  isRunning: boolean,
 ): string {
   const isActive = conv.local_id === activeId ? " is-active" : "";
   const age = formatRelativeAge(conv.updated_at_ms);
@@ -14,15 +15,18 @@ function renderConversationRow(
   const sub = projectBadge
     ? `<div class="rg-conv-sub" style="display:flex;align-items:center;gap:4px">${ICONS.folder}<span>${escapeHtml(projectBadge)}</span></div>`
     : "";
+  const statusSlot = isRunning
+    ? `<span class="rg-conv-running" title="Conversation is running"><span class="rg-spinner" aria-hidden="true"></span><span>Running</span></span>`
+    : `<span class="rg-conv-age">${escapeHtml(age)}</span>`;
 
   return `
-    <div class="rg-conv-item${isActive}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
+    <div class="rg-conv-item${isActive}${isRunning ? " is-running" : ""}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
       <div class="rg-conv-main">
         <div class="rg-conv-title">${escapeHtml(conv.title)}</div>
         ${sub}
       </div>
       <div class="rg-conv-meta">
-        <span class="rg-conv-age">${escapeHtml(age)}</span>
+        ${statusSlot}
         <span class="rg-conv-actions">
           <button type="button" class="rg-mini-btn" data-action="pin-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="${pinLabel}">${conv.pinned ? ICONS.starFilled : ICONS.star}</button>
           <button type="button" class="rg-mini-btn" data-action="rename-conv" data-conv-id="${escapeHtml(conv.local_id)}" title="Rename">${ICONS.edit}</button>
@@ -63,6 +67,7 @@ export function renderSidebarHtml(
               c,
               state.activeConversationId,
               c.project_id ? projectMap.get(c.project_id)?.name || null : null,
+              Boolean(state.inFlightByConv[c.local_id]),
             ),
           )
           .join("")
@@ -90,7 +95,12 @@ export function renderSidebarHtml(
               ? ""
               : convs
                   .map((c) =>
-                    renderConversationRow(c, state.activeConversationId, null),
+                    renderConversationRow(
+                      c,
+                      state.activeConversationId,
+                      null,
+                      Boolean(state.inFlightByConv[c.local_id]),
+                    ),
                   )
                   .join("")
           }
@@ -105,7 +115,14 @@ export function renderSidebarHtml(
       ? `
       <div class="rg-section-header"><span>Not In Project</span></div>
       ${ungrouped
-        .map((c) => renderConversationRow(c, state.activeConversationId, null))
+        .map((c) =>
+          renderConversationRow(
+            c,
+            state.activeConversationId,
+            null,
+            Boolean(state.inFlightByConv[c.local_id]),
+          ),
+        )
         .join("")}
     `
       : "";

@@ -269,6 +269,11 @@ export interface FilePreviewContent {
   size_bytes: number;
 }
 
+export interface UndoTurnResult {
+  transcript: Transcript;
+  restored_prompt: string;
+}
+
 export type FrontendStreamEvent =
   | {
       type: "turn_started";

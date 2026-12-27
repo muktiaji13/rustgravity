@@ -126,30 +126,19 @@ function renderTurn(
     ? ` | ${turn.usage.total_tokens.toLocaleString()} tokens`
     : "";
 
-  const showPendingThinking =
-    isLatest &&
-    Boolean(state.inFlightByConv[convId]) &&
-    turn.steps.length === 0;
-
-  const pendingRowHtml = showPendingThinking
+  const isTurnRunning = isLatest && Boolean(state.inFlightByConv[convId]);
+  const liveProgressHtml = isTurnRunning
     ? `
-      <div class="rg-step-card">
-        <summary>
-          <span style="display:inline-flex;align-items:center;gap:6px">${ICONS.thinking}<span>Starting turn...</span></span>
-          <span class="rg-status-pill is-active">active</span>
-        </summary>
+      <div class="rg-live-turn-bar" id="live-turn-progress-bar" data-turn-id="${escapeHtml(turn.turn_id)}">
+        <span class="rg-spinner" aria-hidden="true"></span>
+        <span class="rg-live-turn-label" id="live-turn-progress-label">${escapeHtml(describeLiveTurnProgress(turn))}</span>
       </div>
     `
     : "";
 
-  return `
-    <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
-      <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
-      <div class="rg-assistant-block">
-        ${turn.steps.map((s) => renderStep(turn.turn_id, s, state.settings.conversation_steps === "verbose")).join("")}
-        ${pendingRowHtml}
-        ${permissionCardHtml}
-        <div class="rg-turn-footer">
+  const copyBtnHtml = isTurnRunning
+    ? ""
+    : `
           <button
             type="button"
             class="rg-mini-btn"
@@ -158,11 +147,70 @@ function renderTurn(
             data-turn-text="${escapeHtml(assistantText)}"
             title="Copy response"
           >${ICONS.copy}<span>Copy</span></button>
-          <span>${escapeHtml(formatRelativeAge(turn.created_at_ms))}${escapeHtml(tokensInfo)}</span>
+    `;
+
+  const metaSpanHtml = isTurnRunning
+    ? ""
+    : `<span>${escapeHtml(formatRelativeAge(turn.created_at_ms))}${escapeHtml(tokensInfo)}</span>`;
+
+  return `
+    <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
+      <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
+      <div class="rg-assistant-block">
+        ${turn.steps.map((s) => renderStep(turn.turn_id, s, state.settings.conversation_steps === "verbose")).join("")}
+        ${liveProgressHtml}
+        ${permissionCardHtml}
+        <div class="rg-turn-footer">
+          ${copyBtnHtml}
+          <button
+            type="button"
+            class="rg-mini-btn rg-undo-turn-btn"
+            style="display:inline-flex;align-items:center;gap:4px"
+            data-action="undo-turn"
+            data-conv-id="${escapeHtml(convId)}"
+            data-turn-id="${escapeHtml(turn.turn_id)}"
+            data-user-text="${escapeHtml(turn.user_text)}"
+            title="Undo sent prompt and edit in composer"
+          >${ICONS.undo}<span>Undo</span></button>
+          ${metaSpanHtml}
         </div>
       </div>
     </article>
   `;
+}
+
+export function describeLiveTurnProgress(turn: TurnRecord): string {
+  for (let i = turn.steps.length - 1; i >= 0; i -= 1) {
+    const s = turn.steps[i];
+    if (s.status !== "active") {
+      continue;
+    }
+    if (s.kind === "tool") {
+      return s.tool_name ? `Running ${s.tool_name}...` : "Running tool...";
+    }
+    if (s.kind === "thinking") {
+      return "Thinking...";
+    }
+    if (s.kind === "agent-response") {
+      return "Writing response...";
+    }
+    if (s.kind === "permission-denied") {
+      return "Waiting for permission...";
+    }
+  }
+  if (turn.steps.length === 0) {
+    return "Starting turn...";
+  }
+  const last = turn.steps[turn.steps.length - 1];
+  if (last.kind === "tool") {
+    return last.tool_name
+      ? `Processing ${last.tool_name} result...`
+      : "Processing tool result...";
+  }
+  if (last.kind === "thinking") {
+    return "Continuing next step...";
+  }
+  return "Agent is still working...";
 }
 
 export interface AuthBannerUiState {

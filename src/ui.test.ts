@@ -1154,4 +1154,148 @@ describe("RustGravity Antigravity 2.0 UI", () => {
 
     expect(/[\u{1F300}-\u{1FAFF}]/u.test(root.textContent || "")).toBe(false);
   });
+
+  it("shows sidebar running spinner, continuous live turn progress across DONE steps, and restores undone prompt into composer", async () => {
+    const root = document.createElement("div");
+    const { client, emit } = createMockClient();
+    const prevTurn = {
+      turn_id: "turn-old",
+      user_text: "Previous question",
+      created_at_ms: Date.now() - 120_000,
+      steps: [
+        {
+          step_index: 1,
+          kind: "agent-response" as const,
+          status: "done" as const,
+          text: "Previous answer",
+          tool_name: null,
+          tool_params_json: null,
+          error_message: null,
+          duration_seconds: null,
+        },
+      ],
+      usage: null,
+      denied_actions: [],
+    };
+    client.getConversationTranscript = vi.fn().mockResolvedValue({
+      local_id: "conv-1",
+      turns: [prevTurn],
+    });
+    client.sendChatMessage = vi.fn().mockResolvedValue("turn-live-1");
+    client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: {
+        local_id: "conv-1",
+        turns: [prevTurn],
+      },
+      restored_prompt: "Run slow build check",
+    });
+
+    await mountApp(root, client);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Idle sidebar shows relative age, no spinner
+    const convRowBefore = root.querySelector(".rg-conv-item[data-conv-id='conv-1']")!;
+    expect(convRowBefore.querySelector(".rg-conv-age")).not.toBeNull();
+    expect(convRowBefore.querySelector(".rg-conv-running")).toBeNull();
+
+    // Send a prompt -> turn enters in-flight state
+    const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    input.value = "Run slow build check";
+    root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Sidebar replaces timestamp with animated Running indicator
+    const convRowRunning = root.querySelector(".rg-conv-item[data-conv-id='conv-1']")!;
+    expect(convRowRunning.querySelector(".rg-conv-age")).toBeNull();
+    expect(convRowRunning.querySelector(".rg-conv-running .rg-spinner")).not.toBeNull();
+    expect(convRowRunning.textContent).toContain("Running");
+
+    // Continuous progress bar stays visible before steps arrive
+    expect(root.querySelector("#live-turn-progress-label")?.textContent).toBe(
+      "Starting turn...",
+    );
+
+    // Emit active tool step, then transition it to DONE while still in-flight
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "turn-live-1",
+      delta: null,
+      step: {
+        step_index: 1,
+        kind: "tool",
+        status: "active",
+        text: "",
+        tool_name: "run_command",
+        tool_params_json: "{}",
+        tool_output: "Running...",
+        error_message: null,
+        duration_seconds: null,
+      },
+    });
+    expect(root.querySelector("#live-turn-progress-label")?.textContent).toBe(
+      "Running run_command...",
+    );
+
+    emit({
+      type: "step_delta",
+      local_id: "conv-1",
+      turn_id: "turn-live-1",
+      delta: null,
+      step: {
+        step_index: 1,
+        kind: "tool",
+        status: "done",
+        text: "",
+        tool_name: "run_command",
+        tool_params_json: "{}",
+        tool_output: "ok",
+        error_message: null,
+        duration_seconds: 1.2,
+      },
+    });
+    // Progress bar MUST remain visible and indicate active continuation even after step 1 is DONE
+    expect(root.querySelector("#live-turn-progress-bar")).not.toBeNull();
+    expect(root.querySelector("#live-turn-progress-label")?.textContent).toBe(
+      "Processing run_command result...",
+    );
+
+    // Finish turn -> sidebar reverts to timestamp & progress bar disappears
+    emit({
+      type: "turn_finished",
+      local_id: "conv-1",
+      turn_id: "turn-live-1",
+      status: "SUCCESS",
+      usage: null,
+      denied_actions: [],
+      error: null,
+    });
+    expect(root.querySelector("#live-turn-progress-bar")).toBeNull();
+    expect(
+      root.querySelector(".rg-conv-item[data-conv-id='conv-1'] .rg-conv-running"),
+    ).toBeNull();
+    expect(
+      root.querySelector(".rg-conv-item[data-conv-id='conv-1'] .rg-conv-age"),
+    ).not.toBeNull();
+
+    // Click Undo on the sent turn -> restores prompt back into composer input for editing
+    const undoBtn = root.querySelector<HTMLButtonElement>(
+      "[data-action='undo-turn'][data-turn-id='turn-live-1']",
+    )!;
+    undoBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(client.undoConversationTurn).toHaveBeenCalledWith(
+      "conv-1",
+      "turn-live-1",
+      "Run slow build check",
+    );
+    expect(root.querySelectorAll(".rg-turn").length).toBe(1);
+    expect(root.querySelector<HTMLTextAreaElement>("#composer-input")?.value).toBe(
+      "Run slow build check",
+    );
+  });
 });

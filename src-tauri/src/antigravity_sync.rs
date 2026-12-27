@@ -978,6 +978,276 @@ pub fn sync_ide_snapshot_to_cli(
     Ok(true)
 }
 
+fn find_rollback_step_idx(
+    cli_root: &Path,
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    cli_db: &Path,
+    target_user_text: &str,
+    target_created_at_ms: u64,
+) -> Option<i64> {
+    let wanted = target_user_text.trim();
+
+    let mut transcript_candidates = vec![cli_root
+        .join("brain")
+        .join(agy_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl")];
+    for dir in gemini_dirs {
+        for sub in ["antigravity-cli", "antigravity"] {
+            let p = dir
+                .join(sub)
+                .join("brain")
+                .join(agy_id)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if !transcript_candidates.contains(&p) {
+                transcript_candidates.push(p);
+            }
+        }
+    }
+
+    for tr_path in transcript_candidates {
+        let Ok(meta) = fs::metadata(&tr_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Some(content) = read_tail_window_string(&tr_path, meta.len()) else {
+            continue;
+        };
+        let mut active_turns: Vec<(usize, String, u64)> = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || (!trimmed.contains("USER_EXPLICIT") && !trimmed.contains("USER_INPUT"))
+            {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let source = val.get("source").and_then(Value::as_str).unwrap_or("");
+            let step_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+            if source != "USER_EXPLICIT" && step_type != "USER_INPUT" {
+                continue;
+            }
+            let Some(step_idx) = val
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+            else {
+                continue;
+            };
+            let Some(raw_content) = val.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(clean_text) = extract_clean_user_request(raw_content) else {
+                continue;
+            };
+            let created_ms = val
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp_ms)
+                .unwrap_or(0);
+            while let Some((prev_idx, _, _)) = active_turns.last() {
+                if *prev_idx >= step_idx {
+                    active_turns.pop();
+                } else {
+                    break;
+                }
+            }
+            active_turns.push((step_idx, clean_text, created_ms));
+        }
+
+        if let Some((idx, _, _)) = active_turns
+            .iter()
+            .filter(|(_, txt, _)| txt.trim() == wanted)
+            .min_by_key(|(idx, _, ts)| {
+                let diff = if target_created_at_ms > 0 && *ts > 0 {
+                    ts.abs_diff(target_created_at_ms)
+                } else {
+                    u64::MAX / 2
+                };
+                // Prefer closest timestamp; break ties toward later occurrences
+                (diff, usize::MAX - *idx)
+            })
+        {
+            return i64::try_from(*idx).ok();
+        }
+    }
+
+    if !wanted.is_empty() && cli_db.is_file() {
+        if let Ok(conn) = Connection::open_with_flags(
+            cli_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            let _ = conn.busy_timeout(Duration::from_millis(1000));
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT idx, step_payload FROM steps WHERE step_type = 14 ORDER BY idx DESC")
+            {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                }) {
+                    for (idx, payload) in rows.flatten() {
+                        let text = String::from_utf8_lossy(&payload);
+                        if text.contains(wanted) {
+                            return Some(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn rewrite_trimmed_cli_transcript(
+    cli_root: &Path,
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    rollback_idx: i64,
+) -> Result<(), String> {
+    let cli_tr = cli_root
+        .join("brain")
+        .join(agy_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+
+    if !cli_tr.is_file() {
+        for dir in gemini_dirs {
+            let ide_tr = dir
+                .join("antigravity")
+                .join("brain")
+                .join(agy_id)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if ide_tr.is_file() {
+                copy_tail_file_aligned(&ide_tr, &cli_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES)?;
+                break;
+            }
+        }
+    }
+
+    if !cli_tr.is_file() {
+        return Ok(());
+    }
+
+    let meta = fs::metadata(&cli_tr)
+        .map_err(|e| format!("Failed reading metadata for {}: {e}", cli_tr.display()))?;
+    let Some(content) = read_tail_window_string(&cli_tr, meta.len()) else {
+        return Ok(());
+    };
+    let mut kept_lines: Vec<&str> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let drop_line = serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|v| v.get("step_index").and_then(Value::as_i64))
+            .is_some_and(|si| si >= rollback_idx);
+        if !drop_line {
+            kept_lines.push(line);
+        }
+    }
+
+    let mut out_text = kept_lines.join("\n");
+    if !out_text.is_empty() {
+        out_text.push('\n');
+    }
+
+    let tmp = cli_tr.with_extension("jsonl.tmp");
+    fs::write(&tmp, out_text.as_bytes())
+        .map_err(|e| format!("Failed writing trimmed CLI transcript: {e}"))?;
+    fs::rename(&tmp, &cli_tr).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed activating trimmed CLI transcript: {e}")
+    })
+}
+
+/// Rolls back an Antigravity CLI conversation snapshot to before the step index of
+/// `target_user_text` without modifying the live IDE database under `~/.gemini/antigravity/`.
+pub fn rollback_cli_conversation_to_turn(
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    target_user_text: &str,
+    target_created_at_ms: u64,
+) -> Result<bool, String> {
+    if !is_safe_segment(agy_id) {
+        return Err("Invalid Antigravity conversation ID".to_string());
+    }
+    let _ = sync_ide_snapshot_to_cli(gemini_dirs, agy_id, false);
+    let Some(primary_gemini) = gemini_dirs.first() else {
+        return Ok(false);
+    };
+    let cli_root = primary_gemini.join("antigravity-cli");
+    let cli_db = cli_root
+        .join("conversations")
+        .join(format!("{agy_id}.db"));
+
+    let Some(rollback_idx) = find_rollback_step_idx(
+        &cli_root,
+        gemini_dirs,
+        agy_id,
+        &cli_db,
+        target_user_text,
+        target_created_at_ms,
+    ) else {
+        return Ok(false);
+    };
+
+    if cli_db.is_file() {
+        let mut conn = Connection::open(&cli_db)
+            .map_err(|e| format!("Failed opening CLI DB for rollback: {e}"))?;
+        let _ = conn.busy_timeout(Duration::from_millis(2000));
+
+        let mut existing_tables = std::collections::HashSet::<String>::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .map_err(|e| format!("Failed inspecting SQLite tables: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("Failed listing SQLite tables: {e}"))?;
+            for name in rows.flatten() {
+                existing_tables.insert(name);
+            }
+        }
+
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed starting rollback transaction: {e}"))?;
+        for tbl in [
+            "steps",
+            "gen_metadata",
+            "executor_metadata",
+            "parent_references",
+            "battle_mode_infos",
+        ] {
+            if existing_tables.contains(tbl) {
+                let sql = format!("DELETE FROM {tbl} WHERE idx >= ?1");
+                tx.execute(&sql, [rollback_idx])
+                    .map_err(|e| format!("Failed rolling back {tbl}: {e}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed committing rollback transaction: {e}"))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    rewrite_trimmed_cli_transcript(&cli_root, gemini_dirs, agy_id, rollback_idx)?;
+    invalidate_transcript_cache_for_conv(agy_id);
+    Ok(true)
+}
+
 fn format_num(mut n: u64) -> String {
     if n == 0 {
         return "0".to_string();
@@ -2192,5 +2462,68 @@ mod tests {
             .join("logs")
             .join("transcript.jsonl")
             .is_file());
+    }
+
+    #[test]
+    fn test_rollback_cli_conversation_to_turn_rewinds_sqlite_and_transcript() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let cli_root = gemini.join("antigravity-cli");
+        let conv_dir = cli_root.join("conversations");
+        let logs = cli_root
+            .join("brain")
+            .join("conv-undo-exec")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let db_path = conv_dir.join("conv-undo-exec.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY);
+             INSERT INTO steps VALUES (0, 14, X'7475726E2031'), (1, 15, X'616E7331'), (2, 14, X'7475726E2032'), (3, 15, X'616E7332');
+             INSERT INTO gen_metadata VALUES (0), (1), (2), (3);",
+        )
+        .unwrap();
+        drop(conn);
+
+        std::fs::write(
+            logs.join("transcript.jsonl"),
+            [
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:00:00Z","content":"turn one"}"#,
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:00:02Z","content":"answer one"}"#,
+                r#"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:01:00Z","content":"turn two to undo"}"#,
+                r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:01:02Z","content":"answer two"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let rolled = rollback_cli_conversation_to_turn(
+            std::slice::from_ref(&gemini),
+            "conv-undo-exec",
+            "turn two to undo",
+            parse_timestamp_ms("2026-12-27T01:01:00Z").unwrap(),
+        )
+        .unwrap();
+        assert!(rolled);
+
+        let check = Connection::open(&db_path).unwrap();
+        let max_idx: Option<i64> = check.query_row("SELECT MAX(idx) FROM steps", [], |r| r.get(0)).unwrap();
+        assert_eq!(max_idx, Some(1));
+        let gen_cnt: i64 = check.query_row("SELECT COUNT(*) FROM gen_metadata", [], |r| r.get(0)).unwrap();
+        assert_eq!(gen_cnt, 2);
+
+        let tr = load_brain_transcript_from_dirs(
+            std::slice::from_ref(&gemini),
+            "agy-conv-undo-exec",
+            "conv-undo-exec",
+        )
+        .unwrap();
+        assert_eq!(tr.turns.len(), 1);
+        assert_eq!(tr.turns[0].user_text, "turn one");
+        assert_eq!(tr.turns[0].steps[0].text, "answer one");
     }
 }

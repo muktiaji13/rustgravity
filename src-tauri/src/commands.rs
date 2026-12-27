@@ -6,14 +6,15 @@ use crate::agy_cli::{
 };
 use crate::antigravity_sync::{
     compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
-    load_brain_transcript_from_dirs, read_brain_item_preview, scan_customizations,
-    summarize_local_token_usage, sync_ide_snapshot_to_cli, sync_local_antigravity_state,
+    load_brain_transcript_from_dirs, read_brain_item_preview, rollback_cli_conversation_to_turn,
+    scan_customizations, summarize_local_token_usage, sync_ide_snapshot_to_cli,
+    sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
     CustomizationsSnapshot, ExecutionMode, FilePreviewContent, GitDiffSummary, ModelEntry,
     Project, QuotaSnapshot, RemoteControlStatus, SyncStateResult, TokenAnalyticsSnapshot,
-    Transcript,
+    Transcript, UndoTurnResult,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
@@ -219,16 +220,15 @@ pub async fn delete_conversation_cmd(
     ctx.storage.delete_conversation(&local_id)
 }
 
-#[tauri::command]
-pub async fn get_conversation_transcript(
-    ctx: State<'_, AppContext>,
-    local_id: String,
+async fn assemble_conversation_transcript(
+    ctx: &AppContext,
+    local_id: &str,
 ) -> Result<Transcript, String> {
-    let mut local_transcript = ctx.storage.load_transcript(&local_id)?;
-    let active_turn_id = ctx.sessions.active_turn_id(&local_id).await;
-    if let Ok(Some(meta)) = ctx.storage.get_conversation(&local_id) {
+    let mut local_transcript = ctx.storage.load_transcript(local_id)?;
+    let active_turn_id = ctx.sessions.active_turn_id(local_id).await;
+    if let Ok(Some(meta)) = ctx.storage.get_conversation(local_id) {
         if let Some(agy_id) = meta.agy_conversation_id {
-            let local_id_owned = local_id.clone();
+            let local_id_owned = local_id.to_string();
             if let Ok(Some(mut imported)) = tokio::task::spawn_blocking(move || {
                 let gemini_dirs = discover_gemini_dirs();
                 load_brain_transcript_from_dirs(&gemini_dirs, &local_id_owned, &agy_id)
@@ -270,6 +270,83 @@ pub async fn get_conversation_transcript(
         }
     }
     Ok(local_transcript)
+}
+
+#[tauri::command]
+pub async fn get_conversation_transcript(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+) -> Result<Transcript, String> {
+    assemble_conversation_transcript(&ctx, &local_id).await
+}
+
+#[tauri::command]
+pub async fn undo_conversation_turn_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+    turn_id: String,
+    user_text: String,
+) -> Result<UndoTurnResult, String> {
+    let _ = ctx.sessions.stop_active(&local_id).await;
+    let current = assemble_conversation_transcript(&ctx, &local_id).await?;
+    let target_pos = current
+        .turns
+        .iter()
+        .position(|t| t.turn_id == turn_id)
+        .or_else(|| {
+            let trimmed = user_text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                current.turns.iter().rposition(|t| t.user_text.trim() == trimmed)
+            }
+        })
+        .ok_or_else(|| "Turn not found for undo".to_string())?;
+
+    let target_turn = &current.turns[target_pos];
+    let restored_prompt = target_turn.user_text.clone();
+    let target_created_ms = target_turn.created_at_ms;
+    let undone_turn_ids: std::collections::HashSet<&str> = current.turns[target_pos..]
+        .iter()
+        .map(|t| t.turn_id.as_str())
+        .collect();
+
+    let mut local_transcript = ctx.storage.load_transcript(&local_id)?;
+    let local_cut = local_transcript.turns.iter().position(|lt| {
+        undone_turn_ids.contains(lt.turn_id.as_str())
+            || lt.created_at_ms >= target_created_ms
+            || (lt.user_text.trim() == restored_prompt.trim()
+                && lt.created_at_ms.abs_diff(target_created_ms) <= 90_000)
+    });
+    if let Some(cut_idx) = local_cut {
+        local_transcript.turns.truncate(cut_idx);
+        ctx.storage.save_transcript(&local_transcript)?;
+    }
+
+    if let Some(mut meta) = ctx.storage.get_conversation(&local_id)? {
+        if let Some(agy_id) = meta.agy_conversation_id.clone() {
+            let prompt_for_sync = restored_prompt.clone();
+            tokio::task::spawn_blocking(move || {
+                let gemini_dirs = discover_gemini_dirs();
+                rollback_cli_conversation_to_turn(
+                    &gemini_dirs,
+                    &agy_id,
+                    &prompt_for_sync,
+                    target_created_ms,
+                )
+            })
+            .await
+            .map_err(|e| format!("Undo rollback task failed: {e}"))??;
+        }
+        meta.updated_at_ms = crate::storage::now_ms();
+        let _ = ctx.storage.update_conversation(meta);
+    }
+
+    let transcript = assemble_conversation_transcript(&ctx, &local_id).await?;
+    Ok(UndoTurnResult {
+        transcript,
+        restored_prompt,
+    })
 }
 
 #[tauri::command]

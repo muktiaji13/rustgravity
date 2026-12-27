@@ -20,6 +20,7 @@ import type {
   SyncStateResult,
   TokenAnalyticsSnapshot,
   Transcript,
+  UndoTurnResult,
 } from "./types";
 
 export interface ApiClient {
@@ -52,6 +53,11 @@ export interface ApiClient {
   ): Promise<ConversationMeta>;
   deleteConversation(localId: string): Promise<void>;
   getConversationTranscript(localId: string): Promise<Transcript>;
+  undoConversationTurn?(
+    localId: string,
+    turnId: string,
+    userText: string,
+  ): Promise<UndoTurnResult>;
   syncIdeConversationSnapshot?(localId: string): Promise<Transcript>;
   prewarmSession?(localId: string): Promise<void>;
   sendChatMessage(localId: string, prompt: string): Promise<string>;
@@ -168,6 +174,12 @@ export function createTauriApiClient(): ApiClient {
       invoke<void>("delete_conversation_cmd", { localId }),
     getConversationTranscript: (localId) =>
       invoke<Transcript>("get_conversation_transcript", { localId }),
+    undoConversationTurn: (localId, turnId, userText) =>
+      invoke<UndoTurnResult>("undo_conversation_turn_cmd", {
+        localId,
+        turnId,
+        userText,
+      }),
     syncIdeConversationSnapshot: (localId) =>
       invoke<Transcript>("sync_ide_conversation_snapshot_cmd", { localId }),
     prewarmSession: (localId) =>

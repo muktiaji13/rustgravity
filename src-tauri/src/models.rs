@@ -462,3 +462,9 @@ pub struct FilePreviewContent {
     pub truncated: bool,
     pub size_bytes: u64,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UndoTurnResult {
+    pub transcript: Transcript,
+    pub restored_prompt: String,
+}

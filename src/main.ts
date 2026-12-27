@@ -21,6 +21,7 @@ import type {
 } from "./types";
 import {
   type AuthBannerUiState,
+  describeLiveTurnProgress,
   formatToolStepBody,
   renderChatAreaHtml,
   stepDomKey,
@@ -1085,6 +1086,8 @@ export async function mountApp(
       };
       if (convId === state.activeConversationId) {
         renderFullShell();
+      } else {
+        refreshSidebarOnly();
       }
       return;
     }
@@ -1196,14 +1199,43 @@ export async function mountApp(
           refreshRightPanelOnly();
         }
       }
+      if (existingNode) {
+        const liveLabel = root.querySelector<HTMLElement>(
+          `#live-turn-progress-label`,
+        );
+        const activeTurn = state.transcripts[convId]?.turns.find(
+          (t) => t.turn_id === ev.turn_id,
+        );
+        if (liveLabel && activeTurn) {
+          liveLabel.textContent = describeLiveTurnProgress(activeTurn);
+        }
+      }
       return;
     }
 
     if (ev.type === "turn_finished") {
       batcher.flushNow();
       const updatedTranscript = applyStreamEventToTranscript(current, ev);
+      const hasFinishedTurn = updatedTranscript.turns.some(
+        (t) => t.turn_id === ev.turn_id,
+      );
       const latestTurnId =
         updatedTranscript.turns[updatedTranscript.turns.length - 1]?.turn_id;
+
+      // Turn was undone while in flight; clear stale inFlight state quietly
+      if (!hasFinishedTurn) {
+        if (!latestTurnId && state.inFlightByConv[convId]) {
+          state = {
+            ...state,
+            inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+          };
+          refreshSidebarOnly();
+          if (convId === state.activeConversationId) {
+            refreshChatAreaOnly();
+          }
+        }
+        return;
+      }
 
       state = {
         ...state,
@@ -1230,6 +1262,7 @@ export async function mountApp(
         const dq = onTurnFinishedDequeue(state, convId);
         state = dq.nextState;
         refreshChatAreaOnly();
+        refreshSidebarOnly();
         void refreshUsageInBackground();
         triggerAgentNotification(
           state.settings,
@@ -1255,6 +1288,7 @@ export async function mountApp(
           inFlightByConv: { ...state.inFlightByConv, [convId]: false },
         };
         refreshChatAreaOnly();
+        refreshSidebarOnly();
         if (ev.status === "ERROR") {
           triggerAgentNotification(
             state.settings,
@@ -1960,6 +1994,68 @@ export async function mountApp(
           const txt = target.getAttribute("data-turn-text") || "";
           if (txt && navigator.clipboard) {
             await navigator.clipboard.writeText(txt);
+          }
+          break;
+        }
+        case "undo-turn": {
+          const cid =
+            target.getAttribute("data-conv-id") || state.activeConversationId;
+          const tid = target.getAttribute("data-turn-id") || "";
+          const utext = target.getAttribute("data-user-text") || "";
+          if (!cid || !tid) {
+            break;
+          }
+          if (state.inFlightByConv[cid]) {
+            stoppedByUser[cid] = true;
+          }
+          try {
+            let nextTranscript = state.transcripts[cid] || {
+              local_id: cid,
+              turns: [],
+            };
+            let restored = utext;
+            if (client.undoConversationTurn) {
+              const res = await client.undoConversationTurn(cid, tid, utext);
+              nextTranscript = res.transcript;
+              restored = res.restored_prompt;
+            } else {
+              const cutIdx = nextTranscript.turns.findIndex(
+                (t) => t.turn_id === tid,
+              );
+              if (cutIdx >= 0) {
+                restored = nextTranscript.turns[cutIdx].user_text;
+                nextTranscript = {
+                  ...nextTranscript,
+                  turns: nextTranscript.turns.slice(0, cutIdx),
+                };
+              }
+            }
+            state = {
+              ...state,
+              inFlightByConv: { ...state.inFlightByConv, [cid]: false },
+              lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+              transcripts: { ...state.transcripts, [cid]: nextTranscript },
+            };
+            draftText = restored;
+            renderFullShell(true);
+            const inp =
+              root.querySelector<HTMLTextAreaElement>("#composer-input");
+            if (inp) {
+              inp.style.height = "auto";
+              inp.style.height = `${Math.min(inp.scrollHeight, 180)}px`;
+              if (typeof inp.setSelectionRange === "function") {
+                inp.setSelectionRange(draftText.length, draftText.length);
+              }
+            }
+          } catch (err) {
+            state = {
+              ...state,
+              lastErrorByConv: {
+                ...state.lastErrorByConv,
+                [cid]: err instanceof Error ? err.message : String(err),
+              },
+            };
+            renderFullShell();
           }
           break;
         }

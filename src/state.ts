@@ -48,7 +48,12 @@ export interface AppState {
   loadingTranscriptId: string | null;
   gitDiff: GitDiffSummary | null;
   inFlightByConv: Record<string, boolean>;
+  unreadByConv: Record<string, boolean>;
+  turnStartedAtByConv: Record<string, number>;
   queuedPromptsByConv: Record<string, string[]>;
+  draftByConv: Record<string, string>;
+  pendingNewDraft: string;
+  stashedDraftsByConv: Record<string, string[]>;
   lastErrorByConv: Record<string, string | null>;
   dismissedDenialTurns: Record<string, boolean>;
   sidebarCollapsed: boolean;
@@ -131,7 +136,12 @@ export function createInitialState(): AppState {
     loadingTranscriptId: null,
     gitDiff: null,
     inFlightByConv: {},
+    unreadByConv: {},
+    turnStartedAtByConv: {},
     queuedPromptsByConv: {},
+    draftByConv: {},
+    pendingNewDraft: "",
+    stashedDraftsByConv: {},
     lastErrorByConv: {},
     dismissedDenialTurns: {},
     sidebarCollapsed: false,
@@ -153,6 +163,63 @@ export function createInitialState(): AppState {
     selectedArtifactPreview: null,
     overviewByConv: {},
     searchQuery: "",
+  };
+}
+
+function omitKey<T>(map: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in map)) {
+    return map;
+  }
+  const next = { ...map };
+  delete next[key];
+  return next;
+}
+
+export function getActiveDraft(state: AppState): string {
+  if (state.activeConversationId) {
+    return state.draftByConv[state.activeConversationId] ?? "";
+  }
+  return state.pendingNewDraft;
+}
+
+export function setActiveDraft(state: AppState, text: string): AppState {
+  if (state.activeConversationId) {
+    const cid = state.activeConversationId;
+    const nextDrafts =
+      text.length > 0
+        ? { ...state.draftByConv, [cid]: text }
+        : omitKey(state.draftByConv, cid);
+    return { ...state, draftByConv: nextDrafts };
+  }
+  return { ...state, pendingNewDraft: text };
+}
+
+function setConvDraft(state: AppState, convId: string, text: string): AppState {
+  const nextDrafts =
+    text.length > 0
+      ? { ...state.draftByConv, [convId]: text }
+      : omitKey(state.draftByConv, convId);
+  return { ...state, draftByConv: nextDrafts };
+}
+
+export function pushStashedDraft(
+  state: AppState,
+  convId: string,
+  draft: string,
+): AppState {
+  if (!draft.trim()) {
+    return state;
+  }
+  const existing = state.stashedDraftsByConv[convId] || [];
+  if (existing.length > 0 && existing[existing.length - 1] === draft) {
+    return state;
+  }
+  return {
+    ...state,
+    stashedDraftsByConv: {
+      ...state.stashedDraftsByConv,
+      [convId]: [...existing, draft],
+    },
   };
 }
 
@@ -187,6 +254,11 @@ export function submitComposerPrompt(
         ...state.inFlightByConv,
         [convId]: true,
       },
+      unreadByConv: omitKey(state.unreadByConv, convId),
+      turnStartedAtByConv: {
+        ...state.turnStartedAtByConv,
+        [convId]: Date.now(),
+      },
       lastErrorByConv: {
         ...state.lastErrorByConv,
         [convId]: null,
@@ -209,6 +281,7 @@ export function onTurnFinishedDequeue(
           ...state.inFlightByConv,
           [convId]: false,
         },
+        turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
       },
       dispatchNext: null,
     };
@@ -221,6 +294,10 @@ export function onTurnFinishedDequeue(
       inFlightByConv: {
         ...state.inFlightByConv,
         [convId]: true,
+      },
+      turnStartedAtByConv: {
+        ...state.turnStartedAtByConv,
+        [convId]: Date.now(),
       },
       queuedPromptsByConv: {
         ...state.queuedPromptsByConv,
@@ -244,6 +321,137 @@ export function removeQueuedPrompt(
       ...state.queuedPromptsByConv,
       [convId]: next,
     },
+  };
+}
+
+export function editQueuedPrompt(
+  state: AppState,
+  convId: string,
+  index: number,
+  currentDraft: string,
+): { nextState: AppState; nextDraft: string | null } {
+  const existing = state.queuedPromptsByConv[convId] || [];
+  if (index < 0 || index >= existing.length) {
+    return { nextState: state, nextDraft: null };
+  }
+  const target = existing[index];
+  let nextState = removeQueuedPrompt(state, convId, index);
+  if (currentDraft.trim().length > 0 && currentDraft.trim() !== target.trim()) {
+    nextState = pushStashedDraft(nextState, convId, currentDraft);
+  }
+  nextState = setConvDraft(nextState, convId, target);
+  return { nextState, nextDraft: target };
+}
+
+export function restorePromptOnUndo(
+  state: AppState,
+  convId: string,
+  restoredPrompt: string,
+  currentDraft: string,
+): { nextState: AppState; nextDraft: string } {
+  let nextState: AppState = {
+    ...state,
+    inFlightByConv: {
+      ...state.inFlightByConv,
+      [convId]: false,
+    },
+    turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
+    unreadByConv: omitKey(state.unreadByConv, convId),
+    lastErrorByConv: {
+      ...state.lastErrorByConv,
+      [convId]: null,
+    },
+  };
+  if (
+    currentDraft.trim().length > 0 &&
+    currentDraft.trim() !== restoredPrompt.trim()
+  ) {
+    nextState = pushStashedDraft(nextState, convId, currentDraft);
+  }
+  nextState = setConvDraft(nextState, convId, restoredPrompt);
+  return { nextState, nextDraft: restoredPrompt };
+}
+
+export function restoreStashedDraft(
+  state: AppState,
+  convId: string,
+  currentDraft: string,
+): { nextState: AppState; nextDraft: string } {
+  const existing = state.stashedDraftsByConv[convId] || [];
+  if (existing.length === 0) {
+    return { nextState: state, nextDraft: currentDraft };
+  }
+  const restored = existing[existing.length - 1];
+  const popped = existing.slice(0, -1);
+  let nextState: AppState = {
+    ...state,
+    stashedDraftsByConv:
+      popped.length > 0
+        ? { ...state.stashedDraftsByConv, [convId]: popped }
+        : omitKey(state.stashedDraftsByConv, convId),
+  };
+  if (
+    currentDraft.trim().length > 0 &&
+    currentDraft.trim() !== restored.trim()
+  ) {
+    nextState = pushStashedDraft(nextState, convId, currentDraft);
+  }
+  nextState = setConvDraft(nextState, convId, restored);
+  return { nextState, nextDraft: restored };
+}
+
+export function discardStashedDraft(state: AppState, convId: string): AppState {
+  const existing = state.stashedDraftsByConv[convId] || [];
+  if (existing.length === 0) {
+    return state;
+  }
+  const popped = existing.slice(0, -1);
+  return {
+    ...state,
+    stashedDraftsByConv:
+      popped.length > 0
+        ? { ...state.stashedDraftsByConv, [convId]: popped }
+        : omitKey(state.stashedDraftsByConv, convId),
+  };
+}
+
+export function markConvUnreadOnFinish(
+  state: AppState,
+  convId: string,
+  isActiveConv: boolean,
+): AppState {
+  if (isActiveConv) {
+    return state;
+  }
+  return {
+    ...state,
+    unreadByConv: {
+      ...state.unreadByConv,
+      [convId]: true,
+    },
+  };
+}
+
+export function clearConvUnread(state: AppState, convId: string): AppState {
+  if (!state.unreadByConv[convId]) {
+    return state;
+  }
+  return {
+    ...state,
+    unreadByConv: omitKey(state.unreadByConv, convId),
+  };
+}
+
+export function cleanupConvUiState(state: AppState, convId: string): AppState {
+  return {
+    ...state,
+    inFlightByConv: omitKey(state.inFlightByConv, convId),
+    unreadByConv: omitKey(state.unreadByConv, convId),
+    turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
+    queuedPromptsByConv: omitKey(state.queuedPromptsByConv, convId),
+    draftByConv: omitKey(state.draftByConv, convId),
+    stashedDraftsByConv: omitKey(state.stashedDraftsByConv, convId),
+    lastErrorByConv: omitKey(state.lastErrorByConv, convId),
   };
 }
 
@@ -312,5 +520,14 @@ export function formatRelativeAge(timestampMs: number, nowMs = Date.now()): stri
     return `${hours}h`;
   }
   const days = Math.floor(hours / 24);
-  return `${days}d`;
+  if (days < 7) {
+    return `${days}d`;
+  }
+  if (days < 30) {
+    return `${Math.max(1, Math.floor(days / 7))}w`;
+  }
+  if (days < 365) {
+    return `${Math.max(1, Math.floor(days / 30))}mo`;
+  }
+  return `${Math.max(1, Math.floor(days / 365))}y`;
 }

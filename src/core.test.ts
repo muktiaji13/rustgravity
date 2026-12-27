@@ -5,8 +5,18 @@ import tauriConf from "../src-tauri/tauri.conf.json";
 import { renderSafeMarkdown } from "./markdown";
 import { StreamBatcher } from "./stream_batcher";
 import {
+  clearConvUnread,
+  cleanupConvUiState,
   createInitialState,
+  discardStashedDraft,
+  editQueuedPrompt,
+  formatRelativeAge,
+  getActiveDraft,
+  markConvUnreadOnFinish,
   onTurnFinishedDequeue,
+  restorePromptOnUndo,
+  restoreStashedDraft,
+  setActiveDraft,
   submitComposerPrompt,
 } from "./state";
 import {
@@ -102,6 +112,78 @@ describe("Queue mode reducer", () => {
     expect(d1.dispatchNext).toBe("follow up 1");
     expect(d1.nextState.inFlightByConv["c1"]).toBe(true);
     expect(d1.nextState.queuedPromptsByConv["c1"]).toEqual(["follow up 2"]);
+  });
+
+  it("formats relative ages across now, minutes, hours, days, weeks, months, and years", () => {
+    const base = 1_800_000_000_000;
+    expect(formatRelativeAge(base - 25_000, base)).toBe("now");
+    expect(formatRelativeAge(base - 90_000, base)).toBe("1m");
+    expect(formatRelativeAge(base - 4 * 3600_000, base)).toBe("4h");
+    expect(formatRelativeAge(base - 6 * 86400_000, base)).toBe("6d");
+    expect(formatRelativeAge(base - 14 * 86400_000, base)).toBe("2w");
+    expect(formatRelativeAge(base - 65 * 86400_000, base)).toBe("2mo");
+    expect(formatRelativeAge(base - 400 * 86400_000, base)).toBe("1y");
+  });
+
+  it("stacks stashed drafts on sequential queue edits and undo without concatenating, and tracks unread/drafts per conv", () => {
+    let s = createInitialState();
+    s = {
+      ...s,
+      activeConversationId: "c1",
+      inFlightByConv: { c1: true, c2: true },
+      turnStartedAtByConv: { c1: 1000, c2: 2000 },
+      queuedPromptsByConv: { c1: ["queued one", "queued two"] },
+    };
+    s = setActiveDraft(s, "unsent draft A");
+    expect(getActiveDraft(s)).toBe("unsent draft A");
+
+    const edit1 = editQueuedPrompt(s, "c1", 0, getActiveDraft(s));
+    expect(edit1.nextDraft).toBe("queued one");
+    expect(edit1.nextState.queuedPromptsByConv["c1"]).toEqual(["queued two"]);
+    expect(edit1.nextState.stashedDraftsByConv["c1"]).toEqual(["unsent draft A"]);
+
+    const edit2 = editQueuedPrompt(edit1.nextState, "c1", 0, edit1.nextDraft!);
+    expect(edit2.nextDraft).toBe("queued two");
+    expect(edit2.nextState.queuedPromptsByConv["c1"]).toEqual([]);
+    expect(edit2.nextState.stashedDraftsByConv["c1"]).toEqual([
+      "unsent draft A",
+      "queued one",
+    ]);
+
+    const undone = restorePromptOnUndo(edit2.nextState, "c1", "sent turn 1", edit2.nextDraft!);
+    expect(undone.nextDraft).toBe("sent turn 1");
+    expect(undone.nextState.inFlightByConv["c1"]).toBe(false);
+    expect(undone.nextState.turnStartedAtByConv["c1"]).toBeUndefined();
+    expect(undone.nextState.stashedDraftsByConv["c1"]).toEqual([
+      "unsent draft A",
+      "queued one",
+      "queued two",
+    ]);
+
+    const swapped = restoreStashedDraft(undone.nextState, "c1", undone.nextDraft);
+    expect(swapped.nextDraft).toBe("queued two");
+    expect(swapped.nextState.stashedDraftsByConv["c1"]).toEqual([
+      "unsent draft A",
+      "queued one",
+      "sent turn 1",
+    ]);
+
+    const discarded = discardStashedDraft(swapped.nextState, "c1");
+    expect(discarded.stashedDraftsByConv["c1"]).toEqual([
+      "unsent draft A",
+      "queued one",
+    ]);
+
+    let bg = markConvUnreadOnFinish(discarded, "c2", false);
+    expect(bg.unreadByConv["c2"]).toBe(true);
+    bg = markConvUnreadOnFinish(bg, "c1", true);
+    expect(bg.unreadByConv["c1"]).toBeUndefined();
+    bg = clearConvUnread(bg, "c2");
+    expect(bg.unreadByConv["c2"]).toBeUndefined();
+
+    const cleaned = cleanupConvUiState(bg, "c1");
+    expect(cleaned.stashedDraftsByConv["c1"]).toBeUndefined();
+    expect(cleaned.draftByConv["c1"]).toBeUndefined();
   });
 });
 

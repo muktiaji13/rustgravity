@@ -7,7 +7,7 @@ use crate::agy_cli::{
 use crate::antigravity_sync::{
     compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
     load_brain_transcript_from_dirs, read_brain_item_preview, scan_customizations,
-    summarize_local_token_usage, sync_local_antigravity_state,
+    summarize_local_token_usage, sync_ide_snapshot_to_cli, sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
@@ -224,24 +224,84 @@ pub async fn get_conversation_transcript(
     ctx: State<'_, AppContext>,
     local_id: String,
 ) -> Result<Transcript, String> {
-    let local_transcript = ctx.storage.load_transcript(&local_id)?;
-    if !local_transcript.turns.is_empty() {
-        return Ok(local_transcript);
-    }
+    let mut local_transcript = ctx.storage.load_transcript(&local_id)?;
+    let active_turn_id = ctx.sessions.active_turn_id(&local_id).await;
     if let Ok(Some(meta)) = ctx.storage.get_conversation(&local_id) {
         if let Some(agy_id) = meta.agy_conversation_id {
             let local_id_owned = local_id.clone();
-            if let Ok(Some(imported)) = tokio::task::spawn_blocking(move || {
+            if let Ok(Some(mut imported)) = tokio::task::spawn_blocking(move || {
                 let gemini_dirs = discover_gemini_dirs();
                 load_brain_transcript_from_dirs(&gemini_dirs, &local_id_owned, &agy_id)
             })
             .await
             {
+                let imported_max_ts = imported
+                    .turns
+                    .iter()
+                    .map(|t| t.created_at_ms)
+                    .max()
+                    .unwrap_or(0);
+                for lt in local_transcript.turns.drain(..) {
+                    let is_active = active_turn_id.as_deref() == Some(lt.turn_id.as_str());
+                    if lt.steps.is_empty() && !is_active {
+                        continue;
+                    }
+                    let lt_prompt = lt.user_text.trim();
+                    if let Some(existing) = imported.turns.iter_mut().find(|bt| {
+                        bt.user_text.trim() == lt_prompt
+                            && bt.created_at_ms.abs_diff(lt.created_at_ms) <= 90_000
+                    }) {
+                        if is_active || lt.steps.len() > existing.steps.len() {
+                            existing.turn_id = lt.turn_id;
+                            existing.steps = lt.steps;
+                            existing.usage = lt.usage;
+                            existing.denied_actions = lt.denied_actions;
+                        }
+                    } else if is_active || lt.created_at_ms > imported_max_ts.saturating_add(1500) {
+                        imported.turns.push(lt);
+                    }
+                }
+                if imported.turns.len() > 60 {
+                    let drain_count = imported.turns.len() - 60;
+                    imported.turns.drain(0..drain_count);
+                }
                 return Ok(imported);
             }
         }
     }
     Ok(local_transcript)
+}
+
+#[tauri::command]
+pub async fn sync_ide_conversation_snapshot_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+) -> Result<Transcript, String> {
+    if ctx.sessions.active_turn_id(&local_id).await.is_some() {
+        return Err("Wait for the active turn to finish before syncing from IDE.".to_string());
+    }
+    let meta = ctx
+        .storage
+        .get_conversation(&local_id)?
+        .ok_or_else(|| format!("Conversation not found: {local_id}"))?;
+    let agy_id = meta
+        .agy_conversation_id
+        .ok_or_else(|| "This conversation is not linked to an Antigravity session ID.".to_string())?;
+    let _ = ctx.sessions.stop_active(&local_id).await;
+
+    let agy_id_clone = agy_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let gemini_dirs = discover_gemini_dirs();
+        sync_ide_snapshot_to_cli(&gemini_dirs, &agy_id_clone, true)
+    })
+    .await
+    .map_err(|e| format!("IDE snapshot sync task failed: {e}"))??;
+
+    let _ = ctx.storage.save_transcript(&Transcript {
+        local_id: local_id.clone(),
+        turns: Vec::new(),
+    });
+    get_conversation_transcript(ctx, local_id).await
 }
 
 #[tauri::command]

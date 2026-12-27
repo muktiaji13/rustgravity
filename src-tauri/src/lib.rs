@@ -89,6 +89,7 @@ pub fn run() {
             commands::update_conversation_config,
             commands::delete_conversation_cmd,
             commands::get_conversation_transcript,
+            commands::sync_ide_conversation_snapshot_cmd,
             commands::prewarm_session_cmd,
             commands::send_chat_message,
             commands::stop_chat_generation,

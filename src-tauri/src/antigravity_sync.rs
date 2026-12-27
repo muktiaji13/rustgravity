@@ -6,18 +6,20 @@ use crate::models::{
     UsageStats,
 };
 use crate::storage::{normalize_canonical_path, now_ms, Storage};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{backup::Backup, Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+const SNAPSHOT_TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BRAIN_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_SNAPSHOT_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
 const CUSTOMIZATIONS_CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
@@ -27,8 +29,10 @@ struct FileTokenRecord {
     entries: Vec<(u64, String, u64, u64, u64)>,
 }
 
-fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, (u64, u64, Vec<TurnRecord>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, Vec<TurnRecord>)>>> = OnceLock::new();
+type TranscriptCacheEntry = (u64, u64, Option<Option<usize>>, Vec<TurnRecord>);
+
+fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, TranscriptCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, TranscriptCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -442,15 +446,73 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+fn read_db_max_step_idx(db_path: &Path) -> Option<Option<usize>> {
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(120));
+    conn.query_row("SELECT MAX(idx) FROM steps", [], |row| {
+        row.get::<_, Option<i64>>(0)
+    })
+    .ok()
+    .map(|opt| opt.and_then(|v| usize::try_from(v).ok()))
+}
+
+struct ParsedStep {
+    source_step_index: Option<usize>,
+    record: StepRecord,
+}
+
+struct ParsedTurn {
+    turn_id: String,
+    user_step_index: Option<usize>,
+    user_text: String,
+    created_at_ms: u64,
+    steps: Vec<ParsedStep>,
+    usage_entries: Vec<(Option<usize>, u64, u64, u64)>,
+}
+
+fn rollback_parsed_turns_to_step(
+    turns: &mut Vec<ParsedTurn>,
+    rewind_idx: usize,
+    pop_equal_turn: bool,
+) {
+    while let Some(last) = turns.last() {
+        let should_pop = last.user_step_index.is_some_and(|u| {
+            if pop_equal_turn {
+                u >= rewind_idx
+            } else {
+                u > rewind_idx
+            }
+        });
+        if should_pop {
+            turns.pop();
+        } else {
+            break;
+        }
+    }
+    if let Some(last) = turns.last_mut() {
+        last.steps
+            .retain(|s| !s.source_step_index.is_some_and(|idx| idx >= rewind_idx));
+        last.usage_entries
+            .retain(|(idx_opt, _, _, _)| !idx_opt.is_some_and(|idx| idx >= rewind_idx));
+    }
+}
+
 pub fn load_brain_transcript_from_dirs(
     gemini_dirs: &[PathBuf],
     local_id: &str,
     agy_id: &str,
 ) -> Option<Transcript> {
-    if agy_id.contains('/') || agy_id.contains('\\') || agy_id.contains("..") {
+    if !is_safe_segment(agy_id) {
         return None;
     }
-    let mut best_path: Option<(PathBuf, u64, u64)> = None;
+    let mut best_choice: Option<(PathBuf, PathBuf, &str, u64, u64)> = None;
     for dir in gemini_dirs {
         for sub in ["antigravity", "antigravity-cli"] {
             let candidate = dir
@@ -463,18 +525,30 @@ pub fn load_brain_transcript_from_dirs(
             if let Ok(meta) = fs::metadata(&candidate) {
                 if meta.is_file() && meta.len() > 0 {
                     let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
-                    if best_path.as_ref().map(|(_, _, t)| mtime_ms > *t).unwrap_or(true) {
-                        best_path = Some((candidate, len, mtime_ms));
+                    let take = best_choice
+                        .as_ref()
+                        .map(|(_, _, prev_sub, _, t)| {
+                            mtime_ms > *t || (mtime_ms == *t && sub == "antigravity-cli" && *prev_sub != "antigravity-cli")
+                        })
+                        .unwrap_or(true);
+                    if take {
+                        best_choice = Some((candidate, dir.clone(), sub, len, mtime_ms));
                     }
                 }
             }
         }
     }
 
-    let (path, len, mtime_ms) = best_path?;
+    let (path, best_dir, best_sub, len, mtime_ms) = best_choice?;
+    let db_path = best_dir
+        .join(best_sub)
+        .join("conversations")
+        .join(format!("{agy_id}.db"));
+    let db_max_step = read_db_max_step_idx(&db_path);
+
     if let Ok(cache) = transcript_cache().lock() {
-        if let Some((c_len, c_mtime, turns)) = cache.get(&path) {
-            if *c_len == len && *c_mtime == mtime_ms {
+        if let Some((c_len, c_mtime, c_db_max, turns)) = cache.get(&path) {
+            if *c_len == len && *c_mtime == mtime_ms && *c_db_max == db_max_step {
                 return Some(Transcript {
                     local_id: local_id.to_string(),
                     turns: turns.clone(),
@@ -485,7 +559,7 @@ pub fn load_brain_transcript_from_dirs(
 
     let content = read_tail_window_string(&path, len)?;
 
-    let mut turns: Vec<TurnRecord> = Vec::new();
+    let mut parsed_turns: Vec<ParsedTurn> = Vec::new();
     let mut turn_seq: usize = 0;
 
     for line in content.lines() {
@@ -504,6 +578,10 @@ pub fn load_brain_transcript_from_dirs(
         };
         let source = val.get("source").and_then(Value::as_str).unwrap_or("");
         let step_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        let step_idx = val
+            .get("step_index")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok());
         let created_ms = val
             .get("created_at")
             .and_then(Value::as_str)
@@ -513,14 +591,17 @@ pub fn load_brain_transcript_from_dirs(
         if source == "USER_EXPLICIT" || step_type == "USER_INPUT" {
             if let Some(raw_content) = val.get("content").and_then(Value::as_str) {
                 if let Some(user_text) = extract_clean_user_request(raw_content) {
+                    if let Some(si) = step_idx {
+                        rollback_parsed_turns_to_step(&mut parsed_turns, si, true);
+                    }
                     turn_seq += 1;
-                    turns.push(TurnRecord {
+                    parsed_turns.push(ParsedTurn {
                         turn_id: format!("imported-turn-{turn_seq}"),
+                        user_step_index: step_idx,
                         user_text,
                         created_at_ms: created_ms,
                         steps: Vec::new(),
-                        usage: None,
-                        denied_actions: Vec::new(),
+                        usage_entries: Vec::new(),
                     });
                 }
             }
@@ -528,24 +609,27 @@ pub fn load_brain_transcript_from_dirs(
         }
 
         if source == "MODEL" && step_type == "PLANNER_RESPONSE" {
-            if turns.is_empty() {
+            if let Some(si) = step_idx {
+                rollback_parsed_turns_to_step(&mut parsed_turns, si, false);
+            }
+            if parsed_turns.is_empty() {
                 turn_seq += 1;
-                turns.push(TurnRecord {
+                parsed_turns.push(ParsedTurn {
                     turn_id: format!("imported-turn-{turn_seq}"),
+                    user_step_index: None,
                     user_text: "(Session started)".to_string(),
                     created_at_ms: created_ms,
                     steps: Vec::new(),
-                    usage: None,
-                    denied_actions: Vec::new(),
+                    usage_entries: Vec::new(),
                 });
             }
-            let turn = turns.last_mut().unwrap();
+            let turn = parsed_turns.last_mut().unwrap();
 
             // Cap intermediate thinking/tool cards per turn so 700-step sessions render instantly
             let non_response_count = turn
                 .steps
                 .iter()
-                .filter(|s| s.kind != StepKind::AgentResponse)
+                .filter(|s| s.record.kind != StepKind::AgentResponse)
                 .count();
 
             if non_response_count < 16 {
@@ -555,16 +639,19 @@ pub fn load_brain_transcript_from_dirs(
                     .filter(|s| !s.trim().is_empty())
                 {
                     let idx = turn.steps.len() + 1;
-                    turn.steps.push(StepRecord {
-                        step_index: idx,
-                        kind: StepKind::Thinking,
-                        status: StepStatus::Done,
-                        text: truncate_chars(thinking.trim(), 2400),
-                        tool_name: None,
-                        tool_params_json: None,
-                        tool_output: None,
-                        error_message: None,
-                        duration_seconds: None,
+                    turn.steps.push(ParsedStep {
+                        source_step_index: step_idx,
+                        record: StepRecord {
+                            step_index: idx,
+                            kind: StepKind::Thinking,
+                            status: StepStatus::Done,
+                            text: truncate_chars(thinking.trim(), 2400),
+                            tool_name: None,
+                            tool_params_json: None,
+                            tool_output: None,
+                            error_message: None,
+                            duration_seconds: None,
+                        },
                     });
                 }
 
@@ -579,16 +666,19 @@ pub fn load_brain_transcript_from_dirs(
                             .map(|a| truncate_chars(&a.to_string(), 1400))
                             .unwrap_or_default();
                         let idx = turn.steps.len() + 1;
-                        turn.steps.push(StepRecord {
-                            step_index: idx,
-                            kind: StepKind::Tool,
-                            status: StepStatus::Done,
-                            text: String::new(),
-                            tool_name: Some(name.to_string()),
-                            tool_params_json: Some(args_str),
-                            tool_output: None,
-                            error_message: None,
-                            duration_seconds: None,
+                        turn.steps.push(ParsedStep {
+                            source_step_index: step_idx,
+                            record: StepRecord {
+                                step_index: idx,
+                                kind: StepKind::Tool,
+                                status: StepStatus::Done,
+                                text: String::new(),
+                                tool_name: Some(name.to_string()),
+                                tool_params_json: Some(args_str),
+                                tool_output: None,
+                                error_message: None,
+                                duration_seconds: None,
+                            },
                         });
                     }
                 }
@@ -600,16 +690,19 @@ pub fn load_brain_transcript_from_dirs(
                 .filter(|s| !s.trim().is_empty())
             {
                 let idx = turn.steps.len() + 1;
-                turn.steps.push(StepRecord {
-                    step_index: idx,
-                    kind: StepKind::AgentResponse,
-                    status: StepStatus::Done,
-                    text: resp_text.to_string(),
-                    tool_name: None,
-                    tool_params_json: None,
-                    tool_output: None,
-                    error_message: None,
-                    duration_seconds: None,
+                turn.steps.push(ParsedStep {
+                    source_step_index: step_idx,
+                    record: StepRecord {
+                        step_index: idx,
+                        kind: StepKind::AgentResponse,
+                        status: StepStatus::Done,
+                        text: resp_text.to_string(),
+                        tool_name: None,
+                        tool_params_json: None,
+                        tool_output: None,
+                        error_message: None,
+                        duration_seconds: None,
+                    },
                 });
             }
 
@@ -620,14 +713,62 @@ pub fn load_brain_transcript_from_dirs(
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             if in_tok > 0 || out_tok > 0 {
-                let u = turn.usage.get_or_insert_with(UsageStats::default);
-                u.input_tokens = in_tok;
-                u.output_tokens += out_tok;
-                u.cache_read_tokens = cache_tok;
-                u.total_tokens = u.input_tokens + u.output_tokens;
+                turn.usage_entries
+                    .push((step_idx, in_tok, out_tok, cache_tok));
             }
         }
     }
+
+    if let Some(max_opt) = db_max_step {
+        match max_opt {
+            None => parsed_turns.clear(),
+            Some(max_idx) => {
+                parsed_turns.retain(|t| !t.user_step_index.is_some_and(|u| u > max_idx));
+                for t in &mut parsed_turns {
+                    t.steps
+                        .retain(|s| !s.source_step_index.is_some_and(|idx| idx > max_idx));
+                    t.usage_entries
+                        .retain(|(idx_opt, _, _, _)| !idx_opt.is_some_and(|idx| idx > max_idx));
+                }
+                parsed_turns.retain(|t| t.user_step_index.is_some() || !t.steps.is_empty());
+            }
+        }
+    }
+
+    let mut turns: Vec<TurnRecord> = parsed_turns
+        .into_iter()
+        .map(|pt| {
+            let steps: Vec<StepRecord> = pt
+                .steps
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut s)| {
+                    s.record.step_index = i + 1;
+                    s.record
+                })
+                .collect();
+            let usage = if pt.usage_entries.is_empty() {
+                None
+            } else {
+                let mut u = UsageStats::default();
+                for (_, in_tok, out_tok, cache_tok) in pt.usage_entries {
+                    u.input_tokens = in_tok;
+                    u.output_tokens += out_tok;
+                    u.cache_read_tokens = cache_tok;
+                    u.total_tokens = u.input_tokens + u.output_tokens;
+                }
+                Some(u)
+            };
+            TurnRecord {
+                turn_id: pt.turn_id,
+                user_text: pt.user_text,
+                created_at_ms: pt.created_at_ms,
+                steps,
+                usage,
+                denied_actions: Vec::new(),
+            }
+        })
+        .collect();
 
     // Keep most recent 60 turns to preserve snappy DOM memory footprint on Celeron N4020
     if turns.len() > 60 {
@@ -636,13 +777,205 @@ pub fn load_brain_transcript_from_dirs(
     }
 
     if let Ok(mut cache) = transcript_cache().lock() {
-        cache.insert(path, (len, mtime_ms, turns.clone()));
+        cache.insert(path, (len, mtime_ms, db_max_step, turns.clone()));
     }
 
     Some(Transcript {
         local_id: local_id.to_string(),
         turns,
     })
+}
+
+fn copy_tail_file_aligned(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), String> {
+    let meta = fs::metadata(src)
+        .map_err(|e| format!("Failed inspecting {}: {e}", src.display()))?;
+    let len = meta.len();
+    let mut file = File::open(src)
+        .map_err(|e| format!("Failed opening {}: {e}", src.display()))?;
+    let mut truncated = false;
+    if len > max_bytes {
+        file.seek(SeekFrom::End(-(max_bytes as i64)))
+            .map_err(|e| format!("Failed seeking {}: {e}", src.display()))?;
+        truncated = true;
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
+    file.read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {}: {e}", src.display()))?;
+    let slice = if truncated {
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(pos) => &buf[pos + 1..],
+            None => &buf[..],
+        }
+    } else {
+        &buf[..]
+    };
+
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+    }
+    let tmp = dst.with_extension("jsonl.tmp");
+    {
+        let mut out = File::create(&tmp)
+            .map_err(|e| format!("Failed creating {}: {e}", tmp.display()))?;
+        out.write_all(slice)
+            .map_err(|e| format!("Failed writing {}: {e}", tmp.display()))?;
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed renaming {}: {e}", dst.display())
+    })
+}
+
+fn seed_lightweight_brain_snapshot(src_brain: &Path, dst_brain: &Path, force: bool) {
+    if !src_brain.is_dir() {
+        return;
+    }
+    let _ = fs::create_dir_all(dst_brain);
+    if let Ok(entries) = fs::read_dir(src_brain) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let fname = entry.file_name();
+            let dst_file = dst_brain.join(&fname);
+            if !force && dst_file.exists() {
+                continue;
+            }
+            if fs::metadata(&p)
+                .map(|m| m.len() <= MAX_SNAPSHOT_ARTIFACT_BYTES)
+                .unwrap_or(false)
+            {
+                let _ = fs::copy(&p, &dst_file);
+            }
+        }
+    }
+    let src_tr = src_brain
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let dst_tr = dst_brain
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    if src_tr.is_file() && (force || !dst_tr.exists()) {
+        let _ = copy_tail_file_aligned(&src_tr, &dst_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES);
+    }
+}
+
+pub fn invalidate_transcript_cache_for_conv(agy_id: &str) {
+    if let Ok(mut cache) = transcript_cache().lock() {
+        let needle = format!("/{agy_id}/");
+        let needle_win = format!("\\{agy_id}\\");
+        cache.retain(|path, _| {
+            let s = path.to_string_lossy();
+            !s.contains(&needle) && !s.contains(&needle_win)
+        });
+    }
+}
+
+/// Snapshots an Antigravity IDE conversation (`~/.gemini/antigravity/conversations/<id>.db`)
+/// into `~/.gemini/antigravity-cli/` via SQLite online backup so `agy --conversation <id>` can
+/// continue the exact thread without corrupting or locking the live IDE database.
+pub fn sync_ide_snapshot_to_cli(
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    force_overwrite: bool,
+) -> Result<bool, String> {
+    if !is_safe_segment(agy_id) {
+        return Err("Invalid Antigravity conversation ID".to_string());
+    }
+    let Some(primary_gemini) = gemini_dirs.first() else {
+        return Ok(false);
+    };
+    let cli_root = primary_gemini.join("antigravity-cli");
+    let dst_db = cli_root
+        .join("conversations")
+        .join(format!("{agy_id}.db"));
+    if !force_overwrite && dst_db.is_file() {
+        return Ok(false);
+    }
+
+    let mut best_src: Option<(u64, PathBuf, PathBuf)> = None;
+    for dir in gemini_dirs {
+        let app_root = dir.join("antigravity");
+        let candidate_db = app_root
+            .join("conversations")
+            .join(format!("{agy_id}.db"));
+        if let Ok(meta) = fs::metadata(&candidate_db) {
+            if meta.is_file() {
+                let (_, mtime_ms) = file_len_and_mtime_ms(&meta);
+                if best_src.as_ref().map(|(t, _, _)| mtime_ms > *t).unwrap_or(true) {
+                    best_src = Some((mtime_ms, app_root, candidate_db));
+                }
+            }
+        }
+    }
+
+    let Some((_, src_app_root, src_db)) = best_src else {
+        if force_overwrite {
+            return Err("No Antigravity IDE database found for this conversation".to_string());
+        }
+        return Ok(false);
+    };
+
+    if let Some(parent) = dst_db.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating CLI conversations dir: {e}"))?;
+    }
+
+    let tmp_db = cli_root
+        .join("conversations")
+        .join(format!(".{agy_id}.snapshot.tmp"));
+    let _ = fs::remove_file(&tmp_db);
+    {
+        let src_conn = Connection::open_with_flags(
+            &src_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("Failed opening Antigravity IDE database: {e}"))?;
+        let _ = src_conn.busy_timeout(Duration::from_millis(1500));
+        let mut dst_conn = Connection::open(&tmp_db)
+            .map_err(|e| format!("Failed creating temporary snapshot database: {e}"))?;
+        let backup = Backup::new(&src_conn, &mut dst_conn)
+            .map_err(|e| format!("Failed initializing SQLite snapshot backup: {e}"))?;
+        backup
+            .run_to_completion(256, Duration::from_millis(5), None)
+            .map_err(|e| format!("Failed copying IDE conversation snapshot: {e}"))?;
+    }
+
+    if force_overwrite {
+        for suffix in ["-wal", "-shm"] {
+            let side = cli_root
+                .join("conversations")
+                .join(format!("{agy_id}.db{suffix}"));
+            let _ = fs::remove_file(side);
+        }
+    }
+    fs::rename(&tmp_db, &dst_db).map_err(|e| {
+        let _ = fs::remove_file(&tmp_db);
+        format!("Failed activating CLI conversation snapshot: {e}")
+    })?;
+
+    let src_ann = src_app_root
+        .join("annotations")
+        .join(format!("{agy_id}.pbtxt"));
+    if src_ann.is_file() {
+        let dst_ann_dir = cli_root.join("annotations");
+        let _ = fs::create_dir_all(&dst_ann_dir);
+        let dst_ann = dst_ann_dir.join(format!("{agy_id}.pbtxt"));
+        if force_overwrite || !dst_ann.exists() {
+            let _ = fs::copy(&src_ann, &dst_ann);
+        }
+    }
+
+    let src_brain = src_app_root.join("brain").join(agy_id);
+    let dst_brain = cli_root.join("brain").join(agy_id);
+    seed_lightweight_brain_snapshot(&src_brain, &dst_brain, force_overwrite);
+    invalidate_transcript_cache_for_conv(agy_id);
+
+    Ok(true)
 }
 
 fn format_num(mut n: u64) -> String {
@@ -1758,5 +2091,106 @@ mod tests {
             "../secret.txt",
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_load_brain_transcript_handles_step_rewind_and_db_max_idx_undo() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let app_dir = gemini.join("antigravity");
+        let log_dir = app_dir
+            .join("brain")
+            .join("conv-undo")
+            .join(".system_generated")
+            .join("logs");
+        let conv_dir = app_dir.join("conversations");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        let tr_path = log_dir.join("transcript.jsonl");
+        std::fs::write(
+            &tr_path,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:00:00Z","content":"<USER_REQUEST>\nturn keep\n</USER_REQUEST>"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:00:01Z","input_tokens":50,"output_tokens":10,"thinking":"first thought"}"#,
+                "\n",
+                r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:00:02Z","input_tokens":55,"output_tokens":15,"content":"old undone answer"}"#,
+                "\n",
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:01:00Z","input_tokens":60,"output_tokens":20,"content":"rewound answer"}"#,
+                "\n",
+                r#"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:02:00Z","content":"<USER_REQUEST>\nprompt undone at tail\n</USER_REQUEST>"}"#,
+                "\n",
+                r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-27T01:02:05Z","input_tokens":70,"output_tokens":25,"content":"tail reply undone"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        // DB shows max active idx == 1 (turns/steps 2 and 3 were undone without subsequent prompt)
+        let db_path = conv_dir.join("conv-undo.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY); INSERT INTO steps (idx) VALUES (0), (1);")
+            .unwrap();
+        drop(conn);
+
+        let tr = load_brain_transcript_from_dirs(
+            std::slice::from_ref(&gemini),
+            "agy-conv-undo",
+            "conv-undo",
+        )
+        .unwrap();
+        assert_eq!(tr.turns.len(), 1);
+        assert_eq!(tr.turns[0].user_text, "turn keep");
+        assert_eq!(tr.turns[0].steps.len(), 1);
+        assert_eq!(tr.turns[0].steps[0].text, "rewound answer");
+        assert_eq!(tr.turns[0].usage.as_ref().unwrap().output_tokens, 20);
+    }
+
+    #[test]
+    fn test_sync_ide_snapshot_to_cli_backups_wal_db_and_tail() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let ide_app = gemini.join("antigravity");
+        let ide_conv_dir = ide_app.join("conversations");
+        let ide_brain = ide_app.join("brain").join("conv-ide");
+        let ide_logs = ide_brain.join(".system_generated").join("logs");
+        std::fs::create_dir_all(&ide_conv_dir).unwrap();
+        std::fs::create_dir_all(&ide_logs).unwrap();
+
+        let src_db = ide_conv_dir.join("conv-ide.db");
+        let conn = Connection::open(&src_db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE steps (idx INTEGER PRIMARY KEY, val TEXT);
+             INSERT INTO steps (idx, val) VALUES (0, 'hi'), (1, 'hello from wal');",
+        )
+        .unwrap();
+        // Keep conn open while snapshotting to prove WAL-safe online backup works alongside IDE
+        std::fs::write(ide_brain.join("plan.md"), "# Plan").unwrap();
+        std::fs::write(
+            ide_logs.join("transcript.jsonl"),
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-27T01:00:00Z","content":"hi"}"#,
+        )
+        .unwrap();
+
+        let synced = sync_ide_snapshot_to_cli(std::slice::from_ref(&gemini), "conv-ide", false).unwrap();
+        assert!(synced);
+        drop(conn);
+
+        let cli_db = gemini.join("antigravity-cli").join("conversations").join("conv-ide.db");
+        assert!(cli_db.is_file());
+        let check = Connection::open(&cli_db).unwrap();
+        let count: i64 = check.query_row("SELECT COUNT(*) FROM steps", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 2);
+        assert!(gemini.join("antigravity-cli").join("brain").join("conv-ide").join("plan.md").is_file());
+        assert!(gemini
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-ide")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl")
+            .is_file());
     }
 }

@@ -24,8 +24,11 @@ where
     if !has_var("GTK_A11Y") {
         overrides.push(("GTK_A11Y", "none"));
     }
-    // Prevent blank/black WebKitGTK DMA-BUF EGL viewports on uncomposited X11 desktops
-    // and Intel UHD integrated GPUs (e.g. Celeron N4020 UHD Graphics 600).
+    // Prevent blank/black WebKitGTK DMA-BUF EGL / compositing viewports on uncomposited
+    // X11 desktops and Intel UHD integrated GPUs (e.g. Celeron N4020 UHD Graphics 600).
+    if !has_var("WEBKIT_DISABLE_COMPOSITING_MODE") {
+        overrides.push(("WEBKIT_DISABLE_COMPOSITING_MODE", "1"));
+    }
     if !has_var("WEBKIT_DISABLE_DMABUF_RENDERER") {
         overrides.push(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"));
     }
@@ -112,6 +115,7 @@ mod tests {
             vec![
                 ("NO_AT_BRIDGE", "1"),
                 ("GTK_A11Y", "none"),
+                ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
                 ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
             ]
         );
@@ -126,6 +130,7 @@ mod tests {
                 ("DISPLAY", ":0"),
                 ("NO_AT_BRIDGE", "1"),
                 ("GTK_A11Y", "none"),
+                ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
                 ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
                 ("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1"),
             ]
@@ -134,7 +139,12 @@ mod tests {
 
     #[test]
     fn test_linux_gui_env_respects_explicit_user_overrides() {
-        let preset: HashSet<&str> = ["WAYLAND_DISPLAY", "NO_AT_BRIDGE", "WEBKIT_DISABLE_DMABUF_RENDERER"]
+        let preset: HashSet<&str> = [
+            "WAYLAND_DISPLAY",
+            "NO_AT_BRIDGE",
+            "WEBKIT_DISABLE_COMPOSITING_MODE",
+            "WEBKIT_DISABLE_DMABUF_RENDERER",
+        ]
             .into_iter()
             .collect();
         let overrides = compute_linux_gui_env_overrides(|k| preset.contains(k), false, true);

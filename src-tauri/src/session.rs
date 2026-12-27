@@ -100,6 +100,20 @@ impl SessionManager {
         }
     }
 
+    pub async fn active_turn_id(&self, local_id: &str) -> Option<String> {
+        let active_arc = {
+            let guard = self.warm.lock().await;
+            let wp = guard.as_ref()?;
+            if wp.key.local_id == local_id {
+                wp.active_turn.clone()
+            } else {
+                return None;
+            }
+        };
+        let guard = active_arc.lock().await;
+        guard.as_ref().map(|t| t.turn_id.clone())
+    }
+
     pub async fn stop_active(&self, local_id: &str) -> Result<(), String> {
         let maybe_proc = {
             let mut guard = self.warm.lock().await;
@@ -208,6 +222,14 @@ impl SessionManager {
             .get_conversation(&local_id)?
             .and_then(|c| c.agy_conversation_id)
             .or(conv.agy_conversation_id);
+        if let Some(ref agy_id) = fresh_agy_conv_id {
+            let id_owned = agy_id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let gemini_dirs = crate::antigravity_sync::discover_gemini_dirs();
+                crate::antigravity_sync::sync_ide_snapshot_to_cli(&gemini_dirs, &id_owned, false)
+            })
+            .await;
+        }
         let wp = self
             .spawn_warm_process(&agy_bin, desired_key, fresh_agy_conv_id.as_deref())
             .await?;
@@ -270,7 +292,19 @@ impl SessionManager {
             }
         }
 
+        let mut imported_from_ide = false;
         if guard.is_none() {
+            if let Some(ref agy_id) = conv.agy_conversation_id {
+                let id_owned = agy_id.clone();
+                if let Ok(Ok(did_import)) = tokio::task::spawn_blocking(move || {
+                    let gemini_dirs = crate::antigravity_sync::discover_gemini_dirs();
+                    crate::antigravity_sync::sync_ide_snapshot_to_cli(&gemini_dirs, &id_owned, false)
+                })
+                .await
+                {
+                    imported_from_ide = did_import;
+                }
+            }
             let wp = self
                 .spawn_warm_process(&agy_bin, desired_key, conv.agy_conversation_id.as_deref())
                 .await?;
@@ -282,6 +316,9 @@ impl SessionManager {
 
         // Update title on first prompt & record turn now that warm process is ready
         let mut transcript = self.storage.load_transcript(&local_id)?;
+        if imported_from_ide {
+            transcript.turns.retain(|t| !t.steps.is_empty());
+        }
         let mut title_changed = false;
         if transcript.turns.is_empty() && conv.title == "New Conversation" {
             conv.title = derive_auto_title(trimmed_prompt);
@@ -658,15 +695,25 @@ impl SessionManager {
                         "ERROR".to_string()
                     };
 
-                    persist_finished_turn(
-                        &storage,
-                        &local_id,
-                        &unfinished.turn_id,
-                        unfinished.steps,
-                        None,
-                        Vec::new(),
-                        None,
-                    );
+                    if !was_cancelled && unfinished.steps.is_empty() {
+                        if let Ok(mut tr) = storage.load_transcript(&local_id) {
+                            let before = tr.turns.len();
+                            tr.turns.retain(|t| t.turn_id != unfinished.turn_id);
+                            if tr.turns.len() != before {
+                                let _ = storage.save_transcript(&tr);
+                            }
+                        }
+                    } else {
+                        persist_finished_turn(
+                            &storage,
+                            &local_id,
+                            &unfinished.turn_id,
+                            unfinished.steps,
+                            None,
+                            Vec::new(),
+                            None,
+                        );
+                    }
 
                     sink(FrontendStreamEvent::TurnFinished {
                         local_id,

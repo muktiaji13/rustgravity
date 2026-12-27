@@ -761,11 +761,24 @@ export async function mountApp(
     await loadTokenAnalyticsData();
   }
 
-  async function ensureTranscriptLoaded(convId: string): Promise<void> {
-    if (!state.transcripts[convId]) {
+  async function ensureTranscriptLoaded(
+    convId: string,
+    forceReload = false,
+  ): Promise<boolean> {
+    if (forceReload || !state.transcripts[convId]) {
       const transcript = await client.getConversationTranscript(convId);
-      if (disposed || state.transcripts[convId]) {
-        return;
+      if (disposed) {
+        return false;
+      }
+      const prev = state.transcripts[convId];
+      if (!forceReload && prev) {
+        return false;
+      }
+      if (
+        prev &&
+        JSON.stringify(prev.turns) === JSON.stringify(transcript.turns)
+      ) {
+        return false;
       }
       state = {
         ...state,
@@ -774,7 +787,9 @@ export async function mountApp(
           [convId]: transcript,
         },
       };
+      return true;
     }
+    return false;
   }
 
   async function selectConversation(convId: string): Promise<void> {
@@ -795,13 +810,15 @@ export async function mountApp(
     };
     renderFullShell(true);
     void client.prewarmSession?.(convId);
-    if (!alreadyCached) {
-      await ensureTranscriptLoaded(convId);
+    if (!alreadyCached || !state.inFlightByConv[convId]) {
+      const updated = await ensureTranscriptLoaded(convId, alreadyCached);
       if (disposed || seq !== selectSeq || state.activeConversationId !== convId) {
         return;
       }
       state = { ...state, loadingTranscriptId: null };
-      refreshChatAreaOnly();
+      if (!alreadyCached || updated) {
+        refreshChatAreaOnly();
+      }
     }
     if (state.diffDrawerOpen) {
       await openRightPanel(state.rightPanelTab);
@@ -1302,6 +1319,16 @@ export async function mountApp(
             conversations: synced.conversations,
           };
           refreshSidebarOnly();
+          if (
+            state.activeConversationId &&
+            !state.inFlightByConv[state.activeConversationId]
+          ) {
+            const cid = state.activeConversationId;
+            const changed = await ensureTranscriptLoaded(cid, true);
+            if (!disposed && state.activeConversationId === cid && changed) {
+              refreshChatAreaOnly();
+            }
+          }
         }
       }
       if (client.probeAgyHealth) {
@@ -2231,6 +2258,36 @@ export async function mountApp(
           const idToCopy = conv?.agy_conversation_id || conv?.local_id || "";
           if (idToCopy && navigator.clipboard) {
             await navigator.clipboard.writeText(idToCopy);
+          }
+          break;
+        }
+        case "conv-menu-sync-ide": {
+          const cid = state.activeConversationId;
+          state = { ...state, convMenuOpen: false };
+          refreshConvMoreMenuOnly();
+          if (cid && client.syncIdeConversationSnapshot) {
+            try {
+              const synced = await client.syncIdeConversationSnapshot(cid);
+              if (!disposed) {
+                state = {
+                  ...state,
+                  transcripts: { ...state.transcripts, [cid]: synced },
+                  lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+                };
+                refreshChatAreaOnly();
+              }
+            } catch (err) {
+              if (!disposed) {
+                state = {
+                  ...state,
+                  lastErrorByConv: {
+                    ...state.lastErrorByConv,
+                    [cid]: err instanceof Error ? err.message : String(err),
+                  },
+                };
+                refreshChatAreaOnly();
+              }
+            }
           }
           break;
         }

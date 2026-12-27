@@ -144,6 +144,13 @@ export function renderConvMoreMenuHtml(state: AppState): string {
         <span class="rg-model-item-main">${ICONS.code}<span>Copy Conversation ID</span></span>
       </button>
       ${
+        activeConv?.agy_conversation_id
+          ? `<button type="button" class="rg-model-menu-item" role="menuitem" data-action="conv-menu-sync-ide">
+               <span class="rg-model-item-main">${ICONS.refresh}<span>Sync Snapshot from IDE</span></span>
+             </button>`
+          : ""
+      }
+      ${
         activeConv
           ? `<div class="rg-model-menu-divider"></div>
              <button type="button" class="rg-model-menu-item is-danger" role="menuitem" data-action="conv-menu-delete">

@@ -752,6 +752,15 @@ async fn detect_local_display_name(fallback_email: Option<&str>) -> Option<Strin
     None
 }
 
+fn is_explicit_unauthenticated_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("not signed in")
+        || lower.contains("not logged in")
+        || lower.contains("unauthenticated")
+        || lower.contains("authentication required")
+        || lower.contains("no active account")
+}
+
 pub async fn check_agy_health_with_cache(
     explicit_path: Option<&str>,
     cache_dir: Option<&Path>,
@@ -760,106 +769,112 @@ pub async fn check_agy_health_with_cache(
     if let Some(ref bin_str) = fast.binary_path {
         let bin_path = Path::new(bin_str);
         fast.version = run_agy_short(bin_path, &["--version"], 5).await.ok();
-        match run_agy_short(bin_path, &["login", "--status"], 8).await {
-            Ok(status_out) => {
-                fast.authenticated = true;
-                let oauth_tokens = read_local_oauth_tokens();
-                let mut email = parse_email_from_cli_output(&status_out)
-                    .or_else(|| oauth_tokens.iter().find_map(|(em, _)| em.clone()));
-                let cached = cache_dir.and_then(read_google_profile_cache);
-                let cache_usable = cached.as_ref().is_some_and(|c| {
+        let oauth_tokens = read_local_oauth_tokens();
+        let cached = cache_dir.and_then(read_google_profile_cache);
+        let status_res = run_agy_short(bin_path, &["login", "--status"], 15).await;
+        let signed_in_via_local_fallback = match &status_res {
+            Ok(_) => false,
+            Err(err) => !is_explicit_unauthenticated_error(err) && !oauth_tokens.is_empty(),
+        };
+
+        if status_res.is_ok() || signed_in_via_local_fallback {
+            fast.authenticated = true;
+            let mut email = status_res
+                .as_deref()
+                .ok()
+                .and_then(parse_email_from_cli_output)
+                .or_else(|| oauth_tokens.iter().find_map(|(em, _)| em.clone()));
+            let cache_usable = cached.as_ref().is_some_and(|c| {
+                let email_ok = email
+                    .as_deref()
+                    .map(|em| em.eq_ignore_ascii_case(&c.email))
+                    .unwrap_or(!c.email.is_empty());
+                let fresh = now_ms().saturating_sub(c.fetched_at_ms) < GOOGLE_PROFILE_CACHE_TTL_MS;
+                email_ok && fresh && c.name.is_some() && c.avatar_data_url.is_some()
+            });
+
+            if cache_usable {
+                if let Some(ref c) = cached {
+                    if email.is_none() && !c.email.is_empty() {
+                        email = Some(c.email.clone());
+                    }
+                    fast.detected_name = c.name.clone();
+                    fast.avatar_url = c.avatar_data_url.clone().or_else(|| c.picture_url.clone());
+                }
+            } else {
+                let mut live_profile: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = None;
+                for (tok_email, tok_access) in &oauth_tokens {
+                    let Some(ref at) = tok_access else {
+                        continue;
+                    };
+                    let matches_priority = match (&email, tok_email) {
+                        (Some(e1), Some(e2)) => e1.eq_ignore_ascii_case(e2),
+                        _ => true,
+                    };
+                    if !matches_priority {
+                        continue;
+                    }
+                    if let Some(info) = fetch_google_userinfo_and_avatar(at).await {
+                        live_profile = Some(info);
+                        break;
+                    }
+                }
+                if let Some((u_email, u_name, u_pic, u_data_url)) = live_profile {
+                    if let Some(em) = u_email.or(email.clone()) {
+                        email = Some(em);
+                    }
+                    let cached_same_email = cached.as_ref().filter(|c| {
+                        email
+                            .as_deref()
+                            .map(|em| em.eq_ignore_ascii_case(&c.email))
+                            .unwrap_or(false)
+                    });
+                    let final_name = u_name.or_else(|| cached_same_email.and_then(|c| c.name.clone()));
+                    let final_pic = u_pic.or_else(|| cached_same_email.and_then(|c| c.picture_url.clone()));
+                    let final_data_url =
+                        u_data_url.or_else(|| cached_same_email.and_then(|c| c.avatar_data_url.clone()));
+                    fast.detected_name = final_name.clone();
+                    fast.avatar_url = final_data_url.clone().or_else(|| final_pic.clone());
+                    if let (Some(dir), Some(em)) = (cache_dir, email.as_deref()) {
+                        write_google_profile_cache(
+                            dir,
+                            &CachedGoogleProfile {
+                                email: em.to_string(),
+                                name: final_name,
+                                picture_url: final_pic,
+                                avatar_data_url: final_data_url,
+                                fetched_at_ms: now_ms(),
+                            },
+                        );
+                    }
+                } else if let Some(ref c) = cached {
                     let email_ok = email
                         .as_deref()
                         .map(|em| em.eq_ignore_ascii_case(&c.email))
                         .unwrap_or(!c.email.is_empty());
-                    let fresh = now_ms().saturating_sub(c.fetched_at_ms) < GOOGLE_PROFILE_CACHE_TTL_MS;
-                    email_ok && fresh && c.name.is_some() && c.avatar_data_url.is_some()
-                });
-
-                if cache_usable {
-                    if let Some(ref c) = cached {
-                        if email.is_none() && !c.email.is_empty() {
-                            email = Some(c.email.clone());
-                        }
+                    if email_ok {
                         fast.detected_name = c.name.clone();
                         fast.avatar_url = c.avatar_data_url.clone().or_else(|| c.picture_url.clone());
                     }
-                } else {
-                    let mut live_profile: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = None;
-                    for (tok_email, tok_access) in &oauth_tokens {
-                        let Some(ref at) = tok_access else {
-                            continue;
-                        };
-                        let matches_priority = match (&email, tok_email) {
-                            (Some(e1), Some(e2)) => e1.eq_ignore_ascii_case(e2),
-                            _ => true,
-                        };
-                        if !matches_priority {
-                            continue;
-                        }
-                        if let Some(info) = fetch_google_userinfo_and_avatar(at).await {
-                            live_profile = Some(info);
-                            break;
-                        }
-                    }
-                    if let Some((u_email, u_name, u_pic, u_data_url)) = live_profile {
-                        if let Some(em) = u_email.or(email.clone()) {
-                            email = Some(em);
-                        }
-                        let cached_same_email = cached.as_ref().filter(|c| {
-                            email
-                                .as_deref()
-                                .map(|em| em.eq_ignore_ascii_case(&c.email))
-                                .unwrap_or(false)
-                        });
-                        let final_name = u_name.or_else(|| cached_same_email.and_then(|c| c.name.clone()));
-                        let final_pic = u_pic.or_else(|| cached_same_email.and_then(|c| c.picture_url.clone()));
-                        let final_data_url =
-                            u_data_url.or_else(|| cached_same_email.and_then(|c| c.avatar_data_url.clone()));
-                        fast.detected_name = final_name.clone();
-                        fast.avatar_url = final_data_url.clone().or_else(|| final_pic.clone());
-                        if let (Some(dir), Some(em)) = (cache_dir, email.as_deref()) {
-                            write_google_profile_cache(
-                                dir,
-                                &CachedGoogleProfile {
-                                    email: em.to_string(),
-                                    name: final_name,
-                                    picture_url: final_pic,
-                                    avatar_data_url: final_data_url,
-                                    fetched_at_ms: now_ms(),
-                                },
-                            );
-                        }
-                    } else if let Some(ref c) = cached {
-                        let email_ok = email
-                            .as_deref()
-                            .map(|em| em.eq_ignore_ascii_case(&c.email))
-                            .unwrap_or(!c.email.is_empty());
-                        if email_ok {
-                            fast.detected_name = c.name.clone();
-                            fast.avatar_url = c.avatar_data_url.clone().or_else(|| c.picture_url.clone());
-                        }
-                    }
                 }
+            }
 
-                if fast.avatar_url.is_none() {
-                    if let Some(log_pic) = find_avatar_url_in_cli_logs() {
-                        fast.avatar_url = fetch_avatar_data_url(&log_pic).await.or(Some(log_pic));
-                    }
+            if fast.avatar_url.is_none() {
+                if let Some(log_pic) = find_avatar_url_in_cli_logs() {
+                    fast.avatar_url = fetch_avatar_data_url(&log_pic).await.or(Some(log_pic));
                 }
-                if fast.detected_name.is_none() {
-                    fast.detected_name = detect_local_display_name(email.as_deref()).await;
-                }
-                fast.account_email = email;
-                fast.plan_label = Some("Google Antigravity (Google OAuth)".to_string());
             }
-            Err(_) => {
-                fast.authenticated = false;
-                fast.account_email = None;
-                fast.avatar_url = None;
-                fast.plan_label = None;
-                fast.detected_name = detect_local_display_name(None).await;
+            if fast.detected_name.is_none() {
+                fast.detected_name = detect_local_display_name(email.as_deref()).await;
             }
+            fast.account_email = email;
+            fast.plan_label = Some("Google Antigravity (Google OAuth)".to_string());
+        } else {
+            fast.authenticated = false;
+            fast.account_email = None;
+            fast.avatar_url = None;
+            fast.plan_label = None;
+            fast.detected_name = detect_local_display_name(None).await;
         }
     }
     fast
@@ -1527,5 +1542,13 @@ fn main() {
         assert!(validate_remote_device_name("--bad-flag").is_err());
         assert!(validate_remote_device_name("bad name").is_err());
         assert!(validate_remote_device_name("").is_err());
+    }
+
+    #[test]
+    fn test_explicit_unauth_vs_transient_timeout() {
+        assert!(is_explicit_unauthenticated_error("agy [\"login\", \"--status\"] failed: Not signed in."));
+        assert!(is_explicit_unauthenticated_error("Authentication required"));
+        assert!(!is_explicit_unauthenticated_error("agy [\"login\", \"--status\"] timed out after 15s"));
+        assert!(!is_explicit_unauthenticated_error("connection reset by peer"));
     }
 }

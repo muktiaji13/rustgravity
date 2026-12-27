@@ -8,6 +8,7 @@ function renderConversationRow(
   activeId: string | null,
   projectBadge: string | null,
   isRunning: boolean,
+  isUnread: boolean,
 ): string {
   const isActive = conv.local_id === activeId ? " is-active" : "";
   const age = formatRelativeAge(conv.updated_at_ms);
@@ -16,11 +17,13 @@ function renderConversationRow(
     ? `<div class="rg-conv-sub" style="display:flex;align-items:center;gap:4px">${ICONS.folder}<span>${escapeHtml(projectBadge)}</span></div>`
     : "";
   const statusSlot = isRunning
-    ? `<span class="rg-conv-running" title="Conversation is running"><span class="rg-spinner" aria-hidden="true"></span><span>Running</span></span>`
-    : `<span class="rg-conv-age">${escapeHtml(age)}</span>`;
+    ? `<span class="rg-conv-running" title="Conversation is running" aria-label="Running">${ICONS.convRunning}</span>`
+    : isUnread
+      ? `<span class="rg-conv-unread-dot" title="Completed (unread)" aria-label="Unread completion"></span>`
+      : `<span class="rg-conv-age" data-age-ts="${conv.updated_at_ms}">${escapeHtml(age)}</span>`;
 
   return `
-    <div class="rg-conv-item${isActive}${isRunning ? " is-running" : ""}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
+    <div class="rg-conv-item${isActive}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
       <div class="rg-conv-main">
         <div class="rg-conv-title">${escapeHtml(conv.title)}</div>
         ${sub}
@@ -68,6 +71,7 @@ export function renderSidebarHtml(
               state.activeConversationId,
               c.project_id ? projectMap.get(c.project_id)?.name || null : null,
               Boolean(state.inFlightByConv[c.local_id]),
+              Boolean(state.unreadByConv[c.local_id]),
             ),
           )
           .join("")
@@ -100,6 +104,7 @@ export function renderSidebarHtml(
                       state.activeConversationId,
                       null,
                       Boolean(state.inFlightByConv[c.local_id]),
+                      Boolean(state.unreadByConv[c.local_id]),
                     ),
                   )
                   .join("")
@@ -121,6 +126,7 @@ export function renderSidebarHtml(
             state.activeConversationId,
             null,
             Boolean(state.inFlightByConv[c.local_id]),
+            Boolean(state.unreadByConv[c.local_id]),
           ),
         )
         .join("")}

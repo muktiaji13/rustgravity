@@ -1206,11 +1206,11 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Sidebar replaces timestamp with animated Running indicator
+    // Sidebar replaces timestamp with icon-only animated Running indicator
     const convRowRunning = root.querySelector(".rg-conv-item[data-conv-id='conv-1']")!;
     expect(convRowRunning.querySelector(".rg-conv-age")).toBeNull();
-    expect(convRowRunning.querySelector(".rg-conv-running .rg-spinner")).not.toBeNull();
-    expect(convRowRunning.textContent).toContain("Running");
+    expect(convRowRunning.querySelector(".rg-conv-running .rg-conv-running-icon")).not.toBeNull();
+    expect(convRowRunning.querySelector(".rg-conv-running")?.getAttribute("aria-label")).toBe("Running");
 
     // Continuous progress bar stays visible before steps arrive
     expect(root.querySelector("#live-turn-progress-label")?.textContent).toBe(
@@ -1297,5 +1297,83 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     expect(root.querySelector<HTMLTextAreaElement>("#composer-input")?.value).toBe(
       "Run slow build check",
     );
+  });
+
+  it("shows blue unread dot on background completion until opened, then live-ticks relative age", async () => {
+    vi.useFakeTimers();
+    const t0 = new Date("2026-12-27T10:00:00Z").getTime();
+    vi.setSystemTime(t0);
+    let unmount: (() => void) | null = null;
+    try {
+      document.body.innerHTML = `<div id="app"></div>`;
+      const root = document.getElementById("app")!;
+      const { client, emit } = createMockClient();
+      const boot = await client.getBootstrapState();
+      boot.conversations.push({
+        local_id: "conv-bg",
+        agy_conversation_id: null,
+        project_id: "proj-1",
+        title: "Background Task",
+        pinned: false,
+        created_at_ms: t0 - 10_000,
+        updated_at_ms: t0 - 10_000,
+        model: "gemini-4-carbon-high",
+        effort: "high",
+        mode: "request-review",
+        last_usage: null,
+      });
+
+      unmount = await mountApp(root, client);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Background conversation starts running while conv-1 stays active
+      emit({
+        type: "turn_started",
+        local_id: "conv-bg",
+        turn_id: "turn-bg-1",
+        pid: 888,
+      });
+      const bgRunning = root.querySelector(".rg-conv-item[data-conv-id='conv-bg']")!;
+      expect(bgRunning.querySelector(".rg-conv-running .rg-conv-running-icon")).not.toBeNull();
+      expect(bgRunning.querySelector(".rg-conv-unread-dot")).toBeNull();
+
+      // Finishes in background -> blue unread dot replaces loading icon & timestamp
+      const finishTime = Date.now();
+      emit({
+        type: "turn_finished",
+        local_id: "conv-bg",
+        turn_id: "turn-bg-1",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+      const bgUnread = root.querySelector(".rg-conv-item[data-conv-id='conv-bg']")!;
+      expect(bgUnread.querySelector(".rg-conv-running")).toBeNull();
+      expect(bgUnread.querySelector(".rg-conv-unread-dot")).not.toBeNull();
+      expect(bgUnread.querySelector(".rg-conv-age")).toBeNull();
+
+      // Opening the unread conversation clears the blue dot and shows "now"
+      bgUnread.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const bgOpened = root.querySelector(".rg-conv-item[data-conv-id='conv-bg']")!;
+      expect(bgOpened.querySelector(".rg-conv-unread-dot")).toBeNull();
+      const ageEl = bgOpened.querySelector<HTMLElement>(".rg-conv-age[data-age-ts]")!;
+      expect(ageEl).not.toBeNull();
+      expect(ageEl.textContent).toBe("now");
+
+      // Advance clock by 65s -> 30s live tick updates "now" -> "1m" in place
+      vi.setSystemTime(finishTime + 65_000);
+      vi.advanceTimersByTime(30_000);
+      expect(
+        root.querySelector(".rg-conv-item[data-conv-id='conv-bg'] .rg-conv-age")?.textContent,
+      ).toBe("1m");
+    } finally {
+      unmount?.();
+      vi.useRealTimers();
+    }
   });
 });

@@ -6,7 +6,10 @@ import {
   type RightPanelTab,
   type SettingsTab,
   applyStreamEventToTranscript,
+  clearConvUnread,
   createInitialState,
+  formatRelativeAge,
+  markConvUnreadOnFinish,
   onTurnFinishedDequeue,
   removeQueuedPrompt,
   submitComposerPrompt,
@@ -797,18 +800,21 @@ export async function mountApp(
     const seq = ++selectSeq;
     const conv = state.conversations.find((c) => c.local_id === convId);
     const alreadyCached = Boolean(state.transcripts[convId]);
-    state = {
-      ...state,
-      activeConversationId: convId,
-      activeProjectId: conv ? conv.project_id : state.activeProjectId,
-      loadingTranscriptId: alreadyCached ? null : convId,
-      overviewOpen: false,
-      convMenuOpen: false,
-      selectedTaskId: null,
-      selectedTaskLogPreview: null,
-      selectedArtifactPreview: null,
-      selectedFilePreview: null,
-    };
+    state = clearConvUnread(
+      {
+        ...state,
+        activeConversationId: convId,
+        activeProjectId: conv ? conv.project_id : state.activeProjectId,
+        loadingTranscriptId: alreadyCached ? null : convId,
+        overviewOpen: false,
+        convMenuOpen: false,
+        selectedTaskId: null,
+        selectedTaskLogPreview: null,
+        selectedArtifactPreview: null,
+        selectedFilePreview: null,
+      },
+      convId,
+    );
     renderFullShell(true);
     void client.prewarmSession?.(convId);
     if (!alreadyCached || !state.inFlightByConv[convId]) {
@@ -1076,14 +1082,21 @@ export async function mountApp(
           });
         }
       }
-      state = {
-        ...state,
-        inFlightByConv: { ...state.inFlightByConv, [convId]: true },
-        transcripts: {
-          ...state.transcripts,
-          [convId]: { local_id: convId, turns },
+      state = clearConvUnread(
+        {
+          ...state,
+          inFlightByConv: { ...state.inFlightByConv, [convId]: true },
+          turnStartedAtByConv: {
+            ...state.turnStartedAtByConv,
+            [convId]: state.turnStartedAtByConv[convId] || Date.now(),
+          },
+          transcripts: {
+            ...state.transcripts,
+            [convId]: { local_id: convId, turns },
+          },
         },
-      };
+        convId,
+      );
       if (convId === state.activeConversationId) {
         renderFullShell();
       } else {
@@ -1237,8 +1250,12 @@ export async function mountApp(
         return;
       }
 
+      const finishedAtMs = Date.now();
       state = {
         ...state,
+        conversations: state.conversations.map((c) =>
+          c.local_id === convId ? { ...c, updated_at_ms: finishedAtMs } : c,
+        ),
         transcripts: {
           ...state.transcripts,
           [convId]: updatedTranscript,
@@ -1261,6 +1278,13 @@ export async function mountApp(
       if (ev.status === "SUCCESS" && !wasUserStopped) {
         const dq = onTurnFinishedDequeue(state, convId);
         state = dq.nextState;
+        if (!dq.dispatchNext) {
+          state = markConvUnreadOnFinish(
+            state,
+            convId,
+            convId === state.activeConversationId,
+          );
+        }
         refreshChatAreaOnly();
         refreshSidebarOnly();
         void refreshUsageInBackground();
@@ -1283,10 +1307,20 @@ export async function mountApp(
           void dispatchPromptToBackend(convId, dq.dispatchNext);
         }
       } else {
+        const nextStarted = { ...state.turnStartedAtByConv };
+        delete nextStarted[convId];
         state = {
           ...state,
           inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+          turnStartedAtByConv: nextStarted,
         };
+        if (!wasUserStopped && ev.status !== "INTERRUPTED") {
+          state = markConvUnreadOnFinish(
+            state,
+            convId,
+            convId === state.activeConversationId,
+          );
+        }
         refreshChatAreaOnly();
         refreshSidebarOnly();
         if (ev.status === "ERROR") {
@@ -3348,8 +3382,29 @@ export async function mountApp(
   document.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onKeyDown);
 
+  const ageTickId = setInterval(() => {
+    if (
+      disposed ||
+      (typeof document !== "undefined" && document.visibilityState === "hidden")
+    ) {
+      return;
+    }
+    const nowMs = Date.now();
+    const ageNodes = root.querySelectorAll<HTMLElement>(".rg-conv-age[data-age-ts]");
+    ageNodes.forEach((node) => {
+      const ts = Number(node.getAttribute("data-age-ts") || "0");
+      if (ts > 0) {
+        const nextAge = formatRelativeAge(ts, nowMs);
+        if (node.textContent !== nextAge) {
+          node.textContent = nextAge;
+        }
+      }
+    });
+  }, 30_000);
+
   return () => {
     disposed = true;
+    clearInterval(ageTickId);
     if (fileLookupTimer) {
       clearTimeout(fileLookupTimer);
       fileLookupTimer = null;

@@ -43,8 +43,10 @@ import {
 } from "./ui/chat";
 import {
   type ModelMenuState,
-  SLASH_COMMANDS,
+  type SlashMenuEntry,
   USAGE_SUBMENU_KEY,
+  buildSlashAutocompleteItems,
+  extractActiveTrigger,
   renderComposerHtml,
   renderModelPickerHtml,
   resolveInitialModelSubmenu,
@@ -75,8 +77,22 @@ import {
 
 type PopoverState =
   | { kind: "none" }
-  | { kind: "slash"; items: Array<{ cmd: string; desc: string }> }
-  | { kind: "files"; atIndex: number; files: string[] };
+  | {
+      kind: "slash";
+      slashIndex: number;
+      queryEnd: number;
+      query: string;
+      selectedIndex: number;
+      navigated: boolean;
+      items: SlashMenuEntry[];
+    }
+  | {
+      kind: "files";
+      atIndex: number;
+      queryEnd: number;
+      selectedIndex: number;
+      files: string[];
+    };
 
 export async function mountApp(
   root: HTMLElement,
@@ -119,38 +135,89 @@ export async function mountApp(
   const collapsedProjects: Record<string, boolean> = {};
   const batcher = new StreamBatcher();
 
+  function getComposerCursorPos(ta: HTMLTextAreaElement, text: string): number {
+    if (typeof ta.selectionStart === "number") {
+      if (document.activeElement === ta || ta.selectionStart > 0) {
+        return Math.min(ta.selectionStart, text.length);
+      }
+    }
+    return text.length;
+  }
+
+  function applyPopoverSelection(
+    replacement: string,
+    startIndex: number,
+    endIndex: number,
+  ): void {
+    const cur = syncLiveDraftFromDom();
+    const safeStart = Math.max(0, Math.min(startIndex, cur.length));
+    const safeEnd = Math.max(safeStart, Math.min(endIndex, cur.length));
+    const before = cur.slice(0, safeStart);
+    const after = cur.slice(safeEnd);
+    const spacer = /^\s/.test(after) ? "" : " ";
+    const nextDraft = `${before}${replacement}${spacer}${after}`;
+    const nextCaret = before.length + replacement.length + 1;
+    state = setActiveDraft(state, nextDraft);
+    popover = { kind: "none" };
+    renderFullShell(true);
+    const input = root.querySelector<HTMLTextAreaElement>("#composer-input");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(nextCaret, nextCaret);
+    }
+  }
+
   function renderPopoverHtml(): string {
     if (popover.kind === "none") {
       return "";
     }
     if (popover.kind === "slash") {
       if (popover.items.length === 0) return "";
+      const activeIdx = Math.max(
+        0,
+        Math.min(popover.selectedIndex, popover.items.length - 1),
+      );
       return `
-        <div class="rg-popover">
+        <div class="rg-popover" role="listbox">
           ${popover.items
-            .map(
-              (item) => `
-            <button type="button" class="rg-popover-item" data-action="pick-slash" data-slash-cmd="${escapeHtml(item.cmd)}">
-              <span style="font-family:var(--font-mono);color:var(--text-code)">${escapeHtml(item.cmd)}</span>
-              <span style="color:var(--text-muted);font-size:11.5px">${escapeHtml(item.desc)}</span>
+            .map((item, idx) => {
+              const icon = item.kind === "skill" ? ICONS.book : ICONS.zap;
+              const selClass = idx === activeIdx ? " is-selected" : "";
+              const badge =
+                item.kind === "skill" && item.excluded
+                  ? `<span class="rg-popover-badge is-warn">Excluded</span>`
+                  : "";
+              return `
+            <button type="button" class="rg-popover-item rg-popover-slash-row${selClass}" data-action="pick-slash" data-slash-cmd="${escapeHtml(item.cmd)}" title="${escapeHtml(`${item.cmd} - ${item.desc}`)}">
+              <span class="rg-popover-leading">
+                <span class="rg-popover-icon">${icon}</span>
+                <span class="rg-popover-name">${escapeHtml(item.name)}</span>
+              </span>
+              <span class="rg-popover-desc">${escapeHtml(item.desc)}</span>
+              ${badge}
             </button>
-          `,
-            )
+          `;
+            })
             .join("")}
         </div>
       `;
     }
     if (popover.files.length === 0) return "";
+    const activeFileIdx = Math.max(
+      0,
+      Math.min(popover.selectedIndex, popover.files.length - 1),
+    );
     return `
-      <div class="rg-popover">
+      <div class="rg-popover" role="listbox">
         ${popover.files
-          .map(
-            (f) => `
-          <button type="button" class="rg-popover-item" data-action="pick-file-mention" data-file-mention="${escapeHtml(f)}">
+          .map((f, idx) => {
+            const selClass = idx === activeFileIdx ? " is-selected" : "";
+            return `
+          <button type="button" class="rg-popover-item${selClass}" data-action="pick-file-mention" data-file-mention="${escapeHtml(f)}">
             <span style="font-family:var(--font-mono)">@${escapeHtml(f)}</span>
           </button>
-        `,
-          )
+        `;
+          })
           .join("")}
       </div>
     `;
@@ -619,6 +686,18 @@ export async function mountApp(
       const snap = await client.getCustomizations(forceRefresh);
       if (!disposed) {
         state = { ...state, customizations: snap };
+        if (popover.kind === "slash") {
+          const items = buildSlashAutocompleteItems(popover.query, snap);
+          popover = {
+            ...popover,
+            items,
+            selectedIndex: Math.min(
+              popover.selectedIndex,
+              Math.max(0, items.length - 1),
+            ),
+          };
+          refreshPopoverSlot();
+        }
         if (state.settingsOpen && state.settingsTab === "conversations") {
           refreshSettingsOnly();
         }
@@ -1612,6 +1691,7 @@ export async function mountApp(
         }
       }
       void refreshUsageInBackground();
+      void loadCustomizations(false);
     } catch {
       // Offline / missing CLI already handled by bootstrap health card
     }
@@ -2131,9 +2211,12 @@ export async function mountApp(
           if (projId) {
             try {
               const files = await client.listProjectFiles(projId, "", 15);
+              const atIndex = cur.lastIndexOf("@");
               popover = {
                 kind: "files",
-                atIndex: cur.lastIndexOf("@"),
+                atIndex,
+                queryEnd: cur.length,
+                selectedIndex: 0,
                 files,
               };
             } catch {
@@ -2146,10 +2229,37 @@ export async function mountApp(
         case "context-add-actions": {
           e.stopPropagation();
           contextMenuOpen = false;
-          if (!syncLiveDraftFromDom().startsWith("/")) {
-            state = setActiveDraft(state, "/");
+          const cur = syncLiveDraftFromDom();
+          const curTa =
+            root.querySelector<HTMLTextAreaElement>("#composer-input");
+          const curPos = curTa ? getComposerCursorPos(curTa, cur) : cur.length;
+          const existing = extractActiveTrigger(cur, curPos);
+          let slashIndex: number;
+          let queryEnd: number;
+          let query = "";
+          if (existing && existing.kind === "slash") {
+            slashIndex = existing.startIndex;
+            queryEnd = existing.endIndex;
+            query = existing.query;
+          } else {
+            const spacer = cur.length > 0 && !/\s$/.test(cur) ? " " : "";
+            const nextDraft = `${cur}${spacer}/`;
+            slashIndex = cur.length + spacer.length;
+            queryEnd = nextDraft.length;
+            state = setActiveDraft(state, nextDraft);
           }
-          popover = { kind: "slash", items: SLASH_COMMANDS };
+          if (!state.customizations) {
+            void loadCustomizations(false);
+          }
+          popover = {
+            kind: "slash",
+            slashIndex,
+            queryEnd,
+            query,
+            selectedIndex: 0,
+            navigated: false,
+            items: buildSlashAutocompleteItems(query, state.customizations),
+          };
           renderFullShell(true);
           break;
         }
@@ -2183,22 +2293,25 @@ export async function mountApp(
         }
         case "pick-slash": {
           const cmd = target.getAttribute("data-slash-cmd") || "";
-          state = setActiveDraft(state, `${cmd} `);
-          popover = { kind: "none" };
-          renderFullShell(true);
+          if (popover.kind === "slash") {
+            applyPopoverSelection(cmd, popover.slashIndex, popover.queryEnd);
+          } else {
+            applyPopoverSelection(cmd, 0, syncLiveDraftFromDom().length);
+          }
           break;
         }
         case "pick-file-mention": {
           const rel = target.getAttribute("data-file-mention") || "";
           if (popover.kind === "files") {
-            const cur = syncLiveDraftFromDom();
-            state = setActiveDraft(
-              state,
-              `${cur.slice(0, popover.atIndex)}@${rel} `,
+            applyPopoverSelection(
+              `@${rel}`,
+              popover.atIndex,
+              popover.queryEnd,
             );
+          } else {
+            popover = { kind: "none" };
+            renderFullShell(true);
           }
-          popover = { kind: "none" };
-          renderFullShell(true);
           break;
         }
         case "toggle-model-menu": {
@@ -3186,15 +3299,29 @@ export async function mountApp(
         sendBtn.innerHTML = showStop ? ICONS.stop : ICONS.send;
       }
 
-      if (nextDraft.startsWith("/") && !nextDraft.includes(" ")) {
+      const trigger = extractActiveTrigger(
+        nextDraft,
+        getComposerCursorPos(ta, nextDraft),
+      );
+      if (trigger?.kind === "slash") {
         if (fileLookupTimer) {
           clearTimeout(fileLookupTimer);
           fileLookupTimer = null;
         }
-        const q = nextDraft.toLowerCase();
+        if (!state.customizations) {
+          void loadCustomizations(false);
+        }
         popover = {
           kind: "slash",
-          items: SLASH_COMMANDS.filter((s) => s.cmd.startsWith(q)),
+          slashIndex: trigger.startIndex,
+          queryEnd: trigger.endIndex,
+          query: trigger.query,
+          selectedIndex: 0,
+          navigated: false,
+          items: buildSlashAutocompleteItems(
+            trigger.query,
+            state.customizations,
+          ),
         };
         if (modelMenu.open) {
           modelMenu.open = false;
@@ -3205,13 +3332,8 @@ export async function mountApp(
         return;
       }
 
-      const lastAt = nextDraft.lastIndexOf("@");
-      if (
-        lastAt >= 0 &&
-        (lastAt === 0 || /\s/.test(nextDraft[lastAt - 1])) &&
-        !nextDraft.slice(lastAt + 1).includes(" ")
-      ) {
-        const query = nextDraft.slice(lastAt + 1);
+      if (trigger?.kind === "files") {
+        const query = trigger.query;
         const activeConv = state.conversations.find(
           (c) => c.local_id === state.activeConversationId,
         );
@@ -3236,7 +3358,13 @@ export async function mountApp(
           try {
             const files = await client.listProjectFiles(projId, query, 15);
             if (!disposed && seq === fileLookupSeq) {
-              popover = { kind: "files", atIndex: lastAt, files };
+              popover = {
+                kind: "files",
+                atIndex: trigger.startIndex,
+                queryEnd: trigger.endIndex,
+                selectedIndex: 0,
+                files,
+              };
               refreshPopoverSlot();
             }
           } catch {
@@ -3559,6 +3687,75 @@ export async function mountApp(
           ?.click();
         return;
       }
+      if (active && active.id === "composer-input" && popover.kind !== "none") {
+        const count =
+          popover.kind === "slash" ? popover.items.length : popover.files.length;
+        const commitSelectedItem = (allowInstantBuiltin: boolean): boolean => {
+          if (count === 0) return false;
+          if (popover.kind === "slash") {
+            const idx = Math.max(0, Math.min(popover.selectedIndex, count - 1));
+            const picked = popover.items[idx];
+            if (!picked) return false;
+            const typedToken = `/${popover.query}`;
+            const isInstantBuiltin =
+              allowInstantBuiltin &&
+              !popover.navigated &&
+              (typedToken === "/usage" ||
+                typedToken === "/quota" ||
+                typedToken === "/clear");
+            if (isInstantBuiltin) return false;
+            applyPopoverSelection(
+              picked.cmd,
+              popover.slashIndex,
+              popover.queryEnd,
+            );
+            return true;
+          }
+          if (popover.kind === "files") {
+            const idx = Math.max(0, Math.min(popover.selectedIndex, count - 1));
+            const pickedFile = popover.files[idx];
+            if (!pickedFile) return false;
+            applyPopoverSelection(
+              `@${pickedFile}`,
+              popover.atIndex,
+              popover.queryEnd,
+            );
+            return true;
+          }
+          return false;
+        };
+
+        if (count > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          e.preventDefault();
+          const delta = e.key === "ArrowDown" ? 1 : -1;
+          const nextIdx = (popover.selectedIndex + delta + count) % count;
+          popover = {
+            ...popover,
+            selectedIndex: nextIdx,
+            ...(popover.kind === "slash" ? { navigated: true } : {}),
+          };
+          refreshPopoverSlot();
+          root
+            .querySelector<HTMLElement>(".rg-popover-item.is-selected")
+            ?.scrollIntoView?.({ block: "nearest" });
+          return;
+        }
+        if (e.key === "Tab" && commitSelectedItem(false)) {
+          e.preventDefault();
+          return;
+        }
+        if (
+          e.key === "Enter" &&
+          !e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          commitSelectedItem(true)
+        ) {
+          e.preventDefault();
+          return;
+        }
+      }
+
       if (active && active.id === "composer-input" && e.key === "Enter") {
         const wantsCtrl = state.settings.send_key === "ctrl-enter";
         if (wantsCtrl && (e.ctrlKey || e.metaKey)) {

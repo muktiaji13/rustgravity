@@ -1408,19 +1408,68 @@ button {
   background: var(--accent-red);
 }
 
-/* Autocomplete Popover (@ files & / commands) */
+/* Autocomplete Popover (@ files & / commands + skills) */
 .rg-popover {
   position: absolute;
   left: 14px;
   bottom: calc(100% + 8px);
-  width: min(420px, calc(100% - 28px));
-  max-height: 230px;
+  width: min(620px, calc(100% - 28px));
+  max-height: 290px;
   overflow-y: auto;
   background: var(--bg-elevated);
   border: 1px solid var(--border-composer);
   border-radius: 10px;
   padding: 5px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   z-index: 40;
+}
+
+.rg-popover-slash-row {
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.rg-popover-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rg-popover-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.rg-popover-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.rg-popover-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.rg-popover-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.rg-popover-badge.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
 }
 
 .rg-popover-item {

@@ -1,11 +1,32 @@
 import { escapeHtml } from "../markdown";
 import type { AppState } from "../state";
-import type { ExecutionMode, ModelEntry, QuotaSnapshot } from "../types";
+import type {
+  CustomizationsSnapshot,
+  ExecutionMode,
+  ModelEntry,
+  QuotaSnapshot,
+} from "../types";
 import { ICONS } from "./icons";
 
 export interface SlashCommandItem {
   cmd: string;
   desc: string;
+}
+
+export interface SlashMenuEntry {
+  kind: "command" | "skill";
+  cmd: string;
+  name: string;
+  desc: string;
+  scope?: string;
+  excluded?: boolean;
+}
+
+export interface ActiveComposerTrigger {
+  kind: "slash" | "files";
+  startIndex: number;
+  endIndex: number;
+  query: string;
 }
 
 export interface ModelMenuState {
@@ -31,14 +52,111 @@ const EFFORT_LABELS: Record<string, string> = {
 };
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
-  { cmd: "/usage", desc: "Show server quota (%) and local token usage stats" },
-  { cmd: "/compact", desc: "Summarize conversation context to save memory" },
-  { cmd: "/plan", desc: "Build a step-by-step plan before executing" },
-  { cmd: "/boost", desc: "Run deep multi-perspective reasoning on a task" },
-  { cmd: "/browser", desc: "Delegate web browsing & UI testing" },
-  { cmd: "/schedule", desc: "Schedule a timer or recurring task" },
-  { cmd: "/clear", desc: "Start a fresh conversation in this project" },
+  { cmd: "/btw", desc: "Ask a quick question without interrupting the main conversation." },
+  { cmd: "/goal", desc: "Run until the specified goal is completely finished." },
+  { cmd: "/compact", desc: "Compact the conversation now (summarize history to free up the context window)." },
+  { cmd: "/schedule", desc: "Run an instruction on a recurring schedule or as a one-time timer." },
+  { cmd: "/browser", desc: "Invoke a browser agent for web tasks." },
+  { cmd: "/plan", desc: "Plan carefully before executing a task." },
+  { cmd: "/grill-me", desc: "Interview me to align on a plan." },
+  { cmd: "/teamwork", desc: "Invoke a team of agents to autonomously tackle large projects." },
+  { cmd: "/learn", desc: "Reflect on recent successes or corrections to capture reusable skills or rules." },
+  { cmd: "/boost", desc: "Invoke the Boost multi-agent orchestrator for complex tasks." },
+  { cmd: "/usage", desc: "Show server quota (%) and local token usage stats." },
+  { cmd: "/clear", desc: "Start a fresh conversation in this project." },
 ];
+
+/**
+ * Finds an active `/` slash or `@` mention token around the composer caret.
+ */
+export function extractActiveTrigger(
+  text: string,
+  cursorPos: number,
+): ActiveComposerTrigger | null {
+  const safeCursor = Math.max(0, Math.min(cursorPos, text.length));
+  let startIndex = safeCursor;
+  while (startIndex > 0 && !/\s/.test(text[startIndex - 1])) {
+    startIndex--;
+  }
+  const tokenBeforeCursor = text.slice(startIndex, safeCursor);
+  if (tokenBeforeCursor.startsWith("/")) {
+    const query = tokenBeforeCursor.slice(1);
+    if (query.includes("/")) return null;
+    let endIndex = safeCursor;
+    while (
+      endIndex < text.length &&
+      !/\s/.test(text[endIndex]) &&
+      text[endIndex] !== "/"
+    ) {
+      endIndex++;
+    }
+    return { kind: "slash", startIndex, endIndex, query };
+  }
+  if (tokenBeforeCursor.startsWith("@")) {
+    let endIndex = safeCursor;
+    while (endIndex < text.length && !/\s/.test(text[endIndex])) {
+      endIndex++;
+    }
+    return {
+      kind: "files",
+      startIndex,
+      endIndex,
+      query: tokenBeforeCursor.slice(1),
+    };
+  }
+  return null;
+}
+
+/**
+ * Combines built-in Antigravity slash commands and installed skills, ranking
+ * prefix matches ahead of substring and description matches.
+ */
+export function buildSlashAutocompleteItems(
+  rawQuery: string,
+  customizations: CustomizationsSnapshot | null,
+): SlashMenuEntry[] {
+  const q = rawQuery.replace(/^\/+/, "").trim().toLowerCase();
+  const cmdNames = new Set<string>();
+  const commands: SlashMenuEntry[] = SLASH_COMMANDS.map((c) => {
+    const name = c.cmd.replace(/^\/+/, "");
+    cmdNames.add(name.toLowerCase());
+    return { kind: "command", cmd: c.cmd, name, desc: c.desc };
+  });
+
+  const skills: SlashMenuEntry[] = [...(customizations?.skills ?? [])]
+    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+    .filter((s) => !cmdNames.has(s.name.toLowerCase()))
+    .map((s) => ({
+      kind: "skill",
+      cmd: `/${s.name}`,
+      name: s.name,
+      desc: s.description || "Installed Antigravity skill",
+      scope: s.scope,
+      excluded: s.excluded,
+    }));
+
+  const allEntries = [...commands, ...skills];
+  if (!q) {
+    return allEntries;
+  }
+
+  return allEntries
+    .map((entry, idx) => {
+      const nameLower = entry.name.toLowerCase();
+      const descLower = entry.desc.toLowerCase();
+      const tier = nameLower.startsWith(q)
+        ? 0
+        : nameLower.includes(q)
+          ? 1
+          : descLower.includes(q)
+            ? 2
+            : -1;
+      return { entry, tier, idx };
+    })
+    .filter((row) => row.tier >= 0)
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+    .map((row) => row.entry);
+}
 
 export const MODE_OPTIONS: Array<{
   value: ExecutionMode;

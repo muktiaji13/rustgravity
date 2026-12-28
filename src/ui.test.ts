@@ -2192,4 +2192,139 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
     }
   });
+
+  it("loads installed skills at startup and autocompletes skills/commands on / at start or mid-prompt", async () => {
+    const root = document.createElement("div");
+    const { client } = createMockClient();
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules: [],
+      skills: [
+        {
+          name: "anim",
+          description: "Focused MLBB Animation-Only Orchestrator (/anim).",
+          scope: "global",
+          estimated_tokens: 420,
+          excluded: false,
+        },
+        {
+          name: "animated-new",
+          description: "Create high-impact, context-aware game mod animations.",
+          scope: "global",
+          estimated_tokens: 800,
+          excluded: false,
+        },
+        {
+          name: "huge-skill",
+          description: "Large skill excluded from passive prompt summary.",
+          scope: "plugin:mlbb",
+          estimated_tokens: 18000,
+          excluded: true,
+        },
+      ],
+      mcp_servers: [],
+      plugins: [],
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.getCustomizations).toHaveBeenCalledWith(false);
+
+      const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      input.focus();
+
+      // 1. Typing `/` alone lists Antigravity commands + installed skills
+      input.value = "/";
+      input.setSelectionRange(1, 1);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+
+      let popText = root.querySelector(".rg-popover")?.textContent || "";
+      expect(popText).toContain("btw");
+      expect(popText).toContain("goal");
+      expect(popText).toContain("grill-me");
+      expect(popText).toContain("teamwork");
+      expect(popText).toContain("learn");
+      expect(popText).toContain("boost");
+      expect(popText).toContain("anim");
+      expect(popText).toContain("animated-new");
+      expect(popText).toContain("huge-skill");
+
+      // 2. Typing `/` mid-prompt filters cleanly and replaces ONLY the `/query` token
+      const prefix = "tolong buatkan skin ling pake ";
+      input.value = `${prefix}/ani`;
+      input.setSelectionRange(input.value.length, input.value.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+
+      const items = Array.from(
+        root.querySelectorAll<HTMLButtonElement>(
+          ".rg-popover [data-action='pick-slash']",
+        ),
+      );
+      expect(items.map((el) => el.getAttribute("data-slash-cmd"))).toEqual([
+        "/anim",
+        "/animated-new",
+      ]);
+
+      // ArrowDown selects `/animated-new`, Tab inserts `/animated-new ` after prefix
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+      const selected = root.querySelector(
+        ".rg-popover-item.is-selected",
+      ) as HTMLElement | null;
+      expect(selected?.getAttribute("data-slash-cmd")).toBe("/animated-new");
+
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
+      );
+      const updatedInput =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      expect(updatedInput.value).toBe(`${prefix}/animated-new `);
+      expect(document.activeElement).toBe(updatedInput);
+      expect(root.querySelector(".rg-popover")).toBeNull();
+
+      // 3. Clicking + -> Actions preserves existing draft and opens slash menu with skills
+      updatedInput.value = "coba cek ";
+      updatedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='toggle-context-menu']")!
+        .click();
+      root
+        .querySelector<HTMLButtonElement>("[data-action='context-add-actions']")!
+        .click();
+
+      const afterActionsInput =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      expect(afterActionsInput.value).toBe("coba cek /");
+      expect(root.querySelector(".rg-popover")?.textContent).toContain("anim");
+
+      // Click a skill row directly -> keeps prefix `"coba cek "` and replaces `/` with `/anim `
+      root
+        .querySelector<HTMLButtonElement>(
+          ".rg-popover [data-action='pick-slash'][data-slash-cmd='/anim']",
+        )!
+        .click();
+      const finalInput =
+        root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      expect(finalInput.value).toBe("coba cek /anim ");
+      expect(root.querySelector(".rg-popover")).toBeNull();
+
+      // 4. Typing `/usage` + Enter still runs `/usage` directly instead of requiring two Enters
+      finalInput.focus();
+      finalInput.value = "/usage";
+      finalInput.setSelectionRange(6, 6);
+      finalInput.dispatchEvent(new Event("input", { bubbles: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.getUsage).toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
 });

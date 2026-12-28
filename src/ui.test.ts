@@ -2675,4 +2675,175 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
     }
   });
+
+  it("shows live running state, Antigravity Checklist card, Focus bar, and live IDE poll completion", async () => {
+    vi.useFakeTimers();
+    const t0 = new Date("2026-12-28T03:00:00Z").getTime();
+    vi.setSystemTime(t0);
+    let unmount: (() => void) | null = null;
+
+    try {
+      const root = document.createElement("div");
+      const { client } = createMockClient();
+      const boot = await client.getBootstrapState();
+      const runningConv = {
+        ...boot.conversations[0],
+        local_id: "agy-conv-live",
+        agy_conversation_id: "conv-live",
+        title: "Conversation Progress And UI Feature Request",
+        updated_at_ms: t0 - 5_000,
+        is_running: true,
+      };
+      vi.mocked(client.getBootstrapState).mockResolvedValue({
+        ...boot,
+        conversations: [runningConv],
+      });
+
+      const runningTranscript = {
+        local_id: "agy-conv-live",
+        turns: [
+          {
+            turn_id: "imported-turn-1",
+            user_text: "gas push & release",
+            created_at_ms: t0 - 12_000,
+            usage: null,
+            denied_actions: [],
+            steps: [
+              {
+                step_index: 1,
+                kind: "tool" as const,
+                status: "done" as const,
+                tool_name: "update_steps",
+                tool_params_json: JSON.stringify({
+                  steps: [
+                    { status: "done", title: "Check version and tags" },
+                    { status: "in_progress", title: "Bump version and run tests" },
+                    { status: "pending", title: "Publish GitHub release" },
+                  ],
+                }),
+                tool_output: null,
+                text: "",
+                duration_seconds: null,
+                error_message: null,
+              },
+              {
+                step_index: 2,
+                kind: "tool" as const,
+                status: "done" as const,
+                tool_name: "update_focus",
+                tool_params_json: JSON.stringify({
+                  focus: "Running npm build and Vitest suite",
+                }),
+                tool_output: null,
+                text: "",
+                duration_seconds: null,
+                error_message: null,
+              },
+              {
+                step_index: 3,
+                kind: "tool" as const,
+                status: "done" as const,
+                tool_name: "read_file",
+                tool_params_json: JSON.stringify({ Path: "package.json" }),
+                tool_output: null,
+                text: "",
+                duration_seconds: null,
+                error_message: null,
+              },
+            ],
+          },
+        ],
+      };
+
+      vi.mocked(client.getConversationTranscript).mockResolvedValue(runningTranscript);
+
+      const finishedConv = {
+        ...runningConv,
+        updated_at_ms: t0 + 1_500,
+        is_running: false,
+      };
+      const finishedTranscript = {
+        local_id: "agy-conv-live",
+        turns: [
+          {
+            ...runningTranscript.turns[0],
+            steps: [
+              {
+                ...runningTranscript.turns[0].steps[0],
+                tool_params_json: JSON.stringify({
+                  steps: [
+                    { status: "done", title: "Check version and tags" },
+                    { status: "done", title: "Bump version and run tests" },
+                    { status: "done", title: "Publish GitHub release" },
+                  ],
+                }),
+              },
+              runningTranscript.turns[0].steps[2],
+              {
+                step_index: 4,
+                kind: "agent-response" as const,
+                status: "done" as const,
+                tool_name: null,
+                tool_params_json: null,
+                tool_output: null,
+                text: "Release v0.2.6 sudah publish!",
+                duration_seconds: null,
+                error_message: null,
+              },
+            ],
+          },
+        ],
+      };
+
+      client.pollAntigravityLive = vi.fn().mockResolvedValue({
+        changed: true,
+        conversations: [finishedConv],
+        projects: null,
+        active_transcript: finishedTranscript,
+      });
+
+      document.body.appendChild(root);
+      unmount = await mountApp(root, client);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // 1. Sidebar displays running spinner even for externally active IDE conversation
+      expect(
+        root.querySelector(".rg-conv-item[data-conv-id='agy-conv-live'] .rg-conv-running .rg-conv-running-icon"),
+      ).not.toBeNull();
+
+      // 2. Checklist card & Live Focus bar render, raw update_steps/focus tool rows hidden, finished footer hidden!
+      const checklist = root.querySelector(".rg-checklist-card");
+      expect(checklist).not.toBeNull();
+      expect(checklist?.textContent).toContain("Check version and tags");
+      expect(checklist?.textContent).toContain("Bump version and run tests");
+      expect(checklist?.querySelectorAll(".rg-check-step.is-active .rg-conv-running-icon").length).toBe(1);
+      expect(root.querySelector("#live-turn-progress-label")?.textContent).toBe(
+        "Running npm build and Vitest suite",
+      );
+      expect(root.textContent).not.toContain("Used update_steps");
+      expect(root.textContent).not.toContain("Used update_focus");
+      expect(root.querySelector("[data-action='copy-turn']")).toBeNull();
+
+      // Live elapsed timer ticks for externally active IDE turns too!
+      const beforeElapsed = root.querySelector("#live-turn-elapsed")?.textContent;
+      expect(beforeElapsed).toBe("12s");
+
+      // 3. Advance poll interval -> IDE finishes -> live poll updates sidebar, checklist, and final response
+      vi.setSystemTime(t0 + 2_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(client.pollAntigravityLive).toHaveBeenCalled();
+      expect(
+        root.querySelector(".rg-conv-item[data-conv-id='agy-conv-live'] .rg-conv-running"),
+      ).toBeNull();
+      expect(root.querySelector(".rg-markdown")?.textContent).toContain(
+        "Release v0.2.6 sudah publish!",
+      );
+      expect(root.querySelector("[data-action='copy-turn']")).not.toBeNull();
+    } finally {
+      unmount?.();
+      vi.useRealTimers();
+    }
+  });
 });

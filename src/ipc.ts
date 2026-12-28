@@ -13,6 +13,7 @@ import type {
   FilePreviewContent,
   FrontendStreamEvent,
   GitDiffSummary,
+  LiveAntigravityUpdate,
   ModelEntry,
   Project,
   QuotaSnapshot,
@@ -26,6 +27,9 @@ import type {
 export interface ApiClient {
   getBootstrapState(): Promise<BootstrapState>;
   syncAntigravityState?(): Promise<SyncStateResult>;
+  pollAntigravityLive?(
+    activeLocalId: string | null,
+  ): Promise<LiveAntigravityUpdate>;
   probeAgyHealth?(): Promise<AgyHealth>;
   startAgyLogin?(): Promise<string>;
   completeAgyLogin?(code: string): Promise<AgyHealth>;
@@ -110,6 +114,10 @@ export function createTauriApiClient(): ApiClient {
     getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
     syncAntigravityState: () =>
       invoke<SyncStateResult>("sync_antigravity_state_cmd"),
+    pollAntigravityLive: (activeLocalId) =>
+      invoke<LiveAntigravityUpdate>("poll_antigravity_live_cmd", {
+        activeLocalId,
+      }),
     probeAgyHealth: () => invoke<AgyHealth>("probe_agy_health_cmd"),
     startAgyLogin: () => invoke<string>("start_agy_login_cmd"),
     completeAgyLogin: (code) =>

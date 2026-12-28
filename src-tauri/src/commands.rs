@@ -6,15 +6,15 @@ use crate::agy_cli::{
 };
 use crate::antigravity_sync::{
     compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
-    load_brain_transcript_from_dirs, read_brain_item_preview, rollback_cli_conversation_to_turn,
-    scan_customizations, summarize_local_token_usage, sync_ide_snapshot_to_cli,
-    sync_local_antigravity_state,
+    load_brain_transcript_from_dirs, poll_ide_live_state, read_brain_item_preview,
+    rollback_cli_conversation_to_turn, scan_customizations, summarize_local_token_usage,
+    sync_ide_snapshot_to_cli, sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
-    CustomizationsSnapshot, ExecutionMode, FilePreviewContent, GitDiffSummary, ModelEntry,
-    Project, QuotaSnapshot, RemoteControlStatus, SyncStateResult, TokenAnalyticsSnapshot,
-    Transcript, UndoTurnResult,
+    CustomizationsSnapshot, ExecutionMode, FilePreviewContent, GitDiffSummary,
+    LiveAntigravityUpdate, ModelEntry, Project, QuotaSnapshot, RemoteControlStatus,
+    SyncStateResult, TokenAnalyticsSnapshot, Transcript, UndoTurnResult,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
@@ -346,6 +346,55 @@ pub async fn undo_conversation_turn_cmd(
     Ok(UndoTurnResult {
         transcript,
         restored_prompt,
+    })
+}
+
+#[tauri::command]
+pub async fn poll_antigravity_live_cmd(
+    ctx: State<'_, AppContext>,
+    active_local_id: Option<String>,
+) -> Result<LiveAntigravityUpdate, String> {
+    let storage = ctx.storage.clone();
+    let active_agy_id = if let Some(ref lid) = active_local_id {
+        ctx.storage
+            .get_conversation(lid)?
+            .and_then(|m| m.agy_conversation_id)
+    } else {
+        None
+    };
+    let active_agy_clone = active_agy_id.clone();
+
+    let (summary_changed, transcript_changed) = tokio::task::spawn_blocking(move || {
+        let gemini_dirs = discover_gemini_dirs();
+        poll_ide_live_state(&storage, &gemini_dirs, active_agy_clone.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Antigravity live poll failed: {e}"))??;
+
+    let (projects, conversations) = if summary_changed {
+        (
+            Some(ctx.storage.list_projects()?),
+            Some(ctx.storage.list_conversations()?),
+        )
+    } else {
+        (None, None)
+    };
+
+    let active_transcript = if let Some(ref lid) = active_local_id {
+        if transcript_changed {
+            assemble_conversation_transcript(&ctx, lid).await.ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(LiveAntigravityUpdate {
+        changed: summary_changed || transcript_changed,
+        conversations,
+        projects,
+        active_transcript,
     })
 }
 

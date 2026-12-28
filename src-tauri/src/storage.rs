@@ -192,7 +192,12 @@ impl Storage {
         cache: &'a mut StorageMemCache,
     ) -> Result<&'a mut Vec<ConversationMeta>, String> {
         if cache.conversations.is_none() {
-            cache.conversations = Some(self.read_json_or_recover(&self.conversations_path())?);
+            let mut convs: Vec<ConversationMeta> =
+                self.read_json_or_recover(&self.conversations_path())?;
+            for c in &mut convs {
+                c.is_running = false;
+            }
+            cache.conversations = Some(convs);
         }
         Ok(cache.conversations.as_mut().expect("conversations populated"))
     }
@@ -317,6 +322,7 @@ impl Storage {
             effort: effort.to_string(),
             mode,
             last_usage: None,
+            is_running: false,
         };
         convs.push(meta.clone());
         let snapshot = convs.clone();
@@ -423,6 +429,7 @@ impl Storage {
                     || (c.agy_conversation_id.is_some()
                         && c.agy_conversation_id == ic.agy_conversation_id)
             }) {
+                existing.is_running = ic.is_running;
                 if ic.updated_at_ms > existing.updated_at_ms {
                     existing.updated_at_ms = ic.updated_at_ms;
                     convs_dirty = true;

@@ -23,6 +23,7 @@ import {
 } from "./state";
 import { StreamBatcher } from "./stream_batcher";
 import type {
+  ConversationMeta,
   ExecutionMode,
   FrontendStreamEvent,
   InterfaceLayout,
@@ -237,8 +238,73 @@ export async function mountApp(
     `;
   }
 
+  function isConvRunning(cid: string): boolean {
+    return Boolean(
+      state.inFlightByConv[cid] ||
+        state.conversations.some((c) => c.local_id === cid && c.is_running),
+    );
+  }
+
+  function reconcileExternalRunningState(
+    prevConvs: ConversationMeta[],
+    nextConvs: ConversationMeta[],
+  ): void {
+    const prevMap = new Map(prevConvs.map((c) => [c.local_id, c]));
+    let nextStarted = state.turnStartedAtByConv;
+    let startedMutated = false;
+
+    for (const c of nextConvs) {
+      if (state.inFlightByConv[c.local_id]) {
+        continue;
+      }
+      const wasRunning = Boolean(prevMap.get(c.local_id)?.is_running);
+      const nowRunning = Boolean(c.is_running);
+      const tr = state.transcripts[c.local_id];
+      const lastTurn = tr?.turns[tr.turns.length - 1];
+
+      if (nowRunning) {
+        if (!nextStarted[c.local_id]) {
+          if (!startedMutated) {
+            nextStarted = { ...nextStarted };
+            startedMutated = true;
+          }
+          nextStarted[c.local_id] = lastTurn?.created_at_ms || Date.now();
+        }
+      } else if (wasRunning) {
+        const startedAt = nextStarted[c.local_id];
+        if (startedAt && lastTurn && turnDurationMsByTurn[lastTurn.turn_id] == null) {
+          turnDurationMsByTurn[lastTurn.turn_id] = Math.max(
+            0,
+            Date.now() - startedAt,
+          );
+        }
+        if (startedAt) {
+          if (!startedMutated) {
+            nextStarted = { ...nextStarted };
+            startedMutated = true;
+          }
+          delete nextStarted[c.local_id];
+        }
+        if (c.local_id !== state.activeConversationId) {
+          state = markConvUnreadOnFinish(state, c.local_id, false);
+          triggerAgentNotification(
+            state.settings,
+            "RustGravity",
+            c.title ? `${c.title} completed` : "Agent turn completed",
+          );
+        }
+      }
+    }
+
+    if (startedMutated) {
+      state = { ...state, turnStartedAtByConv: nextStarted };
+    }
+  }
+
   function syncLiveElapsedTimer(): void {
-    const anyInFlight = Object.values(state.inFlightByConv).some(Boolean);
+    const anyInFlight =
+      Object.values(state.inFlightByConv).some(Boolean) ||
+      state.conversations.some((c) => Boolean(c.is_running));
     if (!anyInFlight) {
       if (liveElapsedTimerId !== null) {
         clearInterval(liveElapsedTimerId);
@@ -254,7 +320,7 @@ export async function mountApp(
         return;
       }
       const cid = state.activeConversationId;
-      if (!cid || !state.inFlightByConv[cid]) {
+      if (!cid || !isConvRunning(cid)) {
         return;
       }
       const startedAt = state.turnStartedAtByConv[cid];
@@ -995,8 +1061,20 @@ export async function mountApp(
       ) {
         return false;
       }
+      const isExternalRunning =
+        !state.inFlightByConv[convId] &&
+        state.conversations.some((c) => c.local_id === convId && c.is_running);
+      const lastTurn = transcript.turns[transcript.turns.length - 1];
       state = {
         ...state,
+        ...(isExternalRunning && lastTurn
+          ? {
+              turnStartedAtByConv: {
+                ...state.turnStartedAtByConv,
+                [convId]: lastTurn.created_at_ms,
+              },
+            }
+          : {}),
         transcripts: {
           ...state.transcripts,
           [convId]: transcript,
@@ -1413,6 +1491,14 @@ export async function mountApp(
         return;
       }
 
+      if (
+        ev.step.tool_name === "update_steps" ||
+        ev.step.tool_name === "update_focus"
+      ) {
+        refreshTurnInChatDom(convId, ev.turn_id);
+        return;
+      }
+
       if (existingNode && ev.step.kind === "agent-response") {
         const targetText = ev.step.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
@@ -1690,6 +1776,7 @@ export async function mountApp(
     loadingTranscriptId: firstConv ? firstConv.local_id : null,
   };
   applyAppearanceToDom(state.settings);
+  reconcileExternalRunningState([], boot.conversations);
 
   const unlisten = await client.onStreamEvent(handleStreamEvent);
   renderFullShell();
@@ -1716,11 +1803,14 @@ export async function mountApp(
       if (client.syncAntigravityState) {
         const synced = await client.syncAntigravityState();
         if (!disposed) {
+          const prevConvs = state.conversations;
           state = {
             ...state,
             projects: synced.projects,
             conversations: synced.conversations,
           };
+          reconcileExternalRunningState(prevConvs, synced.conversations);
+          syncLiveElapsedTimer();
           refreshSidebarOnly();
           if (
             state.activeConversationId &&
@@ -3999,6 +4089,121 @@ export async function mountApp(
   document.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onKeyDown);
 
+  let livePollBusy = false;
+  const livePollTimerId =
+    client.pollAntigravityLive
+      ? setInterval(() => {
+          if (
+            disposed ||
+            livePollBusy ||
+            (typeof document !== "undefined" &&
+              document.visibilityState === "hidden")
+          ) {
+            return;
+          }
+          livePollBusy = true;
+          const polledConvId = state.activeConversationId;
+          void client
+            .pollAntigravityLive!(polledConvId)
+            .then((update) => {
+              if (disposed || !update.changed) {
+                return;
+              }
+              let sidebarDirty = false;
+              let chatDirty = false;
+              const prevConvs = state.conversations;
+              const prevActiveRunning = polledConvId
+                ? isConvRunning(polledConvId)
+                : false;
+
+              if (update.projects) {
+                state = { ...state, projects: update.projects };
+                sidebarDirty = true;
+              }
+              if (update.conversations) {
+                state = { ...state, conversations: update.conversations };
+                reconcileExternalRunningState(prevConvs, update.conversations);
+                sidebarDirty = true;
+              }
+
+              if (
+                update.active_transcript &&
+                polledConvId &&
+                polledConvId === state.activeConversationId &&
+                !state.inFlightByConv[polledConvId]
+              ) {
+                const prevTr = state.transcripts[polledConvId];
+                const nextTr = update.active_transcript;
+                if (
+                  !prevTr ||
+                  JSON.stringify(prevTr.turns) !== JSON.stringify(nextTr.turns)
+                ) {
+                  const nextLast = nextTr.turns[nextTr.turns.length - 1];
+                  const convStillRunning = state.conversations.some(
+                    (c) => c.local_id === polledConvId && c.is_running,
+                  );
+                  state = {
+                    ...state,
+                    ...(convStillRunning && nextLast
+                      ? {
+                          turnStartedAtByConv: {
+                            ...state.turnStartedAtByConv,
+                            [polledConvId]: nextLast.created_at_ms,
+                          },
+                        }
+                      : {}),
+                    transcripts: {
+                      ...state.transcripts,
+                      [polledConvId]: nextTr,
+                    },
+                  };
+                  const prevLast = prevTr?.turns[prevTr.turns.length - 1];
+                  if (
+                    prevTr &&
+                    nextLast &&
+                    prevLast?.turn_id === nextLast.turn_id &&
+                    prevTr.turns.length === nextTr.turns.length
+                  ) {
+                    refreshTurnInChatDom(polledConvId, nextLast.turn_id);
+                  } else {
+                    chatDirty = true;
+                  }
+                }
+              }
+
+              const nextActiveRunning = polledConvId
+                ? isConvRunning(polledConvId)
+                : false;
+              if (prevActiveRunning !== nextActiveRunning && !chatDirty) {
+                const curTurns = polledConvId
+                  ? state.transcripts[polledConvId]?.turns ?? []
+                  : [];
+                const lastTurn = curTurns[curTurns.length - 1];
+                if (polledConvId && lastTurn) {
+                  refreshTurnInChatDom(polledConvId, lastTurn.turn_id);
+                } else {
+                  chatDirty = true;
+                }
+              }
+
+              if (sidebarDirty) {
+                refreshSidebarOnly();
+              }
+              if (chatDirty) {
+                refreshChatAreaOnly();
+              } else {
+                syncLiveElapsedTimer();
+              }
+            })
+            .catch(() => {
+              // ignore transient poll errors when Antigravity DB locks briefly
+            })
+            .finally(() => {
+              livePollBusy = false;
+            });
+        }, 1500)
+      : null;
+
   const ageTickId = setInterval(() => {
     if (
       disposed ||
@@ -4022,6 +4227,9 @@ export async function mountApp(
   return () => {
     disposed = true;
     clearInterval(ageTickId);
+    if (livePollTimerId !== null) {
+      clearInterval(livePollTimerId);
+    }
     if (liveElapsedTimerId !== null) {
       clearInterval(liveElapsedTimerId);
       liveElapsedTimerId = null;

@@ -71,6 +71,7 @@ export interface ConversationMeta {
   effort: string;
   mode: ExecutionMode;
   last_usage: UsageStats | null;
+  is_running?: boolean;
 }
 
 export interface StepRecord {
@@ -272,6 +273,13 @@ export interface FilePreviewContent {
 export interface UndoTurnResult {
   transcript: Transcript;
   restored_prompt: string;
+}
+
+export interface LiveAntigravityUpdate {
+  changed: boolean;
+  conversations: ConversationMeta[] | null;
+  projects: Project[] | null;
+  active_transcript: Transcript | null;
 }
 
 export type FrontendStreamEvent =

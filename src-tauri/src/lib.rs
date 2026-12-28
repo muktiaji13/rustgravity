@@ -76,6 +76,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
             commands::sync_antigravity_state_cmd,
+            commands::poll_antigravity_live_cmd,
             commands::probe_agy_health_cmd,
             commands::start_agy_login_cmd,
             commands::complete_agy_login_cmd,

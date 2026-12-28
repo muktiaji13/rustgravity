@@ -423,10 +423,119 @@ type TurnBlock =
   | { kind: "activity"; steps: StepRecord[] }
   | { kind: "response"; step: StepRecord };
 
+export interface ChecklistStepItem {
+  status: string;
+  title: string;
+}
+
+export interface TurnProgressOverlay {
+  checklist: ChecklistStepItem[];
+  focus: string | null;
+}
+
+function isProgressMetaTool(step: StepRecord): boolean {
+  return (
+    step.tool_name === "update_steps" || step.tool_name === "update_focus"
+  );
+}
+
+/**
+ * Extracts the latest Antigravity `update_steps` checklist and `update_focus`
+ * status text embedded inside a turn's step stream.
+ */
+export function extractTurnProgressOverlay(
+  steps: StepRecord[],
+): TurnProgressOverlay {
+  let checklist: ChecklistStepItem[] = [];
+  let focus: string | null = null;
+  for (const s of steps) {
+    if (s.tool_name === "update_steps") {
+      const params = parseParamsRecord(s.tool_params_json);
+      let rawSteps: unknown = params?.steps;
+      if (typeof rawSteps === "string") {
+        try {
+          rawSteps = JSON.parse(rawSteps);
+        } catch {
+          rawSteps = null;
+        }
+      }
+      if (Array.isArray(rawSteps)) {
+        const parsed = rawSteps
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) && typeof item === "object",
+          )
+          .map((item) => ({
+            status:
+              typeof item.status === "string"
+                ? item.status.toLowerCase()
+                : "pending",
+            title: typeof item.title === "string" ? item.title.trim() : "",
+          }))
+          .filter((item) => item.title.length > 0);
+        if (parsed.length > 0) {
+          checklist = parsed;
+        }
+      }
+    } else if (s.tool_name === "update_focus") {
+      const params = parseParamsRecord(s.tool_params_json);
+      const rawFocus = params?.focus;
+      if (typeof rawFocus === "string") {
+        const cleaned = rawFocus.trim().replace(/^"+|"+$/g, "").trim();
+        if (cleaned) {
+          focus = cleaned;
+        }
+      }
+    }
+  }
+  return { checklist, focus };
+}
+
+function renderChecklistCardHtml(
+  checklist: ChecklistStepItem[],
+  isTurnRunning: boolean,
+): string {
+  if (checklist.length === 0) {
+    return "";
+  }
+  const rows = checklist
+    .map((item) => {
+      let cls = "is-pending";
+      let icon = `<span class="rg-check-dot" aria-hidden="true"></span>`;
+      if (item.status === "done") {
+        cls = "is-done";
+        icon = ICONS.check;
+      } else if (item.status === "failed" || item.status === "error") {
+        cls = "is-error";
+        icon = ICONS.close;
+      } else if (item.status === "in_progress") {
+        if (isTurnRunning) {
+          cls = "is-active";
+          icon = ICONS.convRunning;
+        } else {
+          cls = "is-pending";
+        }
+      } else if (item.status === "skipped") {
+        cls = "is-skipped";
+      }
+      return `
+        <div class="rg-check-step ${cls}">
+          <span class="rg-check-icon">${icon}</span>
+          <span class="rg-check-title">${escapeHtml(item.title)}</span>
+        </div>
+      `;
+    })
+    .join("");
+  return `<div class="rg-checklist-card">${rows}</div>`;
+}
+
 function groupTurnSteps(steps: StepRecord[]): TurnBlock[] {
   const blocks: TurnBlock[] = [];
   let pending: StepRecord[] = [];
   for (const s of steps) {
+    if (isProgressMetaTool(s)) {
+      continue;
+    }
     if (s.kind === "agent-response") {
       if (pending.length > 0) {
         blocks.push({ kind: "activity", steps: pending });
@@ -515,7 +624,9 @@ export function renderTurn(
     ? ` | ${turn.usage.total_tokens.toLocaleString()} tokens`
     : "";
 
-  const isTurnRunning = isLatest && Boolean(state.inFlightByConv[convId]);
+  const convMeta = state.conversations.find((c) => c.local_id === convId);
+  const isTurnRunning =
+    isLatest && Boolean(state.inFlightByConv[convId] || convMeta?.is_running);
   const verbose = state.settings.conversation_steps === "verbose";
   const elapsedMs = resolveTurnElapsedMs(
     turn,
@@ -525,6 +636,11 @@ export function renderTurn(
   );
   const elapsedText = elapsedMs != null ? formatElapsedDuration(elapsedMs) : "0s";
 
+  const overlay = extractTurnProgressOverlay(turn.steps);
+  const checklistHtml = renderChecklistCardHtml(
+    overlay.checklist,
+    isTurnRunning,
+  );
   const blocks = groupTurnSteps(turn.steps);
   let lastActivityIdx = -1;
   blocks.forEach((b, i) => {
@@ -620,6 +736,7 @@ export function renderTurn(
         <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
       </div>
       <div class="rg-assistant-block">
+        ${checklistHtml}
         ${blocksHtml}
         ${liveProgressHtml}
         ${permissionCardHtml}
@@ -643,8 +760,15 @@ export function renderTurn(
 }
 
 export function describeLiveTurnProgress(turn: TurnRecord): string {
+  const overlay = extractTurnProgressOverlay(turn.steps);
+  if (overlay.focus) {
+    return overlay.focus;
+  }
   for (let i = turn.steps.length - 1; i >= 0; i -= 1) {
     const s = turn.steps[i];
+    if (isProgressMetaTool(s)) {
+      continue;
+    }
     if (s.status !== "active") {
       continue;
     }

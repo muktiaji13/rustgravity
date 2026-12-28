@@ -165,6 +165,8 @@ pub struct ConversationMeta {
     pub effort: String,
     pub mode: ExecutionMode,
     pub last_usage: Option<UsageStats>,
+    #[serde(default)]
+    pub is_running: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,4 +469,12 @@ pub struct FilePreviewContent {
 pub struct UndoTurnResult {
     pub transcript: Transcript,
     pub restored_prompt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveAntigravityUpdate {
+    pub changed: bool,
+    pub conversations: Option<Vec<ConversationMeta>>,
+    pub projects: Option<Vec<Project>>,
+    pub active_transcript: Option<Transcript>,
 }

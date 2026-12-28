@@ -9,7 +9,7 @@ use crate::storage::{normalize_canonical_path, now_ms, Storage};
 use rusqlite::{backup::Backup, Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,18 @@ const SNAPSHOT_TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BRAIN_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_SNAPSHOT_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
 const CUSTOMIZATIONS_CACHE_TTL: Duration = Duration::from_secs(15);
+const MAX_REGULAR_STEPS_PER_TURN: usize = 48;
+
+#[derive(Default)]
+struct LivePollStampCache {
+    summary_stamps: Vec<(PathBuf, u64, u64, u64, u64)>,
+    transcript_stamp: Option<(String, Vec<(PathBuf, u64, u64)>)>,
+}
+
+fn live_poll_cache() -> &'static Mutex<LivePollStampCache> {
+    static CACHE: OnceLock<Mutex<LivePollStampCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(LivePollStampCache::default()))
+}
 
 #[derive(Clone)]
 struct FileTokenRecord {
@@ -274,12 +286,31 @@ pub fn collect_from_gemini_dir(
         ) else {
             continue;
         };
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, project_id, step_count
+        let mut col_names = HashSet::<String>::new();
+        if let Ok(mut p_stmt) = conn.prepare("PRAGMA table_info(conversation_summaries)") {
+            if let Ok(p_rows) = p_stmt.query_map([], |r| r.get::<_, String>(1)) {
+                for name in p_rows.flatten() {
+                    col_names.insert(name);
+                }
+            }
+        }
+        let status_expr = if col_names.contains("status") {
+            "status"
+        } else {
+            "''"
+        };
+        let idle_expr = if col_names.contains("not_fully_idle") {
+            "not_fully_idle"
+        } else {
+            "0"
+        };
+        let query_sql = format!(
+            "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, project_id, step_count, {status_expr}, {idle_expr}
              FROM conversation_summaries
              WHERE parent_conversation_id = '' AND killed = 0
-             ORDER BY last_modified_time DESC",
-        ) else {
+             ORDER BY last_modified_time DESC"
+        );
+        let Ok(mut stmt) = conn.prepare(&query_sql) else {
             continue;
         };
 
@@ -292,13 +323,25 @@ pub fn collect_from_gemini_dir(
                 row.get::<_, String>(4).unwrap_or_default(),
                 row.get::<_, String>(5).unwrap_or_default(),
                 row.get::<_, i64>(6).unwrap_or(0),
+                row.get::<_, String>(7).unwrap_or_default(),
+                row.get::<_, i64>(8).unwrap_or(0),
             ))
         }) else {
             continue;
         };
 
         for row in rows.flatten() {
-            let (conv_id, raw_title, raw_preview, last_mod, ws_uris, proj_id, step_count) = row;
+            let (
+                conv_id,
+                raw_title,
+                raw_preview,
+                last_mod,
+                ws_uris,
+                proj_id,
+                step_count,
+                run_status,
+                not_fully_idle,
+            ) = row;
             if conv_id.trim().is_empty() {
                 continue;
             }
@@ -332,6 +375,9 @@ pub fn collect_from_gemini_dir(
                 Some(proj_id)
             };
 
+            let is_running =
+                run_status == "CASCADE_RUN_STATUS_RUNNING" || not_fully_idle != 0;
+
             let meta = ConversationMeta {
                 local_id: format!("agy-{conv_id}"),
                 agy_conversation_id: Some(conv_id.clone()),
@@ -344,12 +390,21 @@ pub fn collect_from_gemini_dir(
                 effort: default_effort.to_string(),
                 mode: default_mode,
                 last_usage: None,
+                is_running,
             };
 
-            match conv_map.get(&conv_id) {
-                Some((existing, _)) if existing.updated_at_ms >= meta.updated_at_ms => {}
+            let prev_running = conv_map
+                .get(&conv_id)
+                .map(|(existing, _)| existing.is_running)
+                .unwrap_or(false);
+            match conv_map.get_mut(&conv_id) {
+                Some((existing, _)) if existing.updated_at_ms >= meta.updated_at_ms => {
+                    existing.is_running = prev_running || is_running;
+                }
                 _ => {
-                    conv_map.insert(conv_id, (meta, ws_path));
+                    let mut chosen = meta;
+                    chosen.is_running = prev_running || is_running;
+                    conv_map.insert(conv_id, (chosen, ws_path));
                 }
             }
         }
@@ -415,6 +470,80 @@ pub fn sync_local_antigravity_state(
     storage.merge_imported_state(all_projects, all_convs)
 }
 
+fn stat_pair(path: &Path) -> (u64, u64) {
+    fs::metadata(path)
+        .map(|m| file_len_and_mtime_ms(&m))
+        .unwrap_or((0, 0))
+}
+
+/// Fast mtime/size-gated live monitor for Antigravity IDE conversation status & open transcripts.
+/// Issues zero SQLite or JSON parsing work unless underlying DB, WAL, or transcript files changed.
+pub fn poll_ide_live_state(
+    storage: &Storage,
+    gemini_dirs: &[PathBuf],
+    active_agy_id: Option<&str>,
+) -> Result<(bool, bool), String> {
+    let mut next_summary_stamps = Vec::new();
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let db_path = dir.join(sub).join("conversation_summaries.db");
+            let wal_path = dir.join(sub).join("conversation_summaries.db-wal");
+            let (db_len, db_mtime) = stat_pair(&db_path);
+            let (wal_len, wal_mtime) = stat_pair(&wal_path);
+            next_summary_stamps.push((db_path, db_len, db_mtime, wal_len, wal_mtime));
+        }
+    }
+
+    let mut summary_changed = false;
+    {
+        let mut cache = live_poll_cache()
+            .lock()
+            .map_err(|_| "Live poll cache lock poisoned".to_string())?;
+        if cache.summary_stamps != next_summary_stamps {
+            summary_changed = true;
+            cache.summary_stamps = next_summary_stamps;
+        }
+    }
+
+    if summary_changed {
+        sync_local_antigravity_state(storage, gemini_dirs)?;
+    }
+
+    let mut transcript_changed = false;
+    if let Some(agy_id) = active_agy_id.filter(|id| is_safe_segment(id)) {
+        let mut tr_stamps = Vec::new();
+        for dir in gemini_dirs {
+            for sub in ["antigravity", "antigravity-cli"] {
+                let tr = dir
+                    .join(sub)
+                    .join("brain")
+                    .join(agy_id)
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                let (len, mtime) = stat_pair(&tr);
+                tr_stamps.push((tr, len, mtime));
+            }
+        }
+        let mut cache = live_poll_cache()
+            .lock()
+            .map_err(|_| "Live poll cache lock poisoned".to_string())?;
+        let key = agy_id.to_string();
+        match &cache.transcript_stamp {
+            Some((prev_id, prev_stamps)) if prev_id == &key && prev_stamps == &tr_stamps => {}
+            Some((prev_id, _)) if prev_id == &key => {
+                transcript_changed = true;
+                cache.transcript_stamp = Some((key, tr_stamps));
+            }
+            _ => {
+                cache.transcript_stamp = Some((key, tr_stamps));
+            }
+        }
+    }
+
+    Ok((summary_changed, transcript_changed))
+}
+
 fn extract_clean_user_request(raw: &str) -> Option<String> {
     if let Some(start) = raw.find("<USER_REQUEST>") {
         let after = &raw[start + "<USER_REQUEST>".len()..];
@@ -461,6 +590,96 @@ fn read_db_max_step_idx(db_path: &Path) -> Option<Option<usize>> {
     })
     .ok()
     .map(|opt| opt.and_then(|v| usize::try_from(v).ok()))
+}
+
+fn normalize_progress_tool_args(name: &str, args: Option<&Value>) -> String {
+    let Some(obj) = args else {
+        return "{}".to_string();
+    };
+    if name == "update_steps" {
+        if let Some(raw_steps) = obj.get("steps") {
+            let parsed_arr = match raw_steps {
+                Value::Array(arr) => Some(Value::Array(arr.clone())),
+                Value::String(s) => serde_json::from_str::<Value>(s).ok().filter(|v| v.is_array()),
+                _ => None,
+            };
+            if let Some(arr) = parsed_arr {
+                return serde_json::json!({ "steps": arr }).to_string();
+            }
+        }
+    }
+    if name == "update_focus" {
+        if let Some(raw_focus) = obj.get("focus") {
+            let text = match raw_focus {
+                Value::String(s) => serde_json::from_str::<String>(s)
+                    .unwrap_or_else(|_| s.trim().trim_matches('"').to_string()),
+                other => other.to_string(),
+            };
+            return serde_json::json!({ "focus": text.trim() }).to_string();
+        }
+    }
+    truncate_chars(&obj.to_string(), 1400)
+}
+
+fn upsert_progress_tool_step(
+    steps: &mut Vec<ParsedStep>,
+    source_step_index: Option<usize>,
+    name: &str,
+    params_json: String,
+) {
+    if let Some(existing) = steps
+        .iter_mut()
+        .find(|s| s.record.tool_name.as_deref() == Some(name))
+    {
+        existing.source_step_index = source_step_index;
+        existing.record.tool_params_json = Some(params_json);
+        return;
+    }
+    let idx = steps.len() + 1;
+    steps.push(ParsedStep {
+        source_step_index,
+        record: StepRecord {
+            step_index: idx,
+            kind: StepKind::Tool,
+            status: StepStatus::Done,
+            text: String::new(),
+            tool_name: Some(name.to_string()),
+            tool_params_json: Some(params_json),
+            tool_output: None,
+            error_message: None,
+            duration_seconds: None,
+        },
+    });
+}
+
+fn is_progress_meta_tool(step: &StepRecord) -> bool {
+    matches!(
+        step.tool_name.as_deref(),
+        Some("update_steps") | Some("update_focus")
+    )
+}
+
+fn trim_turn_steps_tail_preserving_progress(mut steps: Vec<ParsedStep>) -> Vec<ParsedStep> {
+    let regular_total = steps
+        .iter()
+        .filter(|s| s.record.kind != StepKind::AgentResponse && !is_progress_meta_tool(&s.record))
+        .count();
+    if regular_total <= MAX_REGULAR_STEPS_PER_TURN {
+        return steps;
+    }
+    let keep_head = 4usize;
+    let keep_tail = MAX_REGULAR_STEPS_PER_TURN - keep_head;
+    let skip_end = regular_total.saturating_sub(keep_tail);
+    let mut regular_seen = 0usize;
+    steps.retain(|s| {
+        if s.record.kind == StepKind::AgentResponse || is_progress_meta_tool(&s.record) {
+            return true;
+        }
+        let cur = regular_seen;
+        regular_seen += 1;
+        cur < keep_head || cur >= skip_end
+    });
+    steps
 }
 
 struct ParsedStep {
@@ -635,62 +854,64 @@ pub fn load_brain_transcript_from_dirs(
             }
             let turn = parsed_turns.last_mut().unwrap();
 
-            // Cap intermediate thinking/tool cards per turn so 700-step sessions render instantly
-            let non_response_count = turn
-                .steps
-                .iter()
-                .filter(|s| s.record.kind != StepKind::AgentResponse)
-                .count();
+            // Always preserve latest update_steps checklist & update_focus status regardless of step cap
+            if let Some(tool_calls) = val.get("tool_calls").and_then(Value::as_array) {
+                for tc in tool_calls {
+                    let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    if matches!(name, "update_focus" | "update_steps") {
+                        let params_json = normalize_progress_tool_args(name, tc.get("args"));
+                        upsert_progress_tool_step(&mut turn.steps, step_idx, name, params_json);
+                    }
+                }
+            }
 
-            if non_response_count < 16 {
-                if let Some(thinking) = val
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                {
+            if let Some(thinking) = val
+                .get("thinking")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let idx = turn.steps.len() + 1;
+                turn.steps.push(ParsedStep {
+                    source_step_index: step_idx,
+                    record: StepRecord {
+                        step_index: idx,
+                        kind: StepKind::Thinking,
+                        status: StepStatus::Done,
+                        text: truncate_chars(thinking.trim(), 2400),
+                        tool_name: None,
+                        tool_params_json: None,
+                        tool_output: None,
+                        error_message: None,
+                        duration_seconds: None,
+                    },
+                });
+            }
+
+            if let Some(tool_calls) = val.get("tool_calls").and_then(Value::as_array) {
+                for tc in tool_calls {
+                    let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    if matches!(name, "update_focus" | "update_steps") {
+                        continue;
+                    }
+                    let args_str = tc
+                        .get("args")
+                        .map(|a| truncate_chars(&a.to_string(), 1400))
+                        .unwrap_or_default();
                     let idx = turn.steps.len() + 1;
                     turn.steps.push(ParsedStep {
                         source_step_index: step_idx,
                         record: StepRecord {
                             step_index: idx,
-                            kind: StepKind::Thinking,
+                            kind: StepKind::Tool,
                             status: StepStatus::Done,
-                            text: truncate_chars(thinking.trim(), 2400),
-                            tool_name: None,
-                            tool_params_json: None,
+                            text: String::new(),
+                            tool_name: Some(name.to_string()),
+                            tool_params_json: Some(args_str),
                             tool_output: None,
                             error_message: None,
                             duration_seconds: None,
                         },
                     });
-                }
-
-                if let Some(tool_calls) = val.get("tool_calls").and_then(Value::as_array) {
-                    for tc in tool_calls {
-                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        if matches!(name, "update_focus" | "update_steps") {
-                            continue;
-                        }
-                        let args_str = tc
-                            .get("args")
-                            .map(|a| truncate_chars(&a.to_string(), 1400))
-                            .unwrap_or_default();
-                        let idx = turn.steps.len() + 1;
-                        turn.steps.push(ParsedStep {
-                            source_step_index: step_idx,
-                            record: StepRecord {
-                                step_index: idx,
-                                kind: StepKind::Tool,
-                                status: StepStatus::Done,
-                                text: String::new(),
-                                tool_name: Some(name.to_string()),
-                                tool_params_json: Some(args_str),
-                                tool_output: None,
-                                error_message: None,
-                                duration_seconds: None,
-                            },
-                        });
-                    }
                 }
             }
 
@@ -748,8 +969,8 @@ pub fn load_brain_transcript_from_dirs(
     let mut turns: Vec<TurnRecord> = parsed_turns
         .into_iter()
         .map(|pt| {
-            let steps: Vec<StepRecord> = pt
-                .steps
+            let trimmed_steps = trim_turn_steps_tail_preserving_progress(pt.steps);
+            let steps: Vec<StepRecord> = trimmed_steps
                 .into_iter()
                 .enumerate()
                 .map(|(i, mut s)| {
@@ -2602,5 +2823,78 @@ mod tests {
             "expected 0 turns after Turn 1 undo even with IDE snapshot present, got {}",
             tr.turns.len()
         );
+    }
+
+    #[test]
+    fn test_sync_detects_running_ide_status_and_preserves_update_steps_and_focus() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let ide_dir = gemini.join("antigravity");
+        let conv_dir = ide_dir.join("conversations");
+        let logs_dir = ide_dir.join("brain").join("conv-live").join(".system_generated").join("logs");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+
+        let sum_conn = Connection::open(ide_dir.join("conversation_summaries.db")).unwrap();
+        sum_conn
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    preview TEXT NOT NULL DEFAULT '',
+                    step_count INTEGER NOT NULL DEFAULT 0,
+                    last_modified_time DATETIME NOT NULL,
+                    workspace_uris TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    parent_conversation_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT '',
+                    not_fully_idle INTEGER NOT NULL DEFAULT 0,
+                    killed NUMERIC NOT NULL DEFAULT 0
+                );
+                INSERT INTO conversation_summaries VALUES
+                  ('conv-live', 'Live IDE Task', 'Working...', 22, '2026-12-28 03:00:00Z', '[\"file:///tmp/demo\"]', 'proj-1', '', 'CASCADE_RUN_STATUS_RUNNING', 1, 0),
+                  ('conv-done', 'Finished Task', 'Done', 4, '2026-12-28 02:50:00Z', '[\"file:///tmp/demo\"]', 'proj-1', '', 'CASCADE_RUN_STATUS_IDLE', 0, 0);",
+            )
+            .unwrap();
+        drop(sum_conn);
+
+        let (_projs, convs) = collect_from_gemini_dir(
+            &gemini,
+            "gemini-4-carbon-high",
+            "high",
+            ExecutionMode::RequestReview,
+        );
+        let live_meta = convs.iter().find(|c| c.agy_conversation_id.as_deref() == Some("conv-live")).unwrap();
+        let done_meta = convs.iter().find(|c| c.agy_conversation_id.as_deref() == Some("conv-done")).unwrap();
+        assert!(live_meta.is_running);
+        assert!(!done_meta.is_running);
+
+        // Include >18 tool calls plus update_steps (JSON stringified) & update_focus late in the turn
+        let mut lines = vec![
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-28T03:00:00Z","content":"run release"}"#.to_string(),
+        ];
+        for i in 1..=20usize {
+            lines.push(format!(
+                r#"{{"step_index":{i},"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-28T03:00:{i:02}Z","tool_calls":[{{"name":"read_file","args":{{"Path":"/tmp/f{i}.ts"}}}}]}}"#
+            ));
+        }
+        lines.push(
+            r#"{"step_index":21,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-28T03:00:25Z","tool_calls":[{"name":"update_steps","args":{"steps":"[{\"status\":\"done\",\"title\":\"Build project\"},{\"status\":\"in_progress\",\"title\":\"Push release tag\"}]"}},{"name":"update_focus","args":{"focus":"\"Pushing v0.2.6 tag to GitHub\""}}]}"#.to_string(),
+        );
+        std::fs::write(logs_dir.join("transcript.jsonl"), lines.join("\n")).unwrap();
+
+        let tr = load_brain_transcript_from_dirs(
+            std::slice::from_ref(&gemini),
+            "agy-conv-live",
+            "conv-live",
+        )
+        .unwrap();
+        assert_eq!(tr.turns.len(), 1);
+        let steps = &tr.turns[0].steps;
+        let steps_tool = steps.iter().find(|s| s.tool_name.as_deref() == Some("update_steps")).expect("update_steps must be preserved");
+        let focus_tool = steps.iter().find(|s| s.tool_name.as_deref() == Some("update_focus")).expect("update_focus must be preserved");
+        assert!(steps_tool.tool_params_json.as_deref().unwrap_or("").contains("Push release tag"));
+        assert!(focus_tool.tool_params_json.as_deref().unwrap_or("").contains("Pushing v0.2.6 tag to GitHub"));
+        assert!(steps.iter().any(|s| s.tool_params_json.as_deref().unwrap_or("").contains("f20.ts")), "latest steps past 16 must not be silently truncated");
     }
 }

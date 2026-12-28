@@ -4,7 +4,7 @@ import type { ConversationMeta, Project } from "../types";
 import { ICONS } from "./icons";
 
 function effectiveConvActivityMs(conv: ConversationMeta, state: AppState): number {
-  if (state.inFlightByConv[conv.local_id]) {
+  if (state.inFlightByConv[conv.local_id] || conv.is_running) {
     return Math.max(
       conv.updated_at_ms,
       state.turnStartedAtByConv[conv.local_id] ?? conv.updated_at_ms,
@@ -112,7 +112,7 @@ export function renderSidebarHtml(
               c,
               state.activeConversationId,
               c.project_id ? projectMap.get(c.project_id)?.name || null : null,
-              Boolean(state.inFlightByConv[c.local_id]),
+              Boolean(state.inFlightByConv[c.local_id] || c.is_running),
               Boolean(state.unreadByConv[c.local_id]),
             ),
           )
@@ -145,7 +145,7 @@ export function renderSidebarHtml(
                       c,
                       state.activeConversationId,
                       null,
-                      Boolean(state.inFlightByConv[c.local_id]),
+                      Boolean(state.inFlightByConv[c.local_id] || c.is_running),
                       Boolean(state.unreadByConv[c.local_id]),
                     ),
                   )
@@ -167,7 +167,7 @@ export function renderSidebarHtml(
             c,
             state.activeConversationId,
             null,
-            Boolean(state.inFlightByConv[c.local_id]),
+            Boolean(state.inFlightByConv[c.local_id] || c.is_running),
             Boolean(state.unreadByConv[c.local_id]),
           ),
         )

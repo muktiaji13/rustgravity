@@ -51,6 +51,8 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max",
 };
 
+export const SLASH_POPOVER_PAGE_SIZE = 20;
+
 export const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: "/btw", desc: "Ask a quick question without interrupting the main conversation." },
   { cmd: "/goal", desc: "Run until the specified goal is completely finished." },

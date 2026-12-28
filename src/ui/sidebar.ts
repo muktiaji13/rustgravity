@@ -3,6 +3,16 @@ import { type AppState, formatRelativeAge } from "../state";
 import type { ConversationMeta, Project } from "../types";
 import { ICONS } from "./icons";
 
+function effectiveConvActivityMs(conv: ConversationMeta, state: AppState): number {
+  if (state.inFlightByConv[conv.local_id]) {
+    return Math.max(
+      conv.updated_at_ms,
+      state.turnStartedAtByConv[conv.local_id] ?? conv.updated_at_ms,
+    );
+  }
+  return conv.updated_at_ms;
+}
+
 function renderConversationRow(
   conv: ConversationMeta,
   activeId: string | null,
@@ -49,7 +59,7 @@ export function renderSidebarHtml(
     state.projects.map((p) => [p.id, p]),
   );
 
-  const filteredConvs = query
+  const baseConvs = query
     ? state.conversations.filter((c) => {
         const projName = c.project_id
           ? projectMap.get(c.project_id)?.name || ""
@@ -60,6 +70,38 @@ export function renderSidebarHtml(
         );
       })
     : state.conversations;
+
+  const filteredConvs = [...baseConvs].sort(
+    (a, b) => effectiveConvActivityMs(b, state) - effectiveConvActivityMs(a, state),
+  );
+
+  const projectActivityMs = new Map<string, number>();
+  for (const proj of state.projects) {
+    projectActivityMs.set(proj.id, proj.created_at_ms);
+  }
+  for (const c of state.conversations) {
+    if (!c.project_id) continue;
+    const prev = projectActivityMs.get(c.project_id) ?? 0;
+    const ts = effectiveConvActivityMs(c, state);
+    if (ts > prev) {
+      projectActivityMs.set(c.project_id, ts);
+    }
+  }
+
+  const orderedProjects = [...state.projects]
+    .filter((proj) => {
+      if (!query) return true;
+      return (
+        proj.name.toLowerCase().includes(query) ||
+        filteredConvs.some((c) => c.project_id === proj.id)
+      );
+    })
+    .sort(
+      (a, b) =>
+        (projectActivityMs.get(b.id) ?? b.created_at_ms) -
+          (projectActivityMs.get(a.id) ?? a.created_at_ms) ||
+        b.created_at_ms - a.created_at_ms,
+    );
 
   const pinned = filteredConvs.filter((c) => c.pinned);
   const pinnedHtml =
@@ -77,7 +119,7 @@ export function renderSidebarHtml(
           .join("")
       : `<div style="padding:4px 10px;font-size:11.5px;color:var(--text-muted)">No pinned chats</div>`;
 
-  const projectsHtml = state.projects
+  const projectsHtml = orderedProjects
     .map((proj) => {
       const convs = filteredConvs.filter((c) => c.project_id === proj.id);
       const activeProj = state.activeProjectId === proj.id ? " is-active" : "";

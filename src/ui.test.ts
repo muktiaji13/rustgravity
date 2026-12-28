@@ -2327,4 +2327,352 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
     }
   });
+
+  it("sorts projects and conversations by newest activity at top and preserves sidebar scroll on click", async () => {
+    const root = document.createElement("div");
+    const { client } = createMockClient();
+    const now = Date.now();
+
+    const boot = await client.getBootstrapState();
+    vi.mocked(client.getBootstrapState).mockResolvedValue({
+      ...boot,
+      projects: [
+        {
+          id: "proj-stale",
+          name: "Stale Project",
+          path: "/tmp/stale",
+          created_at_ms: now - 10_000,
+        },
+        {
+          id: "proj-old-created-newest-chat",
+          name: "Active Project",
+          path: "/tmp/active",
+          created_at_ms: now - 500_000,
+        },
+        {
+          id: "proj-empty-older",
+          name: "Empty Older",
+          path: "/tmp/empty",
+          created_at_ms: now - 300_000,
+        },
+      ],
+      conversations: [
+        {
+          local_id: "conv-stale",
+          agy_conversation_id: null,
+          project_id: "proj-stale",
+          title: "Old Stale Chat",
+          pinned: false,
+          created_at_ms: now - 200_000,
+          updated_at_ms: now - 150_000,
+          model: "gemini-4-carbon-high",
+          effort: "high",
+          mode: "request-review",
+          last_usage: null,
+        },
+        {
+          local_id: "conv-active-older",
+          agy_conversation_id: null,
+          project_id: "proj-old-created-newest-chat",
+          title: "Earlier Active Chat",
+          pinned: false,
+          created_at_ms: now - 80_000,
+          updated_at_ms: now - 60_000,
+          model: "gemini-4-carbon-high",
+          effort: "high",
+          mode: "request-review",
+          last_usage: null,
+        },
+        {
+          local_id: "conv-active-newest",
+          agy_conversation_id: null,
+          project_id: "proj-old-created-newest-chat",
+          title: "Latest Active Chat",
+          pinned: false,
+          created_at_ms: now - 5_000,
+          updated_at_ms: now - 2_000,
+          model: "gemini-4-carbon-high",
+          effort: "high",
+          mode: "request-review",
+          last_usage: null,
+        },
+      ],
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      const projNames = Array.from(
+        root.querySelectorAll<HTMLElement>(".rg-project-group .rg-project-label span"),
+      ).map((el) => el.textContent?.trim());
+      // Active Project has the newest conversation (now - 2s), followed by Stale Project (now - 10s created / -150s chat), then Empty Older
+      expect(projNames).toEqual([
+        "Active Project",
+        "Stale Project",
+        "Empty Older",
+      ]);
+
+      const activeConvs = Array.from(
+        root
+          .querySelectorAll(".rg-project-group")[0]!
+          .querySelectorAll<HTMLElement>(".rg-conv-item"),
+      ).map((el) => el.getAttribute("data-conv-id"));
+      expect(activeConvs).toEqual(["conv-active-newest", "conv-active-older"]);
+
+      // Clicking a conversation preserves sidebar scrollTop instead of resetting to 0
+      const sbScroll = root.querySelector<HTMLElement>(".rg-sidebar-scroll")!;
+      Object.defineProperty(sbScroll, "scrollHeight", {
+        value: 900,
+        configurable: true,
+      });
+      Object.defineProperty(sbScroll, "clientHeight", {
+        value: 300,
+        configurable: true,
+      });
+      sbScroll.scrollTop = 240;
+
+      root
+        .querySelector<HTMLElement>(".rg-conv-item[data-conv-id='conv-stale']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector<HTMLElement>(".rg-sidebar-scroll")!.scrollTop,
+      ).toBe(240);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("renders file-type icons only for called file paths (e.g. Kotlin, CSS) and file:// links", async () => {
+    const root = document.createElement("div");
+    const { client } = createMockClient();
+    vi.mocked(client.getConversationTranscript).mockResolvedValue({
+      local_id: "conv-1",
+      turns: [
+        {
+          turn_id: "turn-icons",
+          user_text: "Cek MainActivity.kt",
+          created_at_ms: Date.now() - 10_000,
+          usage: null,
+          denied_actions: [],
+          steps: [
+            {
+              step_index: 1,
+              kind: "tool",
+              status: "done",
+              tool_name: "read_file",
+              tool_params_json: JSON.stringify({
+                Path: "/app/src/MainActivity.kt",
+                StartLine: 1,
+                EndLine: 40,
+              }),
+              tool_output: "class MainActivity {}",
+              text: "",
+              duration_seconds: 1,
+              error_message: null,
+            },
+            {
+              step_index: 2,
+              kind: "tool",
+              status: "done",
+              tool_name: "edit_file",
+              tool_params_json: JSON.stringify({
+                Path: "/app/src/styles/app.css",
+              }),
+              tool_output: "updated",
+              text: "",
+              duration_seconds: 1,
+              error_message: null,
+            },
+            {
+              step_index: 3,
+              kind: "tool",
+              status: "done",
+              tool_name: "run_command",
+              tool_params_json: JSON.stringify({
+                CommandLine: "gradle test",
+                toolSummary: "Run gradle tests",
+              }),
+              tool_output: "ok",
+              text: "",
+              duration_seconds: 1,
+              error_message: null,
+            },
+            {
+              step_index: 4,
+              kind: "agent-response",
+              status: "done",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              text: "Sudah dicek di [MainActivity.kt](file:///app/src/MainActivity.kt) untuk bahasa Kotlin tanpa ikon di teks biasa.",
+              duration_seconds: null,
+              error_message: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector(".rg-step-row .rg-file-icon[data-file-ext='kt'] svg"),
+      ).not.toBeNull();
+      expect(
+        root.querySelector(".rg-step-row .rg-file-icon[data-file-ext='css'] svg"),
+      ).not.toBeNull();
+      // Non-file command row must NOT render a file icon
+      const stepRows = root.querySelectorAll(".rg-step-row");
+      expect(stepRows[2]?.querySelector(".rg-file-icon")).toBeNull();
+
+      // Markdown file:// link renders inline file icon, while prose words do not
+      const fileLink = root.querySelector(".rg-markdown a[href^='file://']")!;
+      expect(fileLink.querySelector(".rg-file-icon[data-file-ext='kt'] svg")).not.toBeNull();
+      expect(root.querySelectorAll(".rg-markdown .rg-file-icon").length).toBe(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("paginates large skill popovers and preserves prior turns/scroll during streaming deltas", async () => {
+    const root = document.createElement("div");
+    const { client, emit } = createMockClient();
+
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules: [],
+      skills: Array.from({ length: 55 }, (_, i) => ({
+        name: `skill-${String(i + 1).padStart(2, "0")}`,
+        description: `Description for skill ${i + 1}`,
+        scope: "global",
+        estimated_tokens: 200,
+        excluded: false,
+      })),
+      mcp_servers: [],
+      plugins: [],
+    });
+
+    vi.mocked(client.getConversationTranscript).mockResolvedValue({
+      local_id: "conv-1",
+      turns: [
+        {
+          turn_id: "turn-1",
+          user_text: "First finished turn",
+          created_at_ms: Date.now() - 20_000,
+          usage: null,
+          denied_actions: [],
+          steps: [
+            {
+              step_index: 1,
+              kind: "agent-response",
+              status: "done",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              text: "First reply stays mounted",
+              duration_seconds: null,
+              error_message: null,
+            },
+          ],
+        },
+        {
+          turn_id: "turn-2",
+          user_text: "Active streaming turn",
+          created_at_ms: Date.now() - 5_000,
+          usage: null,
+          denied_actions: [],
+          steps: [],
+        },
+      ],
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // 1. Chunked skill popover renders at most 20 rows initially instead of all 67
+      const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      input.focus();
+      input.value = "/";
+      input.setSelectionRange(1, 1);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+
+      expect(
+        root.querySelectorAll(".rg-popover [data-action='pick-slash']").length,
+      ).toBe(20);
+      const moreBtn = root.querySelector<HTMLButtonElement>(
+        "[data-action='popover-load-more']",
+      );
+      expect(moreBtn).not.toBeNull();
+
+      // Loading more reveals the next chunk
+      moreBtn!.click();
+      expect(
+        root.querySelectorAll(".rg-popover [data-action='pick-slash']").length,
+      ).toBe(40);
+
+      // Typing a filter finds deep skills like skill-52 immediately
+      input.value = "/skill-52";
+      input.setSelectionRange(9, 9);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(
+        Array.from(
+          root.querySelectorAll(".rg-popover [data-action='pick-slash']"),
+        ).map((b) => b.getAttribute("data-slash-cmd")),
+      ).toEqual(["/skill-52"]);
+
+      // 2. Incremental turn patch keeps earlier turn DOM node & scrolled-up scrollTop intact
+      const chatScroll = root.querySelector<HTMLElement>("#chat-scroll-container")!;
+      Object.defineProperty(chatScroll, "scrollHeight", {
+        value: 1500,
+        configurable: true,
+      });
+      Object.defineProperty(chatScroll, "clientHeight", {
+        value: 400,
+        configurable: true,
+      });
+      chatScroll.scrollTop = 120;
+
+      const turn1NodeBefore = root.querySelector("article.rg-turn[data-turn-id='turn-1']")!;
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-2",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "active",
+          tool_name: "read_file",
+          tool_params_json: JSON.stringify({ Path: "MainActivity.kt" }),
+          tool_output: null,
+          text: "",
+          duration_seconds: null,
+          error_message: null,
+        },
+      });
+
+      const turn1NodeAfter = root.querySelector("article.rg-turn[data-turn-id='turn-1']")!;
+      expect(turn1NodeAfter).toBe(turn1NodeBefore);
+      expect(
+        root.querySelector<HTMLElement>("#chat-scroll-container")!.scrollTop,
+      ).toBe(120);
+      expect(
+        root.querySelector(".rg-turn[data-turn-id='turn-2'] .rg-file-icon[data-file-ext='kt']"),
+      ).not.toBeNull();
+    } finally {
+      unmount();
+    }
+  });
 });

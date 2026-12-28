@@ -38,11 +38,13 @@ import {
   formatToolRowLabelHtml,
   formatToolStepBody,
   renderChatAreaHtml,
+  renderTurn,
   stepDomKey,
   summarizeActivityGroup,
 } from "./ui/chat";
 import {
   type ModelMenuState,
+  SLASH_POPOVER_PAGE_SIZE,
   type SlashMenuEntry,
   USAGE_SUBMENU_KEY,
   buildSlashAutocompleteItems,
@@ -84,6 +86,7 @@ type PopoverState =
       query: string;
       selectedIndex: number;
       navigated: boolean;
+      visibleCount: number;
       items: SlashMenuEntry[];
     }
   | {
@@ -177,9 +180,15 @@ export async function mountApp(
         0,
         Math.min(popover.selectedIndex, popover.items.length - 1),
       );
+      const visibleCount = Math.max(
+        1,
+        Math.min(popover.visibleCount, popover.items.length),
+      );
+      const visibleItems = popover.items.slice(0, visibleCount);
+      const remaining = popover.items.length - visibleItems.length;
       return `
         <div class="rg-popover" role="listbox">
-          ${popover.items
+          ${visibleItems
             .map((item, idx) => {
               const icon = item.kind === "skill" ? ICONS.book : ICONS.zap;
               const selClass = idx === activeIdx ? " is-selected" : "";
@@ -199,6 +208,11 @@ export async function mountApp(
           `;
             })
             .join("")}
+          ${
+            remaining > 0
+              ? `<button type="button" class="rg-popover-more" data-action="popover-load-more">Show more (${remaining} remaining)...</button>`
+              : ""
+          }
         </div>
       `;
     }
@@ -272,6 +286,8 @@ export async function mountApp(
         oldScroller.clientHeight <=
         48;
     const prevScroll = oldScroller?.scrollTop ?? 0;
+    const prevSidebarScroll =
+      root.querySelector<HTMLElement>(".rg-sidebar-scroll")?.scrollTop ?? 0;
 
     const liveCodeInput = root.querySelector<HTMLInputElement>(
       "#agy-login-code-input",
@@ -327,6 +343,11 @@ export async function mountApp(
     if (scroller) {
       scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
     }
+    const nextSidebarScroller =
+      root.querySelector<HTMLElement>(".rg-sidebar-scroll");
+    if (nextSidebarScroller) {
+      nextSidebarScroller.scrollTop = prevSidebarScroll;
+    }
 
     if (wasSearchFocused) {
       const searchEl = root.querySelector<HTMLInputElement>("#sidebar-search");
@@ -361,10 +382,17 @@ export async function mountApp(
     }
   }
 
-  function refreshPopoverSlot(): void {
+  function refreshPopoverSlot(resetScroll = false): void {
     const slot = root.querySelector<HTMLElement>("#composer-popover-slot");
     if (slot) {
+      const prevScroll = resetScroll
+        ? 0
+        : (slot.querySelector<HTMLElement>(".rg-popover")?.scrollTop ?? 0);
       slot.innerHTML = renderPopoverHtml();
+      const nextPop = slot.querySelector<HTMLElement>(".rg-popover");
+      if (nextPop && prevScroll > 0) {
+        nextPop.scrollTop = prevScroll;
+      }
     }
   }
 
@@ -419,12 +447,15 @@ export async function mountApp(
     }
   }
 
-  function refreshSidebarOnly(): void {
+  function refreshSidebarOnly(resetScroll = false): void {
     const slot = root.querySelector<HTMLElement>("#sidebar-slot");
     if (!slot) {
       renderFullShell();
       return;
     }
+    const prevSidebarScroll = resetScroll
+      ? 0
+      : (root.querySelector<HTMLElement>(".rg-sidebar-scroll")?.scrollTop ?? 0);
     const activeEl = document.activeElement;
     const wasSearchFocused = activeEl?.id === "sidebar-search";
     const selStart = wasSearchFocused
@@ -434,6 +465,11 @@ export async function mountApp(
       ? (activeEl as HTMLInputElement).selectionEnd
       : null;
     slot.innerHTML = renderSidebarHtml(state, collapsedProjects);
+    const nextSidebarScroller =
+      root.querySelector<HTMLElement>(".rg-sidebar-scroll");
+    if (nextSidebarScroller) {
+      nextSidebarScroller.scrollTop = prevSidebarScroll;
+    }
     if (wasSearchFocused) {
       const searchEl = root.querySelector<HTMLInputElement>("#sidebar-search");
       if (searchEl) {
@@ -442,6 +478,40 @@ export async function mountApp(
           searchEl.setSelectionRange(selStart, selEnd);
         }
       }
+    }
+  }
+
+  function refreshTurnInChatDom(convId: string, turnId: string): void {
+    const transcript = state.transcripts[convId];
+    const turns = transcript?.turns ?? [];
+    const turnIdx = turns.findIndex((t) => t.turn_id === turnId);
+    const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+    const chatColumn = scroller?.querySelector<HTMLElement>(".rg-chat-column");
+    const existingTurnEl = chatColumn
+      ? Array.from(chatColumn.children).find(
+          (el): el is HTMLElement =>
+            el.classList.contains("rg-turn") &&
+            el.getAttribute("data-turn-id") === turnId,
+        )
+      : undefined;
+    if (!scroller || !chatColumn || !existingTurnEl || turnIdx < 0) {
+      refreshChatAreaOnly();
+      return;
+    }
+    const wasNearBottom =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 56;
+    const prevScroll = scroller.scrollTop;
+    existingTurnEl.outerHTML = renderTurn(
+      state,
+      convId,
+      turns[turnIdx],
+      turnIdx === turns.length - 1,
+      turnDurationMsByTurn,
+    );
+    scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
+    syncLiveElapsedTimer();
+    if (state.overviewOpen && !state.diffDrawerOpen) {
+      refreshOverviewOnly();
     }
   }
 
@@ -691,12 +761,16 @@ export async function mountApp(
           popover = {
             ...popover,
             items,
+            visibleCount: Math.max(
+              popover.visibleCount,
+              Math.min(SLASH_POPOVER_PAGE_SIZE, items.length),
+            ),
             selectedIndex: Math.min(
               popover.selectedIndex,
               Math.max(0, items.length - 1),
             ),
           };
-          refreshPopoverSlot();
+          refreshPopoverSlot(false);
         }
         if (state.settingsOpen && state.settingsTab === "conversations") {
           refreshSettingsOnly();
@@ -1070,9 +1144,13 @@ export async function mountApp(
       local_id: convId,
       turns: [],
     };
-    const tempTurnId = `pending-${Date.now()}`;
+    const nowTs = Date.now();
+    const tempTurnId = `pending-${nowTs}`;
     state = {
       ...state,
+      conversations: state.conversations.map((c) =>
+        c.local_id === convId ? { ...c, updated_at_ms: nowTs } : c,
+      ),
       transcripts: {
         ...state.transcripts,
         [convId]: {
@@ -1082,7 +1160,7 @@ export async function mountApp(
             {
               turn_id: tempTurnId,
               user_text: promptText,
-              created_at_ms: Date.now(),
+              created_at_ms: nowTs,
               steps: [],
               usage: null,
               denied_actions: [],
@@ -1338,22 +1416,22 @@ export async function mountApp(
       if (existingNode && ev.step.kind === "agent-response") {
         const targetText = ev.step.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
+          const scroller = root.querySelector<HTMLElement>(
+            "#chat-scroll-container",
+          );
+          const shouldFollow =
+            Boolean(scroller) &&
+            scroller!.scrollHeight -
+              scroller!.scrollTop -
+              scroller!.clientHeight <=
+              56;
           const liveNode = root.querySelector<HTMLElement>(
             `[data-step-key="${domKey}"]`,
           );
           if (liveNode) {
             liveNode.innerHTML = renderSafeMarkdown(latestText);
           }
-          const scroller = root.querySelector<HTMLElement>(
-            "#chat-scroll-container",
-          );
-          if (
-            scroller &&
-            scroller.scrollHeight -
-              scroller.scrollTop -
-              scroller.clientHeight <=
-              64
-          ) {
+          if (shouldFollow && scroller) {
             scroller.scrollTop = scroller.scrollHeight;
           }
         });
@@ -1421,7 +1499,7 @@ export async function mountApp(
           refreshOverviewOnly();
         }
       } else {
-        refreshChatAreaOnly();
+        refreshTurnInChatDom(convId, ev.turn_id);
         if (
           state.diffDrawerOpen &&
           state.rightPanelTab === "tasks" &&
@@ -1881,12 +1959,12 @@ export async function mountApp(
         }
         case "select-project": {
           const pid = target.getAttribute("data-project-id");
-          const firstProjConv = state.conversations.find(
-            (c) => c.project_id === pid,
-          );
+          const latestProjConv = state.conversations
+            .filter((c) => c.project_id === pid)
+            .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0];
           state = { ...state, activeProjectId: pid };
-          if (firstProjConv) {
-            await selectConversation(firstProjConv.local_id);
+          if (latestProjConv) {
+            await selectConversation(latestProjConv.local_id);
           } else {
             await createConversationForProject(pid);
             renderFullShell(true);
@@ -2251,6 +2329,7 @@ export async function mountApp(
           if (!state.customizations) {
             void loadCustomizations(false);
           }
+          const items = buildSlashAutocompleteItems(query, state.customizations);
           popover = {
             kind: "slash",
             slashIndex,
@@ -2258,7 +2337,8 @@ export async function mountApp(
             query,
             selectedIndex: 0,
             navigated: false,
-            items: buildSlashAutocompleteItems(query, state.customizations),
+            visibleCount: Math.min(SLASH_POPOVER_PAGE_SIZE, items.length),
+            items,
           };
           renderFullShell(true);
           break;
@@ -2289,6 +2369,21 @@ export async function mountApp(
             activeConv?.effort || state.settings.default_effort;
           await applyComposerConfig(chosenModel, chosenEffort, chosenMode);
           refreshComposerMenusOnly();
+          break;
+        }
+        case "popover-load-more": {
+          e.stopPropagation();
+          if (popover.kind === "slash") {
+            popover = {
+              ...popover,
+              visibleCount: Math.min(
+                popover.items.length,
+                popover.visibleCount + SLASH_POPOVER_PAGE_SIZE,
+              ),
+            };
+            refreshPopoverSlot(false);
+            root.querySelector<HTMLTextAreaElement>("#composer-input")?.focus();
+          }
           break;
         }
         case "pick-slash": {
@@ -3239,7 +3334,7 @@ export async function mountApp(
         ...state,
         searchQuery: (el as HTMLInputElement).value,
       };
-      refreshSidebarOnly();
+      refreshSidebarOnly(true);
       return;
     }
 
@@ -3311,6 +3406,12 @@ export async function mountApp(
         if (!state.customizations) {
           void loadCustomizations(false);
         }
+        const prevQuery = popover.kind === "slash" ? popover.query : null;
+        const items = buildSlashAutocompleteItems(
+          trigger.query,
+          state.customizations,
+        );
+        const queryChanged = prevQuery !== trigger.query;
         popover = {
           kind: "slash",
           slashIndex: trigger.startIndex,
@@ -3318,17 +3419,23 @@ export async function mountApp(
           query: trigger.query,
           selectedIndex: 0,
           navigated: false,
-          items: buildSlashAutocompleteItems(
-            trigger.query,
-            state.customizations,
-          ),
+          visibleCount: queryChanged
+            ? Math.min(SLASH_POPOVER_PAGE_SIZE, items.length)
+            : Math.min(
+                items.length,
+                Math.max(
+                  SLASH_POPOVER_PAGE_SIZE,
+                  popover.kind === "slash" ? popover.visibleCount : SLASH_POPOVER_PAGE_SIZE,
+                ),
+              ),
+          items,
         };
         if (modelMenu.open) {
           modelMenu.open = false;
           modelMenu.activeSubmenu = null;
           refreshModelMenuSlot();
         }
-        refreshPopoverSlot();
+        refreshPopoverSlot(queryChanged);
         return;
       }
 
@@ -3729,12 +3836,24 @@ export async function mountApp(
           e.preventDefault();
           const delta = e.key === "ArrowDown" ? 1 : -1;
           const nextIdx = (popover.selectedIndex + delta + count) % count;
-          popover = {
-            ...popover,
-            selectedIndex: nextIdx,
-            ...(popover.kind === "slash" ? { navigated: true } : {}),
-          };
-          refreshPopoverSlot();
+          if (popover.kind === "slash") {
+            const nextVisible =
+              nextIdx >= popover.visibleCount
+                ? Math.min(popover.items.length, nextIdx + SLASH_POPOVER_PAGE_SIZE)
+                : popover.visibleCount;
+            popover = {
+              ...popover,
+              selectedIndex: nextIdx,
+              navigated: true,
+              visibleCount: nextVisible,
+            };
+          } else {
+            popover = {
+              ...popover,
+              selectedIndex: nextIdx,
+            };
+          }
+          refreshPopoverSlot(false);
           root
             .querySelector<HTMLElement>(".rg-popover-item.is-selected")
             ?.scrollIntoView?.({ block: "nearest" });
@@ -3854,10 +3973,29 @@ export async function mountApp(
     }
   };
 
+  const onScrollCapture = (e: Event) => {
+    const el = e.target as HTMLElement | null;
+    if (!el || !el.classList?.contains("rg-popover")) return;
+    if (popover.kind !== "slash" || popover.visibleCount >= popover.items.length) {
+      return;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 48) {
+      popover = {
+        ...popover,
+        visibleCount: Math.min(
+          popover.items.length,
+          popover.visibleCount + SLASH_POPOVER_PAGE_SIZE,
+        ),
+      };
+      refreshPopoverSlot(false);
+    }
+  };
+
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
   root.addEventListener("mouseover", onMouseOver);
+  root.addEventListener("scroll", onScrollCapture, { capture: true, passive: true });
   document.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onKeyDown);
 
@@ -3898,6 +4036,7 @@ export async function mountApp(
     root.removeEventListener("input", onInput);
     root.removeEventListener("change", onChange);
     root.removeEventListener("mouseover", onMouseOver);
+    root.removeEventListener("scroll", onScrollCapture, true);
     document.removeEventListener("click", onDocClick);
     window.removeEventListener("keydown", onKeyDown);
   };

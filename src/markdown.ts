@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { Marked, type Tokens } from "marked";
+import { renderFileTypeIconHtml } from "./ui/file_icons";
 
 export function escapeHtml(raw: string): string {
   return raw
@@ -47,6 +48,8 @@ export function renderSafeMarkdown(md: string): string {
     USE_PROFILES: { html: true },
     ALLOW_DATA_ATTR: false,
     ADD_ATTR: ["target", "rel", "title", "data-rg-lang"],
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
     FORBID_TAGS: [
       "script",
       "style",
@@ -79,12 +82,24 @@ export function renderSafeMarkdown(md: string): string {
       ].join(""),
   );
 
+  // Inject crisp file-type SVG icons only for sanitized file:// links
+  const withFileIcons = rendered.replace(
+    /<a\b([^>]*?)\bhref="(file:\/\/[^"]*)"([^>]*)>([\s\S]*?)<\/a>/gi,
+    (_match, before: string, href: string, after: string, inner: string) => {
+      const iconHtml = renderFileTypeIconHtml(href, "rg-file-icon-inline", true);
+      if (!iconHtml) {
+        return `<a${before} href="${href}"${after}>${inner}</a>`;
+      }
+      return `<a${before} href="${href}"${after} class="rg-file-link">${iconHtml}<span>${inner}</span></a>`;
+    },
+  );
+
   if (mdRenderCache.size >= MAX_MD_CACHE) {
     const oldestKey = mdRenderCache.keys().next().value;
     if (oldestKey !== undefined) {
       mdRenderCache.delete(oldestKey);
     }
   }
-  mdRenderCache.set(md, rendered);
-  return rendered;
+  mdRenderCache.set(md, withFileIcons);
+  return withFileIcons;
 }

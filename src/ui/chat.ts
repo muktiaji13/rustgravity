@@ -1,6 +1,7 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { type AppState, formatRelativeAge } from "../state";
 import type { StepRecord, TurnRecord } from "../types";
+import { renderFileTypeIconHtml } from "./file_icons";
 import { ICONS } from "./icons";
 import {
   extractConversationTasks,
@@ -353,7 +354,7 @@ export function summarizeActivityGroup(steps: StepRecord[]): string {
 export function formatToolRowLabelHtml(step: StepRecord): string {
   const info = formatToolActivity(step);
   const badgeHtml = info.extBadge
-    ? `<span class="rg-ext-badge">${escapeHtml(info.extBadge)}</span>`
+    ? renderFileTypeIconHtml(info.fullTitle || info.target)
     : "";
   const rangeHtml = info.lineRange
     ? `<span class="rg-step-range">${escapeHtml(info.lineRange)}</span>`
@@ -465,7 +466,7 @@ function resolveTurnElapsedMs(
   return hasAny ? Math.round(secSum * 1000) : null;
 }
 
-function renderTurn(
+export function renderTurn(
   state: AppState,
   convId: string,
   turn: TurnRecord,

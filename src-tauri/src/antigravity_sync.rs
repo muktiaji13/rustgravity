@@ -624,6 +624,7 @@ fn normalize_progress_tool_args(name: &str, args: Option<&Value>) -> String {
 fn upsert_progress_tool_step(
     steps: &mut Vec<ParsedStep>,
     source_step_index: Option<usize>,
+    created_at_ms: u64,
     name: &str,
     params_json: String,
 ) {
@@ -632,12 +633,14 @@ fn upsert_progress_tool_step(
         .find(|s| s.record.tool_name.as_deref() == Some(name))
     {
         existing.source_step_index = source_step_index;
+        existing.created_at_ms = created_at_ms;
         existing.record.tool_params_json = Some(params_json);
         return;
     }
     let idx = steps.len() + 1;
     steps.push(ParsedStep {
         source_step_index,
+        created_at_ms,
         record: StepRecord {
             step_index: idx,
             kind: StepKind::Tool,
@@ -659,7 +662,60 @@ fn is_progress_meta_tool(step: &StepRecord) -> bool {
     )
 }
 
-fn trim_turn_steps_tail_preserving_progress(mut steps: Vec<ParsedStep>) -> Vec<ParsedStep> {
+fn populate_parsed_step_durations(turn_created_ms: u64, steps: &mut [ParsedStep]) {
+    const MAX_STEP_GAP_MS: u64 = 3 * 3600 * 1000;
+    let max_ts = steps
+        .iter()
+        .map(|s| s.created_at_ms)
+        .max()
+        .unwrap_or(turn_created_ms);
+    let mut prev_ms = turn_created_ms;
+    let mut last_activity_idx: Option<usize> = None;
+    let mut last_non_meta_idx: Option<usize> = None;
+
+    for i in 0..steps.len() {
+        if is_progress_meta_tool(&steps[i].record) {
+            continue;
+        }
+        last_non_meta_idx = Some(i);
+        let step_ts = steps[i].created_at_ms;
+        let delta_sec = if step_ts > prev_ms {
+            let gap_ms = (step_ts - prev_ms).min(MAX_STEP_GAP_MS);
+            prev_ms = step_ts;
+            Some(gap_ms as f64 / 1000.0)
+        } else {
+            None
+        };
+
+        if steps[i].record.kind == StepKind::AgentResponse {
+            if let Some(d) = delta_sec {
+                if let Some(act_idx) = last_activity_idx {
+                    let prev_d = steps[act_idx].record.duration_seconds.unwrap_or(0.0);
+                    steps[act_idx].record.duration_seconds = Some(prev_d + d);
+                } else {
+                    steps[i].record.duration_seconds = Some(d);
+                }
+            }
+            last_activity_idx = None;
+        } else {
+            if let Some(d) = delta_sec {
+                let prev_d = steps[i].record.duration_seconds.unwrap_or(0.0);
+                steps[i].record.duration_seconds = Some(prev_d + d);
+            }
+            last_activity_idx = Some(i);
+        }
+    }
+
+    if max_ts > prev_ms {
+        let tail_sec = ((max_ts - prev_ms).min(MAX_STEP_GAP_MS)) as f64 / 1000.0;
+        if let Some(target_idx) = last_activity_idx.or(last_non_meta_idx) {
+            let prev_d = steps[target_idx].record.duration_seconds.unwrap_or(0.0);
+            steps[target_idx].record.duration_seconds = Some(prev_d + tail_sec);
+        }
+    }
+}
+
+fn trim_turn_steps_tail_preserving_progress(steps: Vec<ParsedStep>) -> Vec<ParsedStep> {
     let regular_total = steps
         .iter()
         .filter(|s| s.record.kind != StepKind::AgentResponse && !is_progress_meta_tool(&s.record))
@@ -671,19 +727,32 @@ fn trim_turn_steps_tail_preserving_progress(mut steps: Vec<ParsedStep>) -> Vec<P
     let keep_tail = MAX_REGULAR_STEPS_PER_TURN - keep_head;
     let skip_end = regular_total.saturating_sub(keep_tail);
     let mut regular_seen = 0usize;
-    steps.retain(|s| {
+    let mut carry_dur = 0.0f64;
+    let mut out = Vec::with_capacity(MAX_REGULAR_STEPS_PER_TURN + 4);
+    for mut s in steps {
         if s.record.kind == StepKind::AgentResponse || is_progress_meta_tool(&s.record) {
-            return true;
+            out.push(s);
+            continue;
         }
         let cur = regular_seen;
         regular_seen += 1;
-        cur < keep_head || cur >= skip_end
-    });
-    steps
+        if cur < keep_head || cur >= skip_end {
+            if carry_dur > 0.0 {
+                let existing = s.record.duration_seconds.unwrap_or(0.0);
+                s.record.duration_seconds = Some(existing + carry_dur);
+                carry_dur = 0.0;
+            }
+            out.push(s);
+        } else if let Some(d) = s.record.duration_seconds {
+            carry_dur += d;
+        }
+    }
+    out
 }
 
 struct ParsedStep {
     source_step_index: Option<usize>,
+    created_at_ms: u64,
     record: StepRecord,
 }
 
@@ -860,7 +929,13 @@ pub fn load_brain_transcript_from_dirs(
                     let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
                     if matches!(name, "update_focus" | "update_steps") {
                         let params_json = normalize_progress_tool_args(name, tc.get("args"));
-                        upsert_progress_tool_step(&mut turn.steps, step_idx, name, params_json);
+                        upsert_progress_tool_step(
+                            &mut turn.steps,
+                            step_idx,
+                            created_ms,
+                            name,
+                            params_json,
+                        );
                     }
                 }
             }
@@ -873,6 +948,7 @@ pub fn load_brain_transcript_from_dirs(
                 let idx = turn.steps.len() + 1;
                 turn.steps.push(ParsedStep {
                     source_step_index: step_idx,
+                    created_at_ms: created_ms,
                     record: StepRecord {
                         step_index: idx,
                         kind: StepKind::Thinking,
@@ -900,6 +976,7 @@ pub fn load_brain_transcript_from_dirs(
                     let idx = turn.steps.len() + 1;
                     turn.steps.push(ParsedStep {
                         source_step_index: step_idx,
+                        created_at_ms: created_ms,
                         record: StepRecord {
                             step_index: idx,
                             kind: StepKind::Tool,
@@ -923,6 +1000,7 @@ pub fn load_brain_transcript_from_dirs(
                 let idx = turn.steps.len() + 1;
                 turn.steps.push(ParsedStep {
                     source_step_index: step_idx,
+                    created_at_ms: created_ms,
                     record: StepRecord {
                         step_index: idx,
                         kind: StepKind::AgentResponse,
@@ -968,7 +1046,8 @@ pub fn load_brain_transcript_from_dirs(
 
     let mut turns: Vec<TurnRecord> = parsed_turns
         .into_iter()
-        .map(|pt| {
+        .map(|mut pt| {
+            populate_parsed_step_durations(pt.created_at_ms, &mut pt.steps);
             let trimmed_steps = trim_turn_steps_tail_preserving_progress(pt.steps);
             let steps: Vec<StepRecord> = trimmed_steps
                 .into_iter()
@@ -1797,6 +1876,7 @@ fn collect_skills_from_root(
             scope: scope.to_string(),
             estimated_tokens: est,
             excluded: false,
+            path: skill_md.to_string_lossy().to_string(),
         });
     }
 }
@@ -2212,6 +2292,55 @@ pub fn inspect_conversation_overview(
     }
 }
 
+pub fn read_skill_markdown_preview(
+    gemini_dirs: &[PathBuf],
+    skill_name: &str,
+) -> Result<FilePreviewContent, String> {
+    let trimmed = skill_name.trim().trim_start_matches('/');
+    if !is_safe_segment(trimmed) {
+        return Err("Invalid skill name".to_string());
+    }
+    let lookup_lower = trimmed.to_ascii_lowercase();
+    let mut snap = scan_customizations(gemini_dirs, false);
+    let mut matched = snap
+        .skills
+        .into_iter()
+        .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
+    if matched.is_none() {
+        snap = scan_customizations(gemini_dirs, true);
+        matched = snap
+            .skills
+            .into_iter()
+            .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
+    }
+    let item = matched.ok_or_else(|| format!("Skill not found: {trimmed}"))?;
+    let target = PathBuf::from(&item.path);
+    if !target.is_file() {
+        return Err(format!("SKILL.md file not found for {}", item.name));
+    }
+    let size_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    let file =
+        File::open(&target).map_err(|e| format!("Failed opening {}: {e}", target.display()))?;
+    let mut buf = Vec::with_capacity(MAX_BRAIN_PREVIEW_BYTES.min(size_bytes as usize + 1));
+    file.take((MAX_BRAIN_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {}: {e}", target.display()))?;
+    let truncated = buf.len() > MAX_BRAIN_PREVIEW_BYTES;
+    if truncated {
+        buf.truncate(MAX_BRAIN_PREVIEW_BYTES);
+    }
+    let mut content = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        content.push_str("\n\n... [Preview truncated at 256 KiB] ...");
+    }
+    Ok(FilePreviewContent {
+        path: item.path,
+        content,
+        truncated,
+        size_bytes,
+    })
+}
+
 pub fn read_brain_item_preview(
     gemini_dirs: &[PathBuf],
     agy_id: &str,
@@ -2564,6 +2693,18 @@ mod tests {
         assert!(!ch.excluded);
         assert!(ch.estimated_tokens < 200, "body size must not inflate manifest tokens: {}", ch.estimated_tokens);
         assert_eq!(ch.description, "Clean structural refactors.");
+        assert!(
+            ch.path.ends_with("code-humanizer/SKILL.md"),
+            "expected SKILL.md path on CustomizationSkillItem, got {:?}",
+            ch.path
+        );
+        let skill_doc =
+            read_skill_markdown_preview(std::slice::from_ref(&gemini), "code-humanizer")
+                .expect("should read discovered SKILL.md preview");
+        assert!(skill_doc.path.ends_with("code-humanizer/SKILL.md"));
+        assert!(skill_doc.content.contains("name: code-humanizer"));
+        assert!(skill_doc.content.contains("Detailed body line."));
+        assert!(read_skill_markdown_preview(std::slice::from_ref(&gemini), "../secret").is_err());
         let ov = custom.skills.iter().find(|s| s.name == "huge-overflow").unwrap();
         assert!(ov.excluded);
         assert!(custom.skills_tokens + custom.mcp_tokens <= 20_000);
@@ -2896,5 +3037,10 @@ mod tests {
         assert!(steps_tool.tool_params_json.as_deref().unwrap_or("").contains("Push release tag"));
         assert!(focus_tool.tool_params_json.as_deref().unwrap_or("").contains("Pushing v0.2.6 tag to GitHub"));
         assert!(steps.iter().any(|s| s.tool_params_json.as_deref().unwrap_or("").contains("f20.ts")), "latest steps past 16 must not be silently truncated");
+        let total_dur: f64 = steps.iter().filter_map(|s| s.duration_seconds).sum();
+        assert!(
+            (total_dur - 25.0).abs() < 0.01,
+            "expected imported turn step durations to sum to 25s from transcript timestamps, got {total_dur}"
+        );
     }
 }

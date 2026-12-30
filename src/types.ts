@@ -206,6 +206,7 @@ export interface CustomizationSkillItem {
   scope: string;
   estimated_tokens: number;
   excluded?: boolean;
+  path?: string;
 }
 
 export interface CustomizationRuleItem {

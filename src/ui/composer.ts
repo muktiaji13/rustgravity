@@ -1,4 +1,5 @@
 import { escapeHtml } from "../markdown";
+import { renderComposerHighlightHtml } from "../slash_tokens";
 import type { AppState } from "../state";
 import type {
   CustomizationsSnapshot,
@@ -701,6 +702,37 @@ export function renderModelPickerHtml(
   `;
 }
 
+function resolveComposerErrorLog(state: AppState): string | null {
+  const activeConv = state.conversations.find(
+    (c) => c.local_id === state.activeConversationId,
+  );
+  if (!activeConv) {
+    return null;
+  }
+  const rawErr = state.lastErrorByConv[activeConv.local_id];
+  if (!rawErr || !rawErr.trim()) {
+    return null;
+  }
+  const parts: string[] = [rawErr.trim()];
+  const tr = state.transcripts[activeConv.local_id];
+  const lastTurn = tr?.turns[tr.turns.length - 1];
+  if (lastTurn) {
+    for (const s of lastTurn.steps) {
+      if (s.status === "error" && s.kind !== "permission-denied") {
+        if (s.error_message && !rawErr.includes(s.error_message)) {
+          parts.push(
+            `${s.tool_name ? `[${s.tool_name}] ` : ""}${s.error_message.trim()}`,
+          );
+        }
+        if (s.tool_output && s.tool_output.trim() && !rawErr.includes(s.tool_output.trim())) {
+          parts.push(s.tool_output.trim());
+        }
+      }
+    }
+  }
+  return parts.join("\n\n");
+}
+
 export function renderComposerHtml(
   state: AppState,
   draftText: string,
@@ -729,6 +761,42 @@ export function renderComposerHtml(
     : [];
   const latestStashed =
     stashedDrafts.length > 0 ? stashedDrafts[stashedDrafts.length - 1] : null;
+  const errorLogText = resolveComposerErrorLog(state);
+
+  const errorCardHtml = errorLogText
+    ? `
+      <div class="rg-composer-error-card" role="alert">
+        <div class="rg-composer-error-top">
+          <span class="rg-composer-error-icon" aria-hidden="true">${ICONS.alertCircle}</span>
+          <div class="rg-composer-error-content">
+            <div class="rg-composer-error-title">Agent stopped due to an error</div>
+            <pre class="rg-composer-error-log" id="composer-error-log-text">${escapeHtml(errorLogText)}</pre>
+          </div>
+          <button
+            type="button"
+            class="rg-mini-btn rg-composer-error-dismiss"
+            data-action="dismiss-conv-error"
+            title="Dismiss error"
+            aria-label="Dismiss error"
+          >${ICONS.close}</button>
+        </div>
+        <div class="rg-composer-error-actions">
+          <button
+            type="button"
+            class="rg-btn-secondary rg-error-copy-btn"
+            data-action="copy-error-log"
+            title="Copy error log"
+          >${ICONS.copy}<span>Copy log</span></button>
+          <button
+            type="button"
+            class="rg-btn-primary rg-error-retry-btn"
+            data-action="retry-failed-turn"
+            title="Retry failed message"
+          >${ICONS.refresh}<span>Retry</span></button>
+        </div>
+      </div>
+    `
+    : "";
 
   const queueHtml =
     queued.length > 0
@@ -837,16 +905,20 @@ export function renderComposerHtml(
 
   return `
     <div class="rg-composer-wrap">
+      ${errorCardHtml}
       ${queueHtml}
       <div class="rg-composer-box">
         <div id="composer-popover-slot">${popoverHtml}</div>
         ${draftStashHtml}
-        <textarea
-          id="composer-input"
-          class="rg-composer-textarea"
-          rows="1"
-          placeholder="${escapeHtml(placeholder)}"
-        >${escapeHtml(draftText)}</textarea>
+        <div class="rg-composer-editor-stack${draftText.length > 0 ? " has-text" : ""}" id="composer-editor-stack">
+          <div class="rg-composer-highlight" id="composer-highlight-backdrop" aria-hidden="true">${renderComposerHighlightHtml(draftText, state.customizations)}</div>
+          <textarea
+            id="composer-input"
+            class="rg-composer-textarea"
+            rows="1"
+            placeholder="${escapeHtml(placeholder)}"
+          >${escapeHtml(draftText)}</textarea>
+        </div>
         <div class="rg-composer-controls">
           <div class="rg-composer-left">
             <div class="rg-context-picker" id="composer-context-slot">

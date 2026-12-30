@@ -30,7 +30,20 @@ export type SettingsTab =
   | "storage"
   | "about";
 
-export type RightPanelTab = "review" | "files" | "tasks" | "artifacts";
+export type RightPanelTab =
+  | "review"
+  | "files"
+  | "tasks"
+  | "artifacts"
+  | "skill";
+
+export interface SelectedSkillDocState {
+  name: string;
+  description: string;
+  path: string;
+  content: string;
+  rawMode: boolean;
+}
 
 export interface AppState {
   settings: AppSettings;
@@ -73,6 +86,7 @@ export interface AppState {
   selectedTaskId: string | null;
   selectedTaskLogPreview: FilePreviewContent | null;
   selectedArtifactPreview: FilePreviewContent | null;
+  selectedSkillPreview: SelectedSkillDocState | null;
   overviewByConv: Record<string, ConversationOverview>;
   searchQuery: string;
 }
@@ -161,6 +175,7 @@ export function createInitialState(): AppState {
     selectedTaskId: null,
     selectedTaskLogPreview: null,
     selectedArtifactPreview: null,
+    selectedSkillPreview: null,
     overviewByConv: {},
     searchQuery: "",
   };

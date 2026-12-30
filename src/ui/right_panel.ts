@@ -272,6 +272,106 @@ function renderArtifactsTab(state: AppState): string {
   `;
 }
 
+function parseSkillMarkdownFrontmatter(raw: string): {
+  name: string | null;
+  description: string | null;
+  body: string;
+} {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) {
+    return { name: null, description: null, body: normalized };
+  }
+  const closingIdx = normalized.indexOf("\n---\n", 4);
+  if (closingIdx < 0) {
+    return { name: null, description: null, body: normalized };
+  }
+  const fm = normalized.slice(4, closingIdx);
+  const body = normalized.slice(closingIdx + 5).replace(/^\n+/, "");
+  let name: string | null = null;
+  let description: string | null = null;
+  const lines = fm.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("name:")) {
+      name = trimmed
+        .slice("name:".length)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+    } else if (trimmed.startsWith("description:")) {
+      const rest = trimmed.slice("description:".length).trim();
+      if (rest === ">" || rest === "|" || rest === ">-" || rest === "|-") {
+        const blockLines: string[] = [];
+        while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
+          i += 1;
+          blockLines.push(lines[i].trim());
+        }
+        description = blockLines.join(rest.startsWith(">") ? " " : "\n").trim();
+      } else {
+        description = rest.replace(/^["']|["']$/g, "");
+      }
+    }
+  }
+  return { name, description, body };
+}
+
+function renderSkillDocTab(state: AppState): string {
+  const skill = state.selectedSkillPreview;
+  if (!skill) {
+    return `<div style="padding:14px;color:var(--text-muted);font-size:12px">Click any blue skill pill in chat to inspect its SKILL.md instructions.</div>`;
+  }
+  const breadcrumb = skill.path
+    ? skill.path
+        .replace(/^[\\/]+/, "")
+        .split(/[\\/]/)
+        .filter(Boolean)
+        .join(" › ")
+    : `${skill.name} › SKILL.md`;
+  const parsed = parseSkillMarkdownFrontmatter(skill.content);
+  const displayName = parsed.name || skill.name;
+  const displayDesc = parsed.description || skill.description;
+
+  const metaTableHtml =
+    displayName || displayDesc
+      ? `
+      <div class="rg-skill-frontmatter-card">
+        ${
+          displayName
+            ? `<div class="rg-skill-fm-row"><span class="rg-skill-fm-key">name</span><span class="rg-skill-fm-val">${escapeHtml(displayName)}</span></div>`
+            : ""
+        }
+        ${
+          displayDesc
+            ? `<div class="rg-skill-fm-row"><span class="rg-skill-fm-key">description</span><span class="rg-skill-fm-val">${escapeHtml(displayDesc)}</span></div>`
+            : ""
+        }
+      </div>
+    `
+      : "";
+
+  return `
+    <div class="rg-skill-doc-toolbar">
+      <span class="rg-skill-breadcrumb" title="${escapeHtml(skill.path || skill.name)}">${escapeHtml(breadcrumb)}</span>
+      <div class="rg-skill-toolbar-actions">
+        <div class="rg-skill-mode-switch" role="group" aria-label="SKILL.md view mode">
+          <button type="button" class="rg-skill-mode-btn${!skill.rawMode ? " is-active" : ""}" data-action="set-skill-preview-mode" data-skill-raw="false">Preview</button>
+          <button type="button" class="rg-skill-mode-btn${skill.rawMode ? " is-active" : ""}" data-action="set-skill-preview-mode" data-skill-raw="true">Raw</button>
+        </div>
+        <button type="button" class="rg-mini-btn" data-action="copy-right-preview">Copy</button>
+      </div>
+    </div>
+    <div class="rg-right-preview-wrap">
+      ${
+        skill.rawMode
+          ? `<pre class="rg-task-terminal" id="right-panel-skill-preview">${escapeHtml(skill.content)}</pre>`
+          : `<div class="rg-skill-preview-scroll" id="right-panel-skill-preview">
+              ${metaTableHtml}
+              <div class="rg-markdown rg-artifact-preview">${renderSafeMarkdown(parsed.body)}</div>
+            </div>`
+      }
+    </div>
+  `;
+}
+
 export function renderRightPanelHtml(
   state: AppState,
   selectedFileFilter: string | null,
@@ -303,6 +403,8 @@ export function renderRightPanelHtml(
     bodyHtml = renderFilesTab(state);
   } else if (state.rightPanelTab === "tasks") {
     bodyHtml = renderTasksTab(state);
+  } else if (state.rightPanelTab === "skill") {
+    bodyHtml = renderSkillDocTab(state);
   } else {
     bodyHtml = renderArtifactsTab(state);
   }
@@ -315,6 +417,7 @@ export function renderRightPanelHtml(
           ${tabBtn("files", "Files")}
           ${tabBtn("tasks", "Tasks", hasRunningTask)}
           ${tabBtn("artifacts", "Artifacts")}
+          ${state.selectedSkillPreview || state.rightPanelTab === "skill" ? tabBtn("skill", "SKILL.md") : ""}
         </div>
         <div style="display:flex;gap:4px;flex-shrink:0">
           <button type="button" class="rg-icon-btn" data-action="refresh-diff" title="Refresh panel">${ICONS.refresh}</button>

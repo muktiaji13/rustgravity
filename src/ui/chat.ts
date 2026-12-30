@@ -1,4 +1,5 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
+import { renderUserPromptWithPillsHtml } from "../slash_tokens";
 import { type AppState, formatRelativeAge } from "../state";
 import type { StepRecord, TurnRecord } from "../types";
 import { renderFileTypeIconHtml } from "./file_icons";
@@ -537,6 +538,9 @@ function groupTurnSteps(steps: StepRecord[]): TurnBlock[] {
       continue;
     }
     if (s.kind === "agent-response") {
+      if (!s.text || !s.text.trim()) {
+        continue;
+      }
       if (pending.length > 0) {
         blocks.push({ kind: "activity", steps: pending });
         pending = [];
@@ -550,6 +554,18 @@ function groupTurnSteps(steps: StepRecord[]): TurnBlock[] {
     blocks.push({ kind: "activity", steps: pending });
   }
   return blocks;
+}
+
+function sumStepsDurationMs(steps: StepRecord[]): number | null {
+  let secSum = 0;
+  let hasAny = false;
+  for (const s of steps) {
+    if (s.duration_seconds != null) {
+      secSum += s.duration_seconds;
+      hasAny = true;
+    }
+  }
+  return hasAny ? Math.max(0, Math.round(secSum * 1000)) : null;
 }
 
 function resolveTurnElapsedMs(
@@ -642,9 +658,11 @@ export function renderTurn(
     isTurnRunning,
   );
   const blocks = groupTurnSteps(turn.steps);
+  let activityCount = 0;
   let lastActivityIdx = -1;
   blocks.forEach((b, i) => {
     if (b.kind === "activity") {
+      activityCount += 1;
       lastActivityIdx = i;
     }
   });
@@ -659,16 +677,19 @@ export function renderTurn(
       }
       const isFirstActivity = !activityRendered;
       activityRendered = true;
-      const phaseTitle = summarizeActivityGroup(block.steps);
       const groupHasActive = block.steps.some((s) => s.status === "active");
       const groupRunning =
         isTurnRunning && (groupHasActive || blockIdx === lastActivityIdx);
-      const headerLabel = isTurnRunning
+      const blockDurMs = sumStepsDurationMs(block.steps);
+      const effectiveDurMs =
+        activityCount === 1 ? (elapsedMs ?? blockDurMs) : blockDurMs;
+      const blockElapsedText =
+        effectiveDurMs != null ? formatElapsedDuration(effectiveDurMs) : elapsedText;
+      const headerLabel = groupRunning
         ? `Working for <span id="live-turn-group-elapsed">${escapeHtml(elapsedText)}</span>`
-        : elapsedMs != null
-          ? `Worked for ${escapeHtml(elapsedText)}`
+        : effectiveDurMs != null
+          ? `Worked for ${escapeHtml(blockElapsedText)}`
           : `Worked (${block.steps.length} ${block.steps.length === 1 ? "step" : "steps"})`;
-      const showTopSummary = isFirstActivity;
       const openAttr =
         (isTurnRunning && (isFirstActivity || groupHasActive || blockIdx === lastActivityIdx)) ||
         verbose
@@ -679,12 +700,11 @@ export function renderTurn(
           <summary class="rg-activity-summary">
             <span class="rg-activity-summary-left">
               ${groupRunning ? `<span class="rg-spinner" aria-hidden="true"></span>` : ""}
-              <span>${showTopSummary ? headerLabel : escapeHtml(phaseTitle)}</span>
+              <span>${headerLabel}</span>
             </span>
             <span class="rg-step-row-chevron">${ICONS.chevronDown}</span>
           </summary>
           <div class="rg-activity-body">
-            ${showTopSummary ? `<div class="rg-activity-phase">${escapeHtml(phaseTitle)}</div>` : ""}
             <div class="rg-activity-rows">
               ${block.steps.map((s) => renderActivityStepRow(turn.turn_id, s, verbose)).join("")}
             </div>
@@ -733,7 +753,7 @@ export function renderTurn(
           data-user-text="${escapeHtml(turn.user_text)}"
           title="Undo sent message and edit in composer"
         >${ICONS.undo}<span>Undo</span></button>
-        <div class="rg-user-msg">${escapeHtml(turn.user_text)}</div>
+        <div class="rg-user-msg">${renderUserPromptWithPillsHtml(turn.user_text, state.customizations, ICONS.skillBadge)}</div>
       </div>
       <div class="rg-assistant-block">
         ${checklistHtml}
@@ -910,9 +930,6 @@ export function renderChatAreaHtml(
     ? state.transcripts[activeConv.local_id]
     : undefined;
   const turns = transcript?.turns || [];
-  const lastErr = activeConv
-    ? state.lastErrorByConv[activeConv.local_id]
-    : null;
 
   const isLoadingTranscript =
     Boolean(activeConv) && state.loadingTranscriptId === activeConv?.local_id;
@@ -945,10 +962,6 @@ export function renderChatAreaHtml(
         <div style="margin-top:6px;font-size:12px">Select a project folder on the left or send a prompt below to begin.</div>
       </div>
     `;
-
-  const errorBanner = lastErr
-    ? `<div class="rg-permission-card" style="border-color:rgba(239,68,68,0.5)"><div class="rg-permission-title" style="color:var(--accent-red)">Session Error</div><div style="font-size:12px">${escapeHtml(lastErr)}</div></div>`
-    : "";
 
   const showDiffButton =
     state.settings.interface_layout === "software-engineering" ||
@@ -996,7 +1009,6 @@ export function renderChatAreaHtml(
       <div class="rg-chat-scroll" id="chat-scroll-container">
         <div class="rg-chat-column">
           ${bodyHtml}
-          ${errorBanner}
         </div>
       </div>
       <div id="overview-panel-slot">${renderFloatingOverviewHtml(state)}</div>

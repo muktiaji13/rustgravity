@@ -7,8 +7,8 @@ use crate::agy_cli::{
 use crate::antigravity_sync::{
     compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
     load_brain_transcript_from_dirs, poll_ide_live_state, read_brain_item_preview,
-    rollback_cli_conversation_to_turn, scan_customizations, summarize_local_token_usage,
-    sync_ide_snapshot_to_cli, sync_local_antigravity_state,
+    read_skill_markdown_preview, rollback_cli_conversation_to_turn, scan_customizations,
+    summarize_local_token_usage, sync_ide_snapshot_to_cli, sync_local_antigravity_state,
 };
 use crate::models::{
     AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
@@ -673,6 +673,15 @@ pub async fn read_project_file_cmd(
     tokio::task::spawn_blocking(move || read_workspace_file_preview(&root, &rel_path))
         .await
         .map_err(|e| format!("File preview failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_skill_preview_cmd(skill_name: String) -> Result<FilePreviewContent, String> {
+    tokio::task::spawn_blocking(move || {
+        read_skill_markdown_preview(&discover_gemini_dirs(), &skill_name)
+    })
+    .await
+    .map_err(|e| format!("Skill preview failed: {e}"))?
 }
 
 fn resolve_project_root(storage: &Storage, project_id: Option<&str>) -> Result<PathBuf, String> {

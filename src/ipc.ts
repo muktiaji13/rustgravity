@@ -100,6 +100,7 @@ export interface ApiClient {
     projectId: string | null,
     relPath: string,
   ): Promise<FilePreviewContent>;
+  readSkillPreview?(skillName: string): Promise<FilePreviewContent>;
   onStreamEvent(
     handler: (event: FrontendStreamEvent) => void,
   ): Promise<() => void>;
@@ -242,6 +243,10 @@ export function createTauriApiClient(): ApiClient {
       invoke<FilePreviewContent>("read_project_file_cmd", {
         projectId,
         relPath,
+      }),
+    readSkillPreview: (skillName) =>
+      invoke<FilePreviewContent>("read_skill_preview_cmd", {
+        skillName,
       }),
     async onStreamEvent(handler) {
       if (!isTauriRuntime()) {

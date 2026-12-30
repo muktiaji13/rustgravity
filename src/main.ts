@@ -2,6 +2,11 @@ import "./styles/app.css";
 import { type ApiClient, createTauriApiClient } from "./ipc";
 import { escapeHtml, renderSafeMarkdown } from "./markdown";
 import {
+  normalizeSlashLinksForCli,
+  renderComposerHighlightHtml,
+  serializeTextWithSlashLinks,
+} from "./slash_tokens";
+import {
   type AppState,
   type RightPanelTab,
   type SettingsTab,
@@ -41,7 +46,6 @@ import {
   renderChatAreaHtml,
   renderTurn,
   stepDomKey,
-  summarizeActivityGroup,
 } from "./ui/chat";
 import {
   type ModelMenuState,
@@ -117,7 +121,84 @@ export async function mountApp(
   const prefetchedConvs = new Set<string>();
   const stoppedByUser: Record<string, boolean> = {};
   const turnDurationMsByTurn: Record<string, number> = {};
+  const lastFailedTurnByConv: Record<
+    string,
+    { prompt: string; turnId: string | null }
+  > = {};
   let liveElapsedTimerId: ReturnType<typeof setInterval> | null = null;
+  const CHAT_AUTO_FOLLOW_THRESHOLD_PX = 120;
+  let renderedChatConvId: string | null = null;
+  let renderedWasLoading = true;
+  let forceChatScrollBottom = true;
+  let chatPinnedToBottom = true;
+  let lastKnownChatScrollTop = 0;
+
+  function isScrollerNearBottom(scroller: HTMLElement | null): boolean {
+    if (!scroller) return true;
+    return (
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+      CHAT_AUTO_FOLLOW_THRESHOLD_PX
+    );
+  }
+
+  function syncChatPinFromScroller(scroller: HTMLElement | null): boolean {
+    if (!scroller) return chatPinnedToBottom;
+    if (scroller.scrollTop !== lastKnownChatScrollTop) {
+      chatPinnedToBottom = isScrollerNearBottom(scroller);
+      lastKnownChatScrollTop = scroller.scrollTop;
+    }
+    return chatPinnedToBottom;
+  }
+
+  function pinScrollerToBottom(
+    scroller: HTMLElement,
+    scheduleFrameSettle = false,
+  ): void {
+    scroller.scrollTop = scroller.scrollHeight;
+    lastKnownChatScrollTop = scroller.scrollTop;
+    chatPinnedToBottom = true;
+    if (scheduleFrameSettle && typeof requestAnimationFrame === "function") {
+      const targetConv = state.activeConversationId;
+      const expectedTop = lastKnownChatScrollTop;
+      requestAnimationFrame(() => {
+        if (disposed || state.activeConversationId !== targetConv) return;
+        const live = root.querySelector<HTMLElement>("#chat-scroll-container");
+        if (live && Math.abs(live.scrollTop - expectedTop) <= 4) {
+          live.scrollTop = live.scrollHeight;
+          lastKnownChatScrollTop = live.scrollTop;
+        }
+      });
+    }
+  }
+
+  function applyChatScrollAfterRender(
+    wasPinnedBefore: boolean,
+    prevScroll: number,
+  ): void {
+    const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+    const isNowLoading =
+      Boolean(state.activeConversationId) &&
+      state.loadingTranscriptId === state.activeConversationId;
+    const convSwitched = renderedChatConvId !== state.activeConversationId;
+    const finishedLoading = renderedWasLoading && !isNowLoading;
+    const mustForceBottom =
+      forceChatScrollBottom || convSwitched || finishedLoading;
+    const shouldBottom = mustForceBottom || wasPinnedBefore;
+
+    renderedChatConvId = state.activeConversationId;
+    renderedWasLoading = isNowLoading;
+
+    if (!scroller) return;
+    if (shouldBottom) {
+      if (!isNowLoading) {
+        forceChatScrollBottom = false;
+      }
+      pinScrollerToBottom(scroller, mustForceBottom && !isNowLoading);
+    } else {
+      scroller.scrollTop = prevScroll;
+      lastKnownChatScrollTop = scroller.scrollTop;
+    }
+  }
   const settingsAux: SettingsAuxOutput = {
     usageText: "",
     usageLoading: false,
@@ -341,16 +422,45 @@ export async function mountApp(
     }, 1000);
   }
 
+  function syncComposerEditorHeight(): void {
+    const ta = root.querySelector<HTMLTextAreaElement>("#composer-input");
+    if (!ta) return;
+    const backdrop = root.querySelector<HTMLElement>(
+      "#composer-highlight-backdrop",
+    );
+    const stack = root.querySelector<HTMLElement>("#composer-editor-stack");
+    const hasText = ta.value.length > 0;
+    stack?.classList.toggle("has-text", hasText);
+    if (!hasText) {
+      ta.style.height = "26px";
+      ta.scrollTop = 0;
+      if (backdrop) {
+        backdrop.style.height = "26px";
+        backdrop.scrollTop = 0;
+      }
+      return;
+    }
+    const prevScrollTop = ta.scrollTop;
+    ta.style.height = "auto";
+    const fullH = ta.scrollHeight;
+    const clampedH = Math.max(26, Math.min(170, fullH));
+    ta.style.height = `${clampedH}px`;
+    if (fullH <= 170) {
+      ta.scrollTop = 0;
+    } else {
+      ta.scrollTop = prevScrollTop;
+    }
+    if (backdrop) {
+      backdrop.style.height = `${clampedH}px`;
+      backdrop.scrollTop = ta.scrollTop;
+    }
+  }
+
   function renderFullShell(forceComposerFocus = false): void {
     const oldScroller = root.querySelector<HTMLElement>(
       "#chat-scroll-container",
     );
-    const wasNearBottom =
-      !oldScroller ||
-      oldScroller.scrollHeight -
-        oldScroller.scrollTop -
-        oldScroller.clientHeight <=
-        48;
+    const wasNearBottom = syncChatPinFromScroller(oldScroller);
     const prevScroll = oldScroller?.scrollTop ?? 0;
     const prevSidebarScroll =
       root.querySelector<HTMLElement>(".rg-sidebar-scroll")?.scrollTop ?? 0;
@@ -404,11 +514,8 @@ export async function mountApp(
       <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux, authUi)}</div>
     `;
     syncLiveElapsedTimer();
-
-    const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
-    if (scroller) {
-      scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
-    }
+    applyChatScrollAfterRender(wasNearBottom, prevScroll);
+    syncComposerEditorHeight();
     const nextSidebarScroller =
       root.querySelector<HTMLElement>(".rg-sidebar-scroll");
     if (nextSidebarScroller) {
@@ -502,6 +609,7 @@ export async function mountApp(
       modeMenuOpen,
       contextMenuOpen,
     );
+    syncComposerEditorHeight();
     if (wasComposerFocused) {
       const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
       if (inp) {
@@ -564,8 +672,7 @@ export async function mountApp(
       refreshChatAreaOnly();
       return;
     }
-    const wasNearBottom =
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 56;
+    const wasNearBottom = syncChatPinFromScroller(scroller);
     const prevScroll = scroller.scrollTop;
     existingTurnEl.outerHTML = renderTurn(
       state,
@@ -574,7 +681,13 @@ export async function mountApp(
       turnIdx === turns.length - 1,
       turnDurationMsByTurn,
     );
-    scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
+    if (forceChatScrollBottom || wasNearBottom) {
+      forceChatScrollBottom = false;
+      pinScrollerToBottom(scroller, false);
+    } else {
+      scroller.scrollTop = prevScroll;
+      lastKnownChatScrollTop = scroller.scrollTop;
+    }
     syncLiveElapsedTimer();
     if (state.overviewOpen && !state.diffDrawerOpen) {
       refreshOverviewOnly();
@@ -590,18 +703,10 @@ export async function mountApp(
     const oldScroller = root.querySelector<HTMLElement>(
       "#chat-scroll-container",
     );
-    const wasNearBottom =
-      !oldScroller ||
-      oldScroller.scrollHeight -
-        oldScroller.scrollTop -
-        oldScroller.clientHeight <=
-        48;
+    const wasNearBottom = syncChatPinFromScroller(oldScroller);
     const prevScroll = oldScroller?.scrollTop ?? 0;
     slot.innerHTML = renderChatAreaHtml(state, authUi, turnDurationMsByTurn);
-    const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
-    if (scroller) {
-      scroller.scrollTop = wasNearBottom ? scroller.scrollHeight : prevScroll;
-    }
+    applyChatScrollAfterRender(wasNearBottom, prevScroll);
     syncLiveElapsedTimer();
   }
 
@@ -843,6 +948,27 @@ export async function mountApp(
         }
         if (state.overviewOpen && !state.diffDrawerOpen) {
           refreshOverviewOnly();
+        }
+        const curDraft = getActiveDraft(state);
+        if (curDraft.includes("/") || curDraft.includes("slashCommand;")) {
+          const backdrop = root.querySelector<HTMLElement>(
+            "#composer-highlight-backdrop",
+          );
+          if (backdrop) {
+            backdrop.innerHTML = renderComposerHighlightHtml(curDraft, snap);
+          }
+        }
+        const activeTr = state.activeConversationId
+          ? state.transcripts[state.activeConversationId]
+          : undefined;
+        if (
+          activeTr?.turns.some(
+            (t) =>
+              t.user_text.includes("/") ||
+              t.user_text.includes("slashCommand;"),
+          )
+        ) {
+          refreshChatAreaOnly();
         }
       }
     } catch {
@@ -1098,8 +1224,7 @@ export async function mountApp(
   function placeComposerCaretAtEnd(len: number): void {
     const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
     if (inp) {
-      inp.style.height = "auto";
-      inp.style.height = `${Math.min(inp.scrollHeight, 170)}px`;
+      syncComposerEditorHeight();
       if (typeof inp.setSelectionRange === "function") {
         inp.setSelectionRange(len, len);
       }
@@ -1119,6 +1244,7 @@ export async function mountApp(
 
   function deleteConvLocalRefs(cid: string): void {
     delete stoppedByUser[cid];
+    delete lastFailedTurnByConv[cid];
     for (const turn of state.transcripts[cid]?.turns ?? []) {
       delete turnDurationMsByTurn[turn.turn_id];
     }
@@ -1126,6 +1252,8 @@ export async function mountApp(
 
   async function selectConversation(convId: string): Promise<void> {
     syncLiveDraftFromDom();
+    forceChatScrollBottom = true;
+    chatPinnedToBottom = true;
     const seq = ++selectSeq;
     const conv = state.conversations.find((c) => c.local_id === convId);
     const alreadyCached = Boolean(state.transcripts[convId]);
@@ -1182,6 +1310,8 @@ export async function mountApp(
   ): Promise<string> {
     const prevActiveId = state.activeConversationId;
     syncLiveDraftFromDom();
+    forceChatScrollBottom = true;
+    chatPinnedToBottom = true;
     const created = await client.createNewConversation({
       projectId,
       model: state.settings.default_model,
@@ -1218,6 +1348,10 @@ export async function mountApp(
     promptText: string,
   ): Promise<void> {
     stoppedByUser[convId] = false;
+    if (convId === state.activeConversationId) {
+      forceChatScrollBottom = true;
+      chatPinnedToBottom = true;
+    }
     const existingTranscript = state.transcripts[convId] || {
       local_id: convId,
       turns: [],
@@ -1250,7 +1384,8 @@ export async function mountApp(
     renderFullShell(true);
 
     try {
-      const realTurnId = await client.sendChatMessage(convId, promptText);
+      const cliPrompt = normalizeSlashLinksForCli(promptText);
+      const realTurnId = await client.sendChatMessage(convId, cliPrompt);
       const currentTranscript = state.transcripts[convId];
       if (currentTranscript) {
         state = {
@@ -1273,6 +1408,7 @@ export async function mountApp(
       }
     } catch (err) {
       // Roll back unsent optimistic turn on failure
+      lastFailedTurnByConv[convId] = { prompt: promptText, turnId: null };
       const currentTranscript = state.transcripts[convId];
       const nextStarted = { ...state.turnStartedAtByConv };
       delete nextStarted[convId];
@@ -1320,8 +1456,9 @@ export async function mountApp(
     if (!trimmed) {
       return;
     }
+    const normalizedBuiltin = normalizeSlashLinksForCli(trimmed);
 
-    if (trimmed === "/clear") {
+    if (normalizedBuiltin === "/clear") {
       state = setActiveDraft(state, "");
       popover = { kind: "none" };
       await createConversationForProject(state.activeProjectId);
@@ -1329,7 +1466,7 @@ export async function mountApp(
       return;
     }
 
-    if (trimmed === "/usage" || trimmed === "/quota") {
+    if (normalizedBuiltin === "/usage" || normalizedBuiltin === "/quota") {
       state = setActiveDraft(state, "");
       await openUsageView();
       return;
@@ -1505,12 +1642,7 @@ export async function mountApp(
           const scroller = root.querySelector<HTMLElement>(
             "#chat-scroll-container",
           );
-          const shouldFollow =
-            Boolean(scroller) &&
-            scroller!.scrollHeight -
-              scroller!.scrollTop -
-              scroller!.clientHeight <=
-              56;
+          const shouldFollow = syncChatPinFromScroller(scroller);
           const liveNode = root.querySelector<HTMLElement>(
             `[data-step-key="${domKey}"]`,
           );
@@ -1518,7 +1650,7 @@ export async function mountApp(
             liveNode.innerHTML = renderSafeMarkdown(latestText);
           }
           if (shouldFollow && scroller) {
-            scroller.scrollTop = scroller.scrollHeight;
+            pinScrollerToBottom(scroller, false);
           }
         });
       } else if (existingNode && ev.step.kind === "thinking") {
@@ -1531,11 +1663,18 @@ export async function mountApp(
         }
         const targetText = ev.step.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
+          const scroller = root.querySelector<HTMLElement>(
+            "#chat-scroll-container",
+          );
+          const shouldFollow = syncChatPinFromScroller(scroller);
           const liveNode = root.querySelector<HTMLElement>(
             `[data-step-key="${domKey}"]`,
           );
           if (liveNode) {
             liveNode.textContent = latestText;
+          }
+          if (shouldFollow && scroller) {
+            pinScrollerToBottom(scroller, false);
           }
         });
       } else if (
@@ -1568,11 +1707,18 @@ export async function mountApp(
             ? "Command is running..."
             : "(No command stdout/stderr recorded)");
         batcher.enqueue(domKey, targetText, (latestText) => {
+          const scroller = root.querySelector<HTMLElement>(
+            "#chat-scroll-container",
+          );
+          const shouldFollow = syncChatPinFromScroller(scroller);
           const liveNode = root.querySelector<HTMLElement>(
             `[data-step-key="${domKey}"]`,
           );
           if (liveNode) {
             liveNode.textContent = latestText;
+          }
+          if (shouldFollow && scroller) {
+            pinScrollerToBottom(scroller, false);
           }
           const rightTerm = root.querySelector<HTMLElement>(
             `#right-panel-task-output[data-active-task-step-key="${domKey}"]`,
@@ -1603,40 +1749,6 @@ export async function mountApp(
         );
         if (liveLabel && activeTurn) {
           liveLabel.textContent = describeLiveTurnProgress(activeTurn);
-        }
-        const groupEl = root
-          .querySelector<HTMLElement>(`[data-step-label-key="${domKey}"]`)
-          ?.closest<HTMLElement>(".rg-activity-group");
-        if (groupEl && activeTurn) {
-          const steps = activeTurn.steps;
-          const stepPos = steps.findIndex(
-            (s) => s.step_index === ev.step.step_index && s.kind === ev.step.kind,
-          );
-          if (stepPos >= 0) {
-            let start = stepPos;
-            while (start > 0 && steps[start - 1].kind !== "agent-response") {
-              start -= 1;
-            }
-            let end = stepPos;
-            while (
-              end + 1 < steps.length &&
-              steps[end + 1].kind !== "agent-response"
-            ) {
-              end += 1;
-            }
-            const nextPhase = summarizeActivityGroup(steps.slice(start, end + 1));
-            const phaseEl = groupEl.querySelector<HTMLElement>(".rg-activity-phase");
-            if (phaseEl) {
-              phaseEl.textContent = nextPhase;
-            } else {
-              const secTitle = groupEl.querySelector<HTMLElement>(
-                ".rg-activity-summary-left > span:last-child",
-              );
-              if (secTitle && !secTitle.querySelector("#live-turn-group-elapsed")) {
-                secTitle.textContent = nextPhase;
-              }
-            }
-          }
         }
       }
       return;
@@ -1691,6 +1803,18 @@ export async function mountApp(
         return;
       }
 
+      if (ev.status === "ERROR") {
+        const failedTurn =
+          updatedTranscript.turns.find((t) => t.turn_id === ev.turn_id) ||
+          updatedTranscript.turns[updatedTranscript.turns.length - 1];
+        lastFailedTurnByConv[convId] = {
+          prompt: failedTurn?.user_text || "",
+          turnId: failedTurn?.turn_id || ev.turn_id,
+        };
+      } else if (ev.status === "SUCCESS") {
+        delete lastFailedTurnByConv[convId];
+      }
+
       const wasUserStopped = Boolean(stoppedByUser[convId]);
       stoppedByUser[convId] = false;
 
@@ -1706,6 +1830,7 @@ export async function mountApp(
         }
         if (convId === state.activeConversationId) {
           refreshChatAreaOnly();
+          refreshComposerMenusOnly();
         } else {
           syncLiveElapsedTimer();
         }
@@ -1740,6 +1865,7 @@ export async function mountApp(
         }
         if (convId === state.activeConversationId) {
           refreshChatAreaOnly();
+          refreshComposerMenusOnly();
         } else {
           syncLiveElapsedTimer();
         }
@@ -1921,6 +2047,21 @@ export async function mountApp(
       "[data-action],[data-settings-tab]",
     );
     if (!target || target.closest(".rg-markdown")) {
+      if (
+        rawTarget.closest(".rg-composer-box") &&
+        !rawTarget.closest(
+          "button, a, select, input, textarea, .rg-popover, .rg-model-menu, .rg-mode-menu, .rg-context-menu, .rg-draft-stash-bar",
+        )
+      ) {
+        const inp = root.querySelector<HTMLTextAreaElement>("#composer-input");
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          if (typeof inp.setSelectionRange === "function") {
+            inp.setSelectionRange(len, len);
+          }
+        }
+      }
       return;
     }
 
@@ -2570,6 +2711,114 @@ export async function mountApp(
           }
           break;
         }
+        case "dismiss-conv-error": {
+          const cid = state.activeConversationId;
+          if (cid) {
+            state = {
+              ...state,
+              lastErrorByConv: {
+                ...state.lastErrorByConv,
+                [cid]: null,
+              },
+            };
+            refreshComposerMenusOnly();
+          }
+          break;
+        }
+        case "copy-error-log": {
+          const cid = state.activeConversationId;
+          const logText =
+            root.querySelector<HTMLElement>("#composer-error-log-text")
+              ?.textContent ||
+            (cid ? state.lastErrorByConv[cid] : "") ||
+            "";
+          if (logText && navigator.clipboard) {
+            await navigator.clipboard.writeText(logText);
+          }
+          break;
+        }
+        case "retry-failed-turn": {
+          const cid = state.activeConversationId;
+          if (!cid || state.inFlightByConv[cid]) {
+            break;
+          }
+          const failedInfo = lastFailedTurnByConv[cid];
+          const curTr = state.transcripts[cid] || { local_id: cid, turns: [] };
+          const lastTurn = curTr.turns[curTr.turns.length - 1];
+          const targetTurn =
+            (failedInfo?.turnId &&
+              curTr.turns.find((t) => t.turn_id === failedInfo.turnId)) ||
+            (lastTurn &&
+            lastTurn.steps.some(
+              (s) => s.status === "error" && s.kind !== "permission-denied",
+            )
+              ? lastTurn
+              : null);
+          const promptToRetry = (
+            failedInfo?.prompt ||
+            targetTurn?.user_text ||
+            lastTurn?.user_text ||
+            ""
+          ).trim();
+          if (!promptToRetry) {
+            state = {
+              ...state,
+              lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+            };
+            refreshComposerMenusOnly();
+            break;
+          }
+
+          let nextTranscript = curTr;
+          if (targetTurn) {
+            if (client.undoConversationTurn) {
+              try {
+                const undone = await client.undoConversationTurn(
+                  cid,
+                  targetTurn.turn_id,
+                  targetTurn.user_text,
+                );
+                if (disposed) return;
+                nextTranscript = undone.transcript;
+              } catch {
+                nextTranscript = {
+                  ...curTr,
+                  turns: curTr.turns.filter(
+                    (t) => t.turn_id !== targetTurn.turn_id,
+                  ),
+                };
+              }
+            } else {
+              nextTranscript = {
+                ...curTr,
+                turns: curTr.turns.filter(
+                  (t) => t.turn_id !== targetTurn.turn_id,
+                ),
+              };
+            }
+          }
+
+          delete lastFailedTurnByConv[cid];
+          state = {
+            ...state,
+            transcripts: {
+              ...state.transcripts,
+              [cid]: nextTranscript,
+            },
+            lastErrorByConv: {
+              ...state.lastErrorByConv,
+              [cid]: null,
+            },
+          };
+          const sub = submitComposerPrompt(state, cid, promptToRetry);
+          state = sub.nextState;
+          if (sub.dispatchNow) {
+            await dispatchPromptToBackend(cid, sub.dispatchNow);
+          } else {
+            renderFullShell(true);
+          }
+          break;
+        }
         case "undo-turn": {
           const cid =
             target.getAttribute("data-conv-id") || state.activeConversationId;
@@ -2850,13 +3099,106 @@ export async function mountApp(
           }
           break;
         }
+        case "noop-command-pill": {
+          break;
+        }
+        case "open-skill-doc": {
+          const skillName = target.getAttribute("data-skill-name")?.trim() || "";
+          if (!skillName) break;
+          if (!state.customizations) {
+            await loadCustomizations(false);
+          }
+          const meta = state.customizations?.skills.find(
+            (s) => s.name.toLowerCase() === skillName.toLowerCase(),
+          );
+          state = {
+            ...state,
+            diffDrawerOpen: true,
+            rightPanelTab: "skill",
+            overviewOpen: false,
+            convMenuOpen: false,
+            selectedSkillPreview: {
+              name: meta?.name || skillName,
+              description: meta?.description || "",
+              path: meta?.path || "",
+              content: "Loading SKILL.md...",
+              rawMode: false,
+            },
+          };
+          refreshConvMoreMenuOnly();
+          refreshOverviewOnly();
+          refreshRightPanelOnly();
+          if (client.readSkillPreview) {
+            try {
+              const preview = await client.readSkillPreview(skillName);
+              if (!disposed) {
+                state = {
+                  ...state,
+                  selectedSkillPreview: {
+                    name: meta?.name || skillName,
+                    description: meta?.description || "",
+                    path: preview.path || meta?.path || "",
+                    content: preview.content,
+                    rawMode: false,
+                  },
+                };
+                refreshRightPanelOnly();
+              }
+            } catch (err) {
+              if (!disposed) {
+                state = {
+                  ...state,
+                  selectedSkillPreview: {
+                    name: meta?.name || skillName,
+                    description: meta?.description || "",
+                    path: meta?.path || "",
+                    content:
+                      meta?.description ||
+                      (err instanceof Error ? err.message : String(err)),
+                    rawMode: false,
+                  },
+                };
+                refreshRightPanelOnly();
+              }
+            }
+          } else {
+            state = {
+              ...state,
+              selectedSkillPreview: {
+                name: meta?.name || skillName,
+                description: meta?.description || "",
+                path: meta?.path || "",
+                content: meta?.description || `# ${skillName}`,
+                rawMode: false,
+              },
+            };
+            refreshRightPanelOnly();
+          }
+          break;
+        }
+        case "set-skill-preview-mode": {
+          const rawMode = target.getAttribute("data-skill-raw") === "true";
+          if (state.selectedSkillPreview) {
+            state = {
+              ...state,
+              selectedSkillPreview: {
+                ...state.selectedSkillPreview,
+                rawMode,
+              },
+            };
+            refreshRightPanelOnly();
+          }
+          break;
+        }
         case "copy-right-preview": {
           const txt =
-            state.rightPanelTab === "artifacts"
-              ? state.selectedArtifactPreview?.content
-              : state.rightPanelTab === "files"
-                ? state.selectedFilePreview?.content
-                : "";
+            state.rightPanelTab === "skill"
+              ? state.selectedSkillPreview?.content
+              : state.rightPanelTab === "artifacts"
+                ? state.selectedArtifactPreview?.content
+                : state.rightPanelTab === "files"
+                  ? state.selectedFilePreview?.content
+                  : "";
           if (txt && navigator.clipboard) {
             await navigator.clipboard.writeText(txt);
           }
@@ -2965,6 +3307,7 @@ export async function mountApp(
                   lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
                 };
                 refreshChatAreaOnly();
+                refreshComposerMenusOnly();
               }
             } catch (err) {
               if (!disposed) {
@@ -2976,6 +3319,7 @@ export async function mountApp(
                   },
                 };
                 refreshChatAreaOnly();
+                refreshComposerMenusOnly();
               }
             }
           }
@@ -3465,12 +3809,24 @@ export async function mountApp(
       return;
     }
 
+    if (el.id === "chat-scroll-container") {
+      syncChatPinFromScroller(el);
+      return;
+    }
     if (el.id === "composer-input") {
       const ta = el as HTMLTextAreaElement;
       const nextDraft = ta.value;
       state = setActiveDraft(state, nextDraft);
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(170, ta.scrollHeight)}px`;
+      const backdrop = root.querySelector<HTMLElement>(
+        "#composer-highlight-backdrop",
+      );
+      if (backdrop) {
+        backdrop.innerHTML = renderComposerHighlightHtml(
+          nextDraft,
+          state.customizations,
+        );
+      }
+      syncComposerEditorHeight();
 
       const sendBtn = root.querySelector<HTMLButtonElement>(
         "[data-action='send-or-stop']",
@@ -4065,7 +4421,21 @@ export async function mountApp(
 
   const onScrollCapture = (e: Event) => {
     const el = e.target as HTMLElement | null;
-    if (!el || !el.classList?.contains("rg-popover")) return;
+    if (!el) return;
+    if (el.id === "chat-scroll-container") {
+      syncChatPinFromScroller(el);
+      return;
+    }
+    if (el.id === "composer-input") {
+      const backdrop = root.querySelector<HTMLElement>(
+        "#composer-highlight-backdrop",
+      );
+      if (backdrop) {
+        backdrop.scrollTop = el.scrollTop;
+      }
+      return;
+    }
+    if (!el.classList?.contains("rg-popover")) return;
     if (popover.kind !== "slash" || popover.visibleCount >= popover.items.length) {
       return;
     }
@@ -4081,10 +4451,66 @@ export async function mountApp(
     }
   };
 
+  const onCopyOrCut = (e: ClipboardEvent) => {
+    const targetEl = e.target as HTMLElement | null;
+    const active = document.activeElement;
+    const ta =
+      active?.id === "composer-input"
+        ? (active as HTMLTextAreaElement)
+        : targetEl?.id === "composer-input"
+          ? (targetEl as HTMLTextAreaElement)
+          : null;
+    if (ta && e.clipboardData) {
+      const start = ta.selectionStart ?? 0;
+      const end = ta.selectionEnd ?? 0;
+      if (end > start) {
+        const rawSlice = ta.value.slice(start, end);
+        const formatted = serializeTextWithSlashLinks(
+          rawSlice,
+          state.customizations,
+        );
+        e.preventDefault();
+        e.clipboardData.setData("text/plain", formatted);
+        if (e.type === "cut") {
+          const nextVal = ta.value.slice(0, start) + ta.value.slice(end);
+          ta.value = nextVal;
+          ta.setSelectionRange(start, start);
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      return;
+    }
+
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0 && e.clipboardData) {
+      const range = sel.getRangeAt(0);
+      const commonEl =
+        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.commonAncestorContainer as HTMLElement)
+          : range.commonAncestorContainer.parentElement;
+      if (commonEl?.closest(".rg-user-msg")) {
+        const frag = range.cloneContents();
+        frag
+          .querySelectorAll<HTMLElement>(".rg-slash-pill[data-slash-copy]")
+          .forEach((pill) => {
+            const copyToken = pill.getAttribute("data-slash-copy") || pill.textContent || "";
+            pill.replaceWith(document.createTextNode(copyToken));
+          });
+        const text = frag.textContent || "";
+        if (text) {
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", text);
+        }
+      }
+    }
+  };
+
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
   root.addEventListener("mouseover", onMouseOver);
+  root.addEventListener("copy", onCopyOrCut);
+  root.addEventListener("cut", onCopyOrCut);
   root.addEventListener("scroll", onScrollCapture, { capture: true, passive: true });
   document.addEventListener("click", onDocClick);
   window.addEventListener("keydown", onKeyDown);
@@ -4244,6 +4670,8 @@ export async function mountApp(
     root.removeEventListener("input", onInput);
     root.removeEventListener("change", onChange);
     root.removeEventListener("mouseover", onMouseOver);
+    root.removeEventListener("copy", onCopyOrCut);
+    root.removeEventListener("cut", onCopyOrCut);
     root.removeEventListener("scroll", onScrollCapture, true);
     document.removeEventListener("click", onDocClick);
     window.removeEventListener("keydown", onKeyDown);

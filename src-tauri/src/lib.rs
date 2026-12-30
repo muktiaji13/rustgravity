@@ -112,6 +112,7 @@ pub fn run() {
             commands::get_conversation_overview_cmd,
             commands::read_conversation_brain_item_cmd,
             commands::read_project_file_cmd,
+            commands::read_skill_preview_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustGravity application")

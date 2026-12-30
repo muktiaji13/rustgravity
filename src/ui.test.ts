@@ -2846,4 +2846,584 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("merges tool and thinking steps with empty planner responses into one unified Worked block without separate Ran commands rows", async () => {
+    const root = document.createElement("div");
+    const { client } = createMockClient();
+    vi.mocked(client.getConversationTranscript).mockResolvedValue({
+      local_id: "conv-1",
+      turns: [
+        {
+          turn_id: "turn-unified",
+          user_text: "Audit REA codebase",
+          created_at_ms: Date.now() - 600_000,
+          usage: null,
+          denied_actions: [],
+          steps: [
+            {
+              step_index: 1,
+              kind: "thinking",
+              status: "done",
+              text: "Inspecting files",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              error_message: null,
+              duration_seconds: 120,
+            },
+            {
+              step_index: 2,
+              kind: "agent-response",
+              status: "done",
+              text: "",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              error_message: null,
+              duration_seconds: null,
+            },
+            {
+              step_index: 3,
+              kind: "tool",
+              status: "done",
+              text: "",
+              tool_name: "read_file",
+              tool_params_json: JSON.stringify({ Path: "src/main.ts" }),
+              tool_output: "ok",
+              error_message: null,
+              duration_seconds: 180,
+            },
+            {
+              step_index: 4,
+              kind: "agent-response",
+              status: "done",
+              text: "   ",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              error_message: null,
+              duration_seconds: null,
+            },
+            {
+              step_index: 5,
+              kind: "tool",
+              status: "done",
+              text: "",
+              tool_name: "run_command",
+              tool_params_json: JSON.stringify({
+                CommandLine: "cargo test",
+                toolSummary: "Run cargo test",
+              }),
+              tool_output: "test result: ok",
+              error_message: null,
+              duration_seconds: 208,
+            },
+            {
+              step_index: 6,
+              kind: "agent-response",
+              status: "done",
+              text: "Audit selesai.",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              error_message: null,
+              duration_seconds: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const groups = root.querySelectorAll(".rg-activity-group");
+      expect(groups.length).toBe(1);
+      const summaryText = groups[0].querySelector(".rg-activity-summary")?.textContent || "";
+      expect(summaryText).toContain("Worked for 8m 28s");
+      expect(summaryText).not.toContain("Ran commands");
+      expect(summaryText).not.toContain("Explored files");
+      expect(root.querySelector(".rg-activity-phase")).toBeNull();
+      expect(groups[0].querySelectorAll(".rg-step-row").length).toBe(3);
+      expect(root.querySelectorAll(".rg-markdown").length).toBe(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("highlights /skill in blue in composer, copies [skill](slashCommand;skill), renders blue skill pills with tooltip, and opens SKILL.md preview on click", async () => {
+    const root = document.createElement("div");
+    const { client } = createMockClient();
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules_tokens: 0,
+      skills_tokens: 200,
+      mcp_tokens: 0,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      skills: [
+        {
+          name: "modv2",
+          description: "Automated MLBB Full Conversion Mod Pipeline.",
+          scope: "Global",
+          estimated_tokens: 120,
+          excluded: false,
+          path: "/home/mukti/.gemini/config/skills/mod/SKILL.md",
+        },
+      ],
+    });
+    client.readSkillPreview = vi.fn().mockResolvedValue({
+      path: "/home/mukti/.gemini/config/skills/mod/SKILL.md",
+      content: [
+        "---",
+        "name: modv2",
+        "description: Automated MLBB Full Conversion Mod Pipeline.",
+        "---",
+        "",
+        "# MLBB Full Conversion Mod Pipeline",
+        "",
+        "Jalankan workflow ini secara otomatis.",
+      ].join("\n"),
+      truncated: false,
+      size_bytes: 210,
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      input.focus();
+      input.value = "/modv2 /goal ubah model ling";
+      input.setSelectionRange(0, input.value.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+
+      // 1. Composer highlight backdrop turns /modv2 and /goal blue
+      const blueMarks = root.querySelectorAll(
+        "#composer-highlight-backdrop .rg-composer-slash-token",
+      );
+      expect(blueMarks.length).toBe(2);
+      expect(blueMarks[0].textContent).toBe("/modv2");
+      expect(blueMarks[1].textContent).toBe("/goal");
+
+      // 2. Copying from composer serializes to [modv2](slashCommand;modv2) [/goal](slashCommand;goal)
+      let copiedPlain = "";
+      const copyEv = new Event("copy", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(copyEv, "clipboardData", {
+        value: {
+          setData: (_type: string, val: string) => {
+            copiedPlain = val;
+          },
+        },
+      });
+      input.dispatchEvent(copyEv);
+      expect(copyEv.defaultPrevented).toBe(true);
+      expect(copiedPlain).toBe(
+        "[modv2](slashCommand;modv2) [/goal](slashCommand;goal) ubah model ling",
+      );
+
+      // 3. Sending a prompt containing [modv2](slashCommand;modv2) normalizes CLI prompt to /modv2 while rendering blue interactive pills in chat
+      input.value =
+        "[modv2](slashCommand;modv2) [/goal](slashCommand;goal) ubah model ling";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(client.sendChatMessage).toHaveBeenCalledWith(
+        "conv-1",
+        "/modv2 /goal ubah model ling",
+      );
+
+      const pills = root.querySelectorAll<HTMLElement>(".rg-user-msg .rg-slash-pill");
+      expect(pills.length).toBe(2);
+      expect(pills[0].textContent).toContain("modv2");
+      expect(pills[0].getAttribute("data-tooltip")).toContain(
+        "Automated MLBB Full Conversion Mod Pipeline.",
+      );
+      expect(pills[1].textContent).toContain("/goal");
+
+      // 4. Clicking the skill pill opens SKILL.md in Right Side Panel with breadcrumb, frontmatter metadata, and rendered Markdown
+      pills[0].click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(client.readSkillPreview).toHaveBeenCalledWith("modv2");
+      const drawer = root.querySelector(".rg-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.textContent).toContain("SKILL.md");
+      expect(drawer?.textContent).toContain("modv2");
+      expect(drawer?.textContent).toContain(
+        "MLBB Full Conversion Mod Pipeline",
+      );
+      expect(drawer?.textContent).toContain("Jalankan workflow ini secara otomatis.");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("scrolls straight to bottom on conversation open (even when previous chat was scrolled to top and target was hover-prefetched) and follows thinking/tool streaming at bottom", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    const root = document.createElement("div");
+    const { client, emit } = createMockClient();
+    const boot = await client.getBootstrapState();
+    const conv2 = {
+      ...boot.conversations[0],
+      local_id: "conv-2",
+      agy_conversation_id: "agy-conv-2",
+      title: "Second Long Conversation",
+      pinned: false,
+      updated_at_ms: Date.now() - 30_000,
+    };
+    vi.mocked(client.getBootstrapState).mockResolvedValue({
+      ...boot,
+      conversations: [boot.conversations[0], conv2],
+    });
+    vi.mocked(client.getConversationTranscript).mockImplementation(async (lid) => ({
+      local_id: lid,
+      turns: [
+        {
+          turn_id: `${lid}-t1`,
+          user_text: "Long history prompt",
+          created_at_ms: Date.now() - 60_000,
+          usage: null,
+          denied_actions: [],
+          steps: [
+            {
+              step_index: 1,
+              kind: "agent-response",
+              status: "done",
+              text: "Long history reply",
+              tool_name: null,
+              tool_params_json: null,
+              tool_output: null,
+              error_message: null,
+              duration_seconds: 2,
+            },
+          ],
+        },
+      ],
+    }));
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Simulate conv-1 scrolled all the way up to top (scrollTop = 0 out of 2400)
+      const scroller1 = root.querySelector<HTMLElement>("#chat-scroll-container")!;
+      Object.defineProperty(scroller1, "scrollHeight", {
+        value: 2400,
+        configurable: true,
+      });
+      Object.defineProperty(scroller1, "clientHeight", {
+        value: 400,
+        configurable: true,
+      });
+      scroller1.scrollTop = 0;
+
+      // Hover conv-2 in sidebar first so its transcript is already cached before clicking
+      const conv2Btn = root.querySelector<HTMLElement>(
+        ".rg-conv-item[data-conv-id='conv-2']",
+      )!;
+      conv2Btn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Intercept scrollTop writes when conv-2 mounts so we verify it scrolls to scrollHeight (bottom), NOT 0!
+      let lastAssignedScrollTop = -1;
+      const origDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+        configurable: true,
+        get() {
+          return this.id === "chat-scroll-container" ? 3200 : 100;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+        configurable: true,
+        get() {
+          return this.id === "chat-scroll-container" ? 400 : 50;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+        configurable: true,
+        get() {
+          return (this as unknown as { __st?: number }).__st ?? 0;
+        },
+        set(v: number) {
+          (this as unknown as { __st?: number }).__st = v;
+          if (this.id === "chat-scroll-container") {
+            lastAssignedScrollTop = v;
+          }
+        },
+      });
+
+      try {
+        conv2Btn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        const scroller2 = root.querySelector<HTMLElement>("#chat-scroll-container")!;
+        expect(scroller2.scrollTop).toBe(3200);
+        expect(lastAssignedScrollTop).toBe(3200);
+
+        // Now start a live turn on conv-2 where scrollHeight grows during thinking deltas (from 3200 -> 3900)
+        let dynamicHeight = 3200;
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+          configurable: true,
+          get() {
+            return this.id === "chat-scroll-container" ? dynamicHeight : 100;
+          },
+        });
+        scroller2.scrollTop = 2800; // pinned at bottom (3200 - 2800 - 400 === 0)
+
+        emit({
+          type: "turn_started",
+          local_id: "conv-2",
+          turn_id: "live-t2",
+          pid: 555,
+        });
+        dynamicHeight = 3600;
+        emit({
+          type: "step_delta",
+          local_id: "conv-2",
+          turn_id: "live-t2",
+          delta: "Line 1\nLine 2\n",
+          step: {
+            step_index: 1,
+            kind: "thinking",
+            status: "active",
+            text: "Line 1\nLine 2\n",
+            tool_name: null,
+            tool_params_json: null,
+            tool_output: null,
+            error_message: null,
+            duration_seconds: null,
+          },
+        });
+
+        // Second thinking delta expands height by +500px while in-place batcher flushes; must stay pinned to bottom!
+        dynamicHeight = 4100;
+        emit({
+          type: "step_delta",
+          local_id: "conv-2",
+          turn_id: "live-t2",
+          delta: "Many more lines of thoughts...",
+          step: {
+            step_index: 1,
+            kind: "thinking",
+            status: "active",
+            text: "Line 1\nLine 2\nMany more lines of thoughts...",
+            tool_name: null,
+            tool_params_json: null,
+            tool_output: null,
+            error_message: null,
+            duration_seconds: null,
+          },
+        });
+
+        const liveScroller = root.querySelector<HTMLElement>("#chat-scroll-container")!;
+        expect(liveScroller.scrollTop).toBe(4100);
+      } finally {
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        if (origDesc) {
+          Object.defineProperty(Element.prototype, "scrollTop", origDesc);
+        } else {
+          delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop;
+        }
+      }
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves multiline composer height across re-renders, focuses textarea when clicking composer box padding, and renders Error card above composer with Copy log left of Retry", async () => {
+    const root = document.createElement("div");
+    const { client, emit } = createMockClient();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: { local_id: "conv-1", turns: [] },
+      restored_prompt: "Deploy build ke server",
+    });
+
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // 1. Clicking empty space inside .rg-composer-box (or .rg-composer-controls gap) focuses #composer-input
+      const settingsTrigger = root.querySelector<HTMLButtonElement>(
+        ".rg-settings-trigger",
+      )!;
+      settingsTrigger.focus();
+      expect(document.activeElement).not.toBe(
+        root.querySelector("#composer-input"),
+      );
+
+      const composerBox = root.querySelector<HTMLElement>(".rg-composer-box")!;
+      composerBox.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(document.activeElement).toBe(
+        root.querySelector("#composer-input"),
+      );
+
+      // 2. Multiline draft keeps its measured height across menu/settings re-renders and resets scrollTop=0 when <=170px
+      const origTaScrollHeight = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "scrollHeight",
+      );
+      Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
+        configurable: true,
+        get() {
+          return this.value.includes("\n") ? 98 : 26;
+        },
+      });
+
+      try {
+        const ta1 = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+        ta1.value = "Baris pertama\nBaris kedua\nBaris ketiga";
+        ta1.scrollTop = 44; // simulate WebKitGTK hidden top lines after 1-row collapse
+        ta1.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(ta1.style.height).toBe("98px");
+        expect(ta1.scrollTop).toBe(0);
+
+        // Open and close mode menu (calls refreshComposerMenusOnly) + full shell re-render via sidebar collapse
+        root
+          .querySelector<HTMLButtonElement>("#composer-mode-trigger")!
+          .click();
+        root
+          .querySelector<HTMLButtonElement>("#composer-mode-trigger")!
+          .click();
+        const taAfterMenu =
+          root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+        expect(taAfterMenu.style.height).toBe("98px");
+
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "b", ctrlKey: true }),
+        );
+        const taAfterShell =
+          root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+        expect(taAfterShell.style.height).toBe("98px");
+      } finally {
+        if (origTaScrollHeight) {
+          Object.defineProperty(
+            HTMLTextAreaElement.prototype,
+            "scrollHeight",
+            origTaScrollHeight,
+          );
+        } else {
+          delete (
+            HTMLTextAreaElement.prototype as unknown as Record<string, unknown>
+          ).scrollHeight;
+        }
+      }
+
+      // 3. Mid-turn AI failure shows Error card directly above .rg-composer-box with ! icon, error log, and [Copy log] [Retry]
+      const taSend = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      taSend.value = "Deploy build ke server";
+      taSend.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      emit({
+        type: "turn_started",
+        local_id: "conv-1",
+        turn_id: "turn-1",
+        pid: 777,
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "turn-1",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "error",
+          text: "",
+          tool_name: "run_command",
+          tool_params_json: JSON.stringify({ CommandLine: "deploy.sh" }),
+          tool_output: "Connecting to production...",
+          error_message: "stream terminated: 503 upstream unavailable",
+          duration_seconds: 1.2,
+        },
+      });
+      emit({
+        type: "turn_finished",
+        local_id: "conv-1",
+        turn_id: "turn-1",
+        status: "ERROR",
+        usage: null,
+        denied_actions: [],
+        error: "agy stream aborted: 503 upstream unavailable",
+      });
+      await Promise.resolve();
+
+      const errorCard = root.querySelector<HTMLElement>(
+        "#composer-slot .rg-composer-error-card",
+      );
+      expect(errorCard).not.toBeNull();
+      expect(root.querySelector("#chat-scroll-container .rg-composer-error-card")).toBeNull();
+      expect(errorCard?.querySelector(".rg-composer-error-icon")).not.toBeNull();
+      expect(errorCard?.textContent).toContain(
+        "agy stream aborted: 503 upstream unavailable",
+      );
+
+      // Verify button order at bottom-right: Copy log on the LEFT, Retry on the RIGHT
+      const actionBtns = Array.from(
+        errorCard!.querySelectorAll<HTMLButtonElement>(
+          ".rg-composer-error-actions button",
+        ),
+      );
+      expect(actionBtns.map((b) => b.getAttribute("data-action"))).toEqual([
+        "copy-error-log",
+        "retry-failed-turn",
+      ]);
+
+      // Clicking Copy log copies the full error log
+      actionBtns[0].click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0][0]).toContain(
+        "agy stream aborted: 503 upstream unavailable",
+      );
+
+      // Clicking Retry clears the error card, cleans up failed turn, and re-sends the prompt
+      vi.mocked(client.sendChatMessage).mockClear();
+      vi.mocked(client.sendChatMessage).mockResolvedValue("turn-retry-2");
+      actionBtns[1].click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        root.querySelector("#composer-slot .rg-composer-error-card"),
+      ).toBeNull();
+      expect(client.sendChatMessage).toHaveBeenCalledWith(
+        "conv-1",
+        "Deploy build ke server",
+      );
+    } finally {
+      unmount();
+    }
+  });
 });

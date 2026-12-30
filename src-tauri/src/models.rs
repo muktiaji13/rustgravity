@@ -393,6 +393,8 @@ pub struct CustomizationSkillItem {
     pub estimated_tokens: usize,
     #[serde(default)]
     pub excluded: bool,
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

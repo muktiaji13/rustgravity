@@ -566,6 +566,29 @@ impl SessionManager {
                                 continue;
                             }
 
+                            if kind == StepKind::AgentResponse
+                                && text_delta.as_deref().map_or(true, str::is_empty)
+                            {
+                                // Tool-calling planner_response updates have no prose; only transition
+                                // an already-created non-empty AgentResponse step rather than inserting ""
+                                if let Some(existing) = in_flight.steps.iter_mut().find(|s| {
+                                    s.step_index == step_index && s.kind == StepKind::AgentResponse
+                                }) {
+                                    existing.status = map_step_status(&state);
+                                    if duration_seconds.is_some() {
+                                        existing.duration_seconds = duration_seconds;
+                                    }
+                                    let snap = existing.clone();
+                                    sink(FrontendStreamEvent::StepDelta {
+                                        local_id: local_id.clone(),
+                                        turn_id,
+                                        step: snap,
+                                        delta: None,
+                                    });
+                                }
+                                continue;
+                            }
+
                             let step_snapshot = upsert_step(
                                 &mut in_flight.steps,
                                 step_index,
@@ -1246,5 +1269,75 @@ fn main() {
             }
         }
         panic!("timed out waiting for TurnFinished");
+    }
+
+    #[tokio::test]
+    async fn test_planner_tool_steps_without_text_do_not_emit_empty_agent_response_steps() {
+        let dir = tempdir().unwrap();
+        let fake_agy = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_planner_tools",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        if line.is_err() { break; }
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"planner_response\",\"thought_delta\":\"Checking files\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_params\":{{\"Path\":\"src/main.ts\"}}}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":3,\"state\":\"DONE\",\"step_type\":\"planner_response\",\"thought_delta\":\"Running cargo test\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":4,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_params\":{{\"CommandLine\":\"cargo test\"}}}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":5,\"state\":\"DONE\",\"step_type\":\"planner_response\",\"text_delta\":\"All checks passed.\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-unified\",\"status\":\"SUCCESS\",\"response\":\"All checks passed.\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(fake_agy.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv = store
+            .create_conversation(
+                None,
+                "Unified Worked Test",
+                "gemini-4-carbon-high",
+                "high",
+                ExecutionMode::Turbo,
+            )
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store.clone(),
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.send_turn(conv.local_id.clone(), "Check and test".into(), None)
+            .await
+            .unwrap();
+        wait_turn_done(&mut rx).await;
+
+        let tr = store.load_transcript(&conv.local_id).unwrap();
+        assert_eq!(tr.turns.len(), 1);
+        let steps = &tr.turns[0].steps;
+        let empty_responses: Vec<_> = steps
+            .iter()
+            .filter(|st| st.kind == StepKind::AgentResponse && st.text.trim().is_empty())
+            .collect();
+        assert!(
+            empty_responses.is_empty(),
+            "tool-only planner steps must not create empty AgentResponse steps, got: {steps:?}"
+        );
+        let non_empty_responses: Vec<_> = steps
+            .iter()
+            .filter(|st| st.kind == StepKind::AgentResponse)
+            .collect();
+        assert_eq!(non_empty_responses.len(), 1);
+        assert_eq!(non_empty_responses[0].text, "All checks passed.");
     }
 }

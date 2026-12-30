@@ -60,6 +60,11 @@ export const ICONS = {
     `<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>`,
     14,
   ),
+  skillBadge: `<svg class="rg-icon rg-skill-badge-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3.5"/><path d="m9.5 9.5-2.5 2.5 2.5 2.5"/><path d="m14.5 9.5 2.5 2.5-2.5 2.5"/></svg>`,
+  alertCircle: svg(
+    `<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>`,
+    16,
+  ),
   chevronRight: svg(`<path d="m9 18 6-6-6-6"/>`, 12),
   chevronDown: svg(`<path d="m6 9 6 6 6-6"/>`, 12),
   key: svg(

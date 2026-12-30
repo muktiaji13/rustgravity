@@ -26,6 +26,10 @@ import {
 import { renderQrCodeSvg } from "./ui/qr";
 import { resolveRemoteControlUrl } from "./ui/settings_modal";
 import { THEME_PRESETS } from "./ui/theme_audio";
+import {
+  normalizeSlashLinksForCli,
+  serializeTextWithSlashLinks,
+} from "./slash_tokens";
 
 describe("renderSafeMarkdown", () => {
   it("test_sanitizes_xss_payloads_while_preserving_fenced_code", () => {
@@ -233,5 +237,47 @@ describe("Token Analytics parser and theme presets", () => {
     expect(svg).toContain('width="204"');
     expect(svg).toContain('class="rg-qr-svg-large"');
     expect(svg).toContain("<path fill=\"#0b0c0f\"");
+  });
+});
+
+describe("Antigravity slashCommand link serializer & normalizer", () => {
+  it("serializes known skills as [skill](slashCommand;skill) and slash commands as [/cmd](slashCommand;cmd) without touching file paths", () => {
+    const customizations = {
+      rules_tokens: 0,
+      skills_tokens: 100,
+      mcp_tokens: 0,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      skills: [
+        {
+          name: "brainstorming",
+          description: "Explore user intent and design before coding.",
+          scope: "Global",
+          estimated_tokens: 80,
+          path: "/home/mukti/.gemini/config/skills/brainstorming/SKILL.md",
+        },
+        {
+          name: "modv2",
+          description: "MLBB Full Conversion Mod Pipeline.",
+          scope: "Global",
+          estimated_tokens: 120,
+          path: "/home/mukti/.gemini/config/skills/mod/SKILL.md",
+        },
+      ],
+    };
+
+    const copied = serializeTextWithSlashLinks(
+      "/brainstorming /goal /compact cek /home/mukti/Projects/RustGravity/src/main.ts sama [modv2](slashCommand;modv2)",
+      customizations,
+    );
+    expect(copied).toBe(
+      "[brainstorming](slashCommand;brainstorming) [/goal](slashCommand;goal) [/compact](slashCommand;compact) cek /home/mukti/Projects/RustGravity/src/main.ts sama [modv2](slashCommand;modv2)",
+    );
+
+    const cliPrompt = normalizeSlashLinksForCli(copied);
+    expect(cliPrompt).toBe(
+      "/brainstorming /goal /compact cek /home/mukti/Projects/RustGravity/src/main.ts sama /modv2",
+    );
   });
 });

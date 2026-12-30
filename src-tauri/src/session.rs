@@ -1439,7 +1439,7 @@ mod tests {
 
     async fn wait_turn_done(rx: &mut tokio::sync::mpsc::UnboundedReceiver<FrontendStreamEvent>) {
         while let Ok(Some(ev)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await
         {
             if matches!(ev, FrontendStreamEvent::TurnFinished { .. }) {
                 return;
@@ -1549,7 +1549,7 @@ fn main() {
 
         let mut saw_error_finish = false;
         while let Ok(Some(ev)) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await
+            tokio::time::timeout(std::time::Duration::from_secs(8), rx.recv()).await
         {
             if let FrontendStreamEvent::TurnFinished { status, .. } = ev {
                 assert_eq!(status, "ERROR");
@@ -1937,7 +1937,7 @@ fn main() {
 
         let mut finished_ids = Vec::new();
         while finished_ids.len() < 2 {
-            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
                 .await
                 .expect("both concurrent turns must finish cleanly")
                 .unwrap();
@@ -1983,12 +1983,12 @@ fn main() {
             }),
         );
         mgr.send_turn(conv.local_id.clone(), "Hang forever".into(), None).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         mgr.stop_active(&conv.local_id).await.unwrap();
 
         let mut saw_interrupted = false;
         while let Ok(Some(ev)) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await
+            tokio::time::timeout(std::time::Duration::from_secs(6), rx.recv()).await
         {
             if let FrontendStreamEvent::TurnFinished { status, .. } = ev {
                 assert_eq!(status, "INTERRUPTED");

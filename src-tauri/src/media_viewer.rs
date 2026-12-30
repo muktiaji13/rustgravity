@@ -562,11 +562,20 @@ mod tests {
         assert_eq!(img_res.mime_type, "image/png");
         let img_url = img_res.media_url.expect("media URL generated");
         let img_tok = img_url.rsplit('/').next().unwrap();
-        assert_eq!(reg.resolve(img_tok).as_deref(), Some(png.as_path()));
+        // Compare canonical paths because Windows tempdir uses 8.3 short names while MediaRegistry canonicalizes (\\?\...)
+        assert_eq!(reg.resolve(img_tok), std::fs::canonicalize(&png).ok());
 
         let vid_res = open_local_path_viewer(&reg, Some(dir.path()), "clip.webm").unwrap();
         assert_eq!(vid_res.kind, "video");
         assert_eq!(vid_res.mime_type, "video/webm");
+        let vid_tok = vid_res
+            .media_url
+            .expect("video URL generated")
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string();
+        assert_eq!(reg.resolve(&vid_tok), std::fs::canonicalize(&webm).ok());
 
         let (status, mime, chunk, range_meta) =
             serve_media_slice(&webm, Some("bytes=10-19")).unwrap();
@@ -589,7 +598,9 @@ mod tests {
         )
         .unwrap();
         assert!(saved.path.ends_with(".png"));
-        assert!(Path::new(&saved.path).starts_with(dir.path()));
+        assert!(std::fs::canonicalize(&saved.path)
+            .unwrap()
+            .starts_with(std::fs::canonicalize(dir.path()).unwrap()));
         assert!(saved.media_url.contains("/asset/"));
 
         assert!(save_composer_image_attachment(

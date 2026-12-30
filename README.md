@@ -14,7 +14,7 @@
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.7**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Footprint**](#runtime--memory-footprint) · [**Architecture**](#system-architecture) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
+[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.8**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Footprint**](#runtime--memory-footprint) · [**Architecture**](#system-architecture) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
 
 <br/>
 
@@ -104,16 +104,16 @@ RustGravity/
 
 ## Download & Install
 
-Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.2.7`**):
+Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.2.8`**):
 
 | Platform | Format | Package | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.7_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/RustGravity_0.2.7_amd64.deb) | ~6.1 MB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.7_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/RustGravity_0.2.7_amd64.AppImage) | ~84.5 MB |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.7-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/rustgravity-0.2.7-linux-x86_64.tar.gz) | ~6.1 MB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.2.7_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/RustGravity_0.2.7_x64-setup.exe) | ~3.8 MB |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.7_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/RustGravity_0.2.7_x64_en-US.msi) | ~5.5 MB |
-| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.7/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.8_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_amd64.deb) | ~6.1 MB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.8_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_amd64.AppImage) | ~84.5 MB |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.8-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/rustgravity-0.2.8-linux-x86_64.tar.gz) | ~6.1 MB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.2.8_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_x64-setup.exe) | ~3.8 MB |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.8_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_x64_en-US.msi) | ~5.5 MB |
+| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/SHA256SUMS.txt) | < 1 KB |
 
 ### Prerequisites
 
@@ -129,12 +129,12 @@ Prebuilt cross-platform packages are published under [GitHub Releases](https://g
 
 ```bash
 # Ubuntu / Debian
-sudo apt install ./RustGravity_0.2.7_amd64.deb
+sudo apt install ./RustGravity_0.2.8_amd64.deb
 rustgravity
 
 # AppImage
-chmod +x RustGravity_0.2.7_amd64.AppImage
-./RustGravity_0.2.7_amd64.AppImage
+chmod +x RustGravity_0.2.8_amd64.AppImage
+./RustGravity_0.2.8_amd64.AppImage
 ```
 
 ---

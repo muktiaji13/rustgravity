@@ -2,10 +2,12 @@ pub mod agy_cli;
 pub mod antigravity_sync;
 pub mod commands;
 pub mod linux_env;
+pub mod media_viewer;
 pub mod models;
 pub mod protocol;
 pub mod session;
 pub mod storage;
+pub mod web_preview;
 pub mod workspace;
 
 #[cfg(test)]
@@ -42,16 +44,118 @@ pub(crate) mod test_support {
 }
 
 use commands::AppContext;
+use media_viewer::{serve_media_head, serve_media_slice, MediaRegistry};
 use session::SessionManager;
 use std::sync::Arc;
 use storage::{resolve_default_data_dir, Storage};
-use tauri::{Emitter, Manager};
+use tauri::{
+    http::{Method, StatusCode},
+    Emitter, Manager,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("rgmedia", |ctx, request, responder| {
+            let media_registry = ctx.app_handle().state::<AppContext>().media.clone();
+            let path_part = request.uri().path().to_string();
+            let is_head = request.method() == Method::HEAD;
+            let range_hdr = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+
+            tauri::async_runtime::spawn_blocking(move || {
+                let token = path_part.trim_start_matches('/').strip_prefix("asset/").unwrap_or("");
+                let Some(file_path) = media_registry.resolve(token) else {
+                    let resp = tauri::http::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .header("Content-Type", "text/plain; charset=utf-8")
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Cache-Control", "no-store")
+                        .body(b"Media asset not found or unauthorized".to_vec())
+                        .unwrap();
+                    responder.respond(resp);
+                    return;
+                };
+                if is_head {
+                    match serve_media_head(&file_path) {
+                        Ok((mime, total_len)) => {
+                            let resp = tauri::http::Response::builder()
+                                .status(StatusCode::OK)
+                                .header("Content-Type", mime)
+                                .header("Accept-Ranges", "bytes")
+                                .header("Content-Length", total_len.to_string())
+                                .header("X-Content-Type-Options", "nosniff")
+                                .header("Cache-Control", "no-store")
+                                .body(Vec::new())
+                                .unwrap();
+                            responder.respond(resp);
+                        }
+                        Err(err) => {
+                            let resp = tauri::http::Response::builder()
+                                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                                .header("Content-Type", "text/plain; charset=utf-8")
+                                .header("X-Content-Type-Options", "nosniff")
+                                .body(err.into_bytes())
+                                .unwrap();
+                            responder.respond(resp);
+                        }
+                    }
+                    return;
+                }
+                match serve_media_slice(&file_path, range_hdr.as_deref()) {
+                    Ok((416, _, _, Some((_, _, total)))) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                            .header("Content-Range", format!("bytes */{total}"))
+                            .header("Accept-Ranges", "bytes")
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("Cache-Control", "no-store")
+                            .body(Vec::new())
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                    Ok((status, mime, data, Some((start, end, total)))) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(status)
+                            .header("Content-Type", mime)
+                            .header("Accept-Ranges", "bytes")
+                            .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                            .header("Content-Length", data.len().to_string())
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("Cache-Control", "no-store")
+                            .body(data)
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                    Ok((status, mime, data, None)) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(status)
+                            .header("Content-Type", mime)
+                            .header("Accept-Ranges", "bytes")
+                            .header("Content-Length", data.len().to_string())
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("Cache-Control", "no-store")
+                            .body(data)
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                    Err(err) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .header("Content-Type", "text/plain; charset=utf-8")
+                            .header("X-Content-Type-Options", "nosniff")
+                            .body(err.into_bytes())
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                }
+            });
+        })
         .setup(|app| {
             let data_root = resolve_default_data_dir();
             let storage = Arc::new(
@@ -70,6 +174,7 @@ pub fn run() {
                 sessions,
                 login: agy_cli::AgyLoginManager::new(),
                 sleep_inhibitor: agy_cli::SleepInhibitorManager::new(),
+                media: Arc::new(MediaRegistry::new()),
             });
             Ok(())
         })
@@ -108,11 +213,29 @@ pub fn run() {
             commands::get_token_analytics_cmd,
             commands::get_customizations_cmd,
             commands::toggle_agy_plugin_cmd,
+            commands::manage_agy_plugin_cmd,
+            commands::manage_agy_mcp_cmd,
+            commands::import_user_skill_cmd,
+            commands::create_user_skill_cmd,
+            commands::remove_user_skill_cmd,
+            commands::check_antigravity_updates_cmd,
+            commands::run_antigravity_cli_update_cmd,
+            commands::git_file_action_cmd,
+            commands::export_markdown_file_cmd,
+            commands::fork_conversation_cmd,
+            commands::update_conversation_extra_cmd,
             commands::clear_local_caches_cmd,
             commands::get_conversation_overview_cmd,
             commands::read_conversation_brain_item_cmd,
             commands::read_project_file_cmd,
             commands::read_skill_preview_cmd,
+            commands::open_local_path_viewer_cmd,
+            commands::open_local_path_externally_cmd,
+            commands::save_composer_image_cmd,
+            commands::open_web_preview_cmd,
+            commands::update_web_preview_bounds_cmd,
+            commands::set_web_preview_visible_cmd,
+            commands::web_preview_control_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustGravity application")

@@ -1,9 +1,13 @@
 use crate::agy_cli::{configure_no_window, locate_agy_binary, strip_ansi_and_spinners};
+use crate::antigravity_sync::{discover_gemini_dirs, lookup_agy_summary_title};
 use crate::models::{
     ExecutionMode, FrontendStreamEvent, StepKind, StepRecord, StepStatus, TurnRecord,
 };
-use crate::protocol::{build_session_args, format_user_turn_ndjson, parse_agy_line, ParsedAgyEvent};
+use crate::protocol::{
+    build_session_args_with_context, format_user_turn_ndjson, parse_agy_line, ParsedAgyEvent,
+};
 use crate::storage::{now_ms, Storage};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +19,10 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_IDLE_SESSIONS: usize = 2;
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
+const STALL_WARN_SECS: u64 = 45;
+const STALL_FLAG_SECS: u64 = 60;
 
 pub type EventSink = Arc<dyn Fn(FrontendStreamEvent) + Send + Sync>;
 
@@ -27,6 +35,8 @@ struct SessionKey {
     sandbox: bool,
     remote_control: bool,
     cwd: PathBuf,
+    additional_dirs: Vec<String>,
+    agent: Option<String>,
 }
 
 struct InFlightTurn {
@@ -37,7 +47,8 @@ struct InFlightTurn {
 struct WarmProcess {
     key: SessionKey,
     pid: u32,
-    stdin: Option<ChildStdin>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    has_stdin: Arc<AtomicBool>,
     child: Arc<Mutex<Child>>,
     active_turn: Arc<Mutex<Option<InFlightTurn>>>,
     last_activity: Arc<StdMutex<Instant>>,
@@ -49,7 +60,9 @@ struct WarmProcess {
 pub struct SessionManager {
     storage: Arc<Storage>,
     sink: EventSink,
-    warm: Arc<Mutex<Option<WarmProcess>>>,
+    sessions: Arc<Mutex<HashMap<String, WarmProcess>>>,
+    conv_locks: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
+    current_turn_ids: Arc<StdMutex<HashMap<String, String>>>,
 }
 
 fn derive_auto_title(prompt: &str) -> String {
@@ -73,6 +86,32 @@ fn derive_auto_title(prompt: &str) -> String {
     }
 }
 
+fn clean_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let stripped = first_line
+        .trim_start_matches('#')
+        .trim()
+        .trim_start_matches("Title:")
+        .trim_start_matches("title:")
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim()
+        .trim_end_matches('.')
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let out: String = stripped.chars().take(64).collect();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 fn map_step_status(state: &str) -> StepStatus {
     match state.to_ascii_uppercase().as_str() {
         "DONE" | "COMPLETED" | "SUCCESS" => StepStatus::Done,
@@ -81,19 +120,253 @@ fn map_step_status(state: &str) -> StepStatus {
     }
 }
 
+fn kill_process_tree(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{pid}");
+        let _ = std::process::Command::new("kill")
+            .args(["-s", "KILL", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn finalize_abandoned_turn(
+    storage: &Storage,
+    sink: &EventSink,
+    local_id: &str,
+    mut unfinished: InFlightTurn,
+    was_cancelled: bool,
+    err_msg: Option<String>,
+    current_turn_ids: Option<&StdMutex<HashMap<String, String>>>,
+) {
+    for s in &mut unfinished.steps {
+        if s.status == StepStatus::Active {
+            s.status = if was_cancelled {
+                StepStatus::Done
+            } else {
+                StepStatus::Error
+            };
+        }
+    }
+    let final_error = if was_cancelled {
+        Some("Generation stopped by user.".to_string())
+    } else {
+        Some(
+            err_msg
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| "agy process exited unexpectedly".to_string()),
+        )
+    };
+    let final_status = if was_cancelled {
+        "INTERRUPTED".to_string()
+    } else {
+        "ERROR".to_string()
+    };
+
+    if !was_cancelled && unfinished.steps.is_empty() {
+        if let Ok(mut tr) = storage.load_transcript(local_id) {
+            let before = tr.turns.len();
+            tr.turns.retain(|t| t.turn_id != unfinished.turn_id);
+            if tr.turns.len() != before {
+                let _ = storage.save_transcript(&tr);
+            }
+        }
+        let should_clear = current_turn_ids
+            .and_then(|m| m.lock().ok())
+            .map(|mut map| {
+                let is_cur = map.get(local_id).map(|id| id == &unfinished.turn_id).unwrap_or(true);
+                if is_cur {
+                    map.remove(local_id);
+                }
+                is_cur
+            })
+            .unwrap_or(true);
+        if should_clear {
+            if let Ok(Some(mut meta)) = storage.get_conversation(local_id) {
+                if meta.is_running {
+                    meta.is_running = false;
+                    meta.updated_at_ms = now_ms();
+                    let _ = storage.update_conversation(meta);
+                }
+            }
+        }
+    } else {
+        persist_finished_turn(
+            storage,
+            local_id,
+            &unfinished.turn_id,
+            unfinished.steps,
+            None,
+            Vec::new(),
+            None,
+            current_turn_ids,
+        );
+    }
+
+    sink(FrontendStreamEvent::TurnFinished {
+        local_id: local_id.to_string(),
+        turn_id: unfinished.turn_id,
+        status: final_status,
+        usage: None,
+        denied_actions: Vec::new(),
+        error: final_error,
+    });
+}
+
+async fn resolve_ai_conversation_title(
+    storage: Arc<Storage>,
+    sink: EventSink,
+    local_id: String,
+    agy_bin: PathBuf,
+    agy_conv_id: Option<String>,
+    user_prompt: String,
+) {
+    let Ok(Some(meta_now)) = storage.get_conversation(&local_id) else {
+        return;
+    };
+    if meta_now.title_source != "provisional" {
+        return;
+    }
+
+    let agy_id_lookup = agy_conv_id.or(meta_now.agy_conversation_id);
+    if let Some(ref cid) = agy_id_lookup {
+        let cid_owned = cid.clone();
+        if let Ok(Some(db_title)) = tokio::task::spawn_blocking(move || {
+            let dirs = discover_gemini_dirs();
+            lookup_agy_summary_title(&dirs, &cid_owned)
+        })
+        .await
+        {
+            apply_ai_title(&storage, &sink, &local_id, db_title);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let cid_retry = cid.clone();
+        if let Ok(Some(db_title)) = tokio::task::spawn_blocking(move || {
+            let dirs = discover_gemini_dirs();
+            lookup_agy_summary_title(&dirs, &cid_retry)
+        })
+        .await
+        {
+            apply_ai_title(&storage, &sink, &local_id, db_title);
+            return;
+        }
+    }
+
+    // Re-check before invoking fallback CLI in case user renamed while waiting
+    let Ok(Some(meta_recheck)) = storage.get_conversation(&local_id) else {
+        return;
+    };
+    if meta_recheck.title_source != "provisional" {
+        return;
+    }
+
+    // Never spawn external `-p` on mock test binaries unless explicitly named for title tests
+    let bin_name = agy_bin
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if bin_name.contains("fake_agy") {
+        return;
+    }
+
+    let snippet: String = user_prompt.trim().chars().take(400).collect();
+    let prompt_arg = format!(
+        "Generate a concise 3 to 6 word title (plain text only, no quotes, no trailing period) summarizing this user request:\n{}",
+        snippet
+    );
+    let mut cmd = Command::new(&agy_bin);
+    cmd.args([
+        "-p",
+        &prompt_arg,
+        "--no-server",
+        "--disable-slash-commands",
+        "--model",
+        "gemini-4-hydrogen-low",
+        "--output-format",
+        "text",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let raw_out = String::from_utf8_lossy(&output.stdout);
+    let cleaned = strip_ansi_and_spinners(&raw_out);
+    if let Some(title) = clean_generated_title(&cleaned) {
+        apply_ai_title(&storage, &sink, &local_id, title);
+    }
+}
+
+fn apply_ai_title(storage: &Storage, sink: &EventSink, local_id: &str, new_title: String) {
+    let Ok(Some(mut meta)) = storage.get_conversation(local_id) else {
+        return;
+    };
+    if meta.title_source == "user" || new_title.trim().is_empty() {
+        return;
+    }
+    meta.title = new_title;
+    meta.title_source = "ai".to_string();
+    if let Ok(updated) = storage.update_conversation(meta) {
+        sink(FrontendStreamEvent::ConversationUpdated {
+            conversation: updated,
+        });
+    }
+}
+
 impl SessionManager {
     pub fn new(storage: Arc<Storage>, sink: EventSink) -> Self {
         Self {
             storage,
             sink,
-            warm: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            conv_locks: Arc::new(StdMutex::new(HashMap::new())),
+            current_turn_ids: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
+    pub fn forget_conversation(&self, local_id: &str) {
+        if let Ok(mut map) = self.conv_locks.lock() {
+            map.remove(local_id);
+        }
+        if let Ok(mut tids) = self.current_turn_ids.lock() {
+            tids.remove(local_id);
+        }
+    }
+
+    fn conv_lock(&self, local_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.conv_locks.lock().expect("conv_locks mutex poisoned");
+        map.entry(local_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     pub async fn active_pid(&self, local_id: &str) -> Option<u32> {
-        let guard = self.warm.lock().await;
-        let wp = guard.as_ref()?;
-        if wp.key.local_id == local_id && wp.alive.load(Ordering::SeqCst) {
+        let guard = self.sessions.lock().await;
+        let wp = guard.get(local_id)?;
+        if wp.alive.load(Ordering::SeqCst) {
             Some(wp.pid)
         } else {
             None
@@ -102,56 +375,150 @@ impl SessionManager {
 
     pub async fn active_turn_id(&self, local_id: &str) -> Option<String> {
         let active_arc = {
-            let guard = self.warm.lock().await;
-            let wp = guard.as_ref()?;
-            if wp.key.local_id == local_id {
-                wp.active_turn.clone()
-            } else {
-                return None;
-            }
+            let guard = self.sessions.lock().await;
+            guard.get(local_id)?.active_turn.clone()
         };
         let guard = active_arc.lock().await;
         guard.as_ref().map(|t| t.turn_id.clone())
     }
 
+    pub async fn active_turn_snapshot(&self, local_id: &str) -> Option<(String, Vec<StepRecord>)> {
+        let active_arc = {
+            let guard = self.sessions.lock().await;
+            guard.get(local_id)?.active_turn.clone()
+        };
+        let guard = active_arc.lock().await;
+        guard
+            .as_ref()
+            .map(|t| (t.turn_id.clone(), t.steps.clone()))
+    }
+
     pub async fn stop_active(&self, local_id: &str) -> Result<(), String> {
+        let conv_mutex = self.conv_lock(local_id);
+        let _conv_guard = conv_mutex.lock().await;
         let maybe_proc = {
-            let mut guard = self.warm.lock().await;
-            if guard
-                .as_ref()
-                .map(|w| w.key.local_id == local_id)
-                .unwrap_or(false)
-            {
-                guard.take()
-            } else {
-                None
-            }
+            let mut guard = self.sessions.lock().await;
+            guard.remove(local_id)
         };
 
         if let Some(wp) = maybe_proc {
-            Self::terminate_warm(wp, true).await;
+            Self::terminate_warm(
+                wp,
+                true,
+                &self.sink,
+                &self.storage,
+                Some(&self.current_turn_ids),
+            )
+            .await;
+            return Ok(());
+        }
+
+        if let Ok(Some(mut meta)) = self.storage.get_conversation(local_id) {
+            if meta.is_running {
+                meta.is_running = false;
+                meta.updated_at_ms = now_ms();
+                if let Ok(updated) = self.storage.update_conversation(meta) {
+                    (self.sink)(FrontendStreamEvent::ConversationUpdated {
+                        conversation: updated,
+                    });
+                }
+            }
         }
         Ok(())
     }
 
     pub async fn shutdown_all(&self) {
-        let maybe_proc = {
-            let mut guard = self.warm.lock().await;
-            guard.take()
+        let drained: Vec<WarmProcess> = {
+            let mut guard = self.sessions.lock().await;
+            guard.drain().map(|(_, wp)| wp).collect()
         };
-        if let Some(wp) = maybe_proc {
-            Self::terminate_warm(wp, true).await;
+        for wp in drained {
+            Self::terminate_warm(
+                wp,
+                true,
+                &self.sink,
+                &self.storage,
+                Some(&self.current_turn_ids),
+            )
+            .await;
         }
     }
 
-    async fn terminate_warm(mut wp: WarmProcess, mark_cancelled: bool) {
+    async fn terminate_warm(
+        wp: WarmProcess,
+        mark_cancelled: bool,
+        sink: &EventSink,
+        storage: &Storage,
+        current_turn_ids: Option<&StdMutex<HashMap<String, String>>>,
+    ) {
         if mark_cancelled {
             wp.cancelled.store(true, Ordering::SeqCst);
         }
-        wp.alive.store(false, Ordering::SeqCst);
-        drop(wp.stdin.take());
-        let mut child = wp.child.lock().await;
-        let _ = child.kill().await;
+        let was_alive = wp.alive.swap(false, Ordering::SeqCst);
+        wp.has_stdin.store(false, Ordering::SeqCst);
+        drop(wp.stdin.lock().await.take());
+        if was_alive {
+            let pid = wp.pid;
+            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+            let mut child = wp.child.lock().await;
+            let _ = child.kill().await;
+        }
+        if let Some(unfinished) = wp.active_turn.lock().await.take() {
+            finalize_abandoned_turn(
+                storage,
+                sink,
+                &wp.key.local_id,
+                unfinished,
+                mark_cancelled,
+                None,
+                current_turn_ids,
+            );
+        }
+    }
+
+    async fn evict_excess_idle_sessions(&self, keep_local_id: &str) {
+        let mut to_evict = Vec::new();
+        {
+            let mut guard = self.sessions.lock().await;
+            let mut idle_candidates: Vec<(String, Instant)> = Vec::new();
+            for (cid, wp) in guard.iter() {
+                if cid == keep_local_id {
+                    continue;
+                }
+                let is_idle = wp
+                    .active_turn
+                    .try_lock()
+                    .map(|g| g.is_none())
+                    .unwrap_or(false);
+                if is_idle {
+                    let ts = wp
+                        .last_activity
+                        .lock()
+                        .map(|t| *t)
+                        .unwrap_or_else(|_| Instant::now());
+                    idle_candidates.push((cid.clone(), ts));
+                }
+            }
+            if idle_candidates.len() >= MAX_IDLE_SESSIONS {
+                idle_candidates.sort_by_key(|(_, ts)| *ts);
+                let remove_count = idle_candidates.len() + 1 - MAX_IDLE_SESSIONS;
+                for (cid, _) in idle_candidates.into_iter().take(remove_count) {
+                    if let Some(wp) = guard.remove(&cid) {
+                        to_evict.push(wp);
+                    }
+                }
+            }
+        }
+        for wp in to_evict {
+            Self::terminate_warm(
+                wp,
+                true,
+                &self.sink,
+                &self.storage,
+                Some(&self.current_turn_ids),
+            )
+            .await;
+        }
     }
 
     fn resolve_session_cwd(&self, project_id: Option<&str>) -> Result<PathBuf, String> {
@@ -195,28 +562,54 @@ impl SessionManager {
             sandbox: settings.sandbox_enabled,
             remote_control: settings.remote_control_on_session,
             cwd,
+            additional_dirs: conv.additional_dirs.clone(),
+            agent: conv.agent.clone(),
         };
         Ok((agy_bin, conv, desired_key))
     }
 
     pub async fn prewarm(&self, local_id: String) -> Result<(), String> {
+        let conv_mutex = self.conv_lock(&local_id);
+        let _conv_guard = conv_mutex.lock().await;
         let Ok((agy_bin, conv, desired_key)) = self.prepare_session_target(&local_id, None) else {
             return Ok(());
         };
 
-        let mut guard = self.warm.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            if existing.alive.load(Ordering::SeqCst)
-                && existing.stdin.is_some()
-                && (existing.key == desired_key || existing.active_turn.lock().await.is_some())
-            {
-                return Ok(());
+        let existing_old = {
+            let mut guard = self.sessions.lock().await;
+            if let Some(existing) = guard.get(&local_id) {
+                let busy = existing
+                    .active_turn
+                    .try_lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(true);
+                if existing.alive.load(Ordering::SeqCst)
+                    && existing.has_stdin.load(Ordering::SeqCst)
+                    && (existing.key == desired_key || busy)
+                {
+                    if let Ok(mut last) = existing.last_activity.lock() {
+                        *last = Instant::now();
+                    }
+                    return Ok(());
+                }
+                guard.remove(&local_id)
+            } else {
+                None
             }
-        }
-        if let Some(old) = guard.take() {
-            Self::terminate_warm(old, true).await;
+        };
+        if let Some(old) = existing_old {
+            Self::terminate_warm(
+                old,
+                true,
+                &self.sink,
+                &self.storage,
+                Some(&self.current_turn_ids),
+            )
+            .await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        self.evict_excess_idle_sessions(&local_id).await;
+
         let fresh_agy_conv_id = self
             .storage
             .get_conversation(&local_id)?
@@ -233,7 +626,7 @@ impl SessionManager {
         let wp = self
             .spawn_warm_process(&agy_bin, desired_key, fresh_agy_conv_id.as_deref())
             .await?;
-        *guard = Some(wp);
+        self.sessions.lock().await.insert(local_id, wp);
         Ok(())
     }
 
@@ -248,52 +641,67 @@ impl SessionManager {
             return Err("Prompt cannot be empty".to_string());
         }
 
+        let conv_mutex = self.conv_lock(&local_id);
+        let _conv_guard = conv_mutex.lock().await;
         let settings = self.storage.load_settings()?;
         let (agy_bin, mut conv, desired_key) =
             self.prepare_session_target(&local_id, mode_override)?;
 
-        // Acquire warm lock BEFORE mutating transcript so busy rejections never leave orphan turns
-        let mut guard = self.warm.lock().await;
-
-        let need_spawn = match guard.as_ref() {
-            Some(existing) => {
-                !existing.alive.load(Ordering::SeqCst)
-                    || existing.key != desired_key
-                    || existing.stdin.is_none()
-            }
-            None => true,
-        };
-
-        if !need_spawn {
-            let is_busy = match guard.as_ref() {
-                Some(existing) => existing.active_turn.lock().await.is_some(),
-                None => false,
-            };
-            if is_busy {
-                if settings.queue_mode == crate::models::QueueMode::Immediate {
-                    if let Some(old) = guard.take() {
-                        Self::terminate_warm(old, true).await;
-                    }
-                    // Yield briefly so reader task finalizes Turn 1 into transcript first
-                    tokio::time::sleep(Duration::from_millis(35)).await;
-                    // Refresh conv in case agy_conversation_id was bound during Turn 1
-                    if let Some(fresh_conv) = self.storage.get_conversation(&local_id)? {
-                        conv = fresh_conv;
-                    }
-                } else {
-                    return Err("A turn is already in progress for this conversation".to_string());
-                }
-            }
-        } else if let Some(old) = guard.take() {
-            Self::terminate_warm(old, true).await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            if let Some(fresh_conv) = self.storage.get_conversation(&local_id)? {
-                conv = fresh_conv;
-            }
+        enum SlotAction {
+            Reuse,
+            BusyImmediate,
+            ReplaceOld,
+            SpawnNew,
         }
 
+        let action = {
+            let guard = self.sessions.lock().await;
+            match guard.get(&local_id) {
+                Some(existing)
+                    if existing.alive.load(Ordering::SeqCst)
+                        && existing.key == desired_key
+                        && existing.has_stdin.load(Ordering::SeqCst) =>
+                {
+                    let is_busy = existing.active_turn.lock().await.is_some();
+                    if is_busy {
+                        if settings.queue_mode == crate::models::QueueMode::Immediate {
+                            SlotAction::BusyImmediate
+                        } else {
+                            return Err("A turn is already in progress for this conversation".to_string());
+                        }
+                    } else {
+                        SlotAction::Reuse
+                    }
+                }
+                Some(_) => SlotAction::ReplaceOld,
+                None => SlotAction::SpawnNew,
+            }
+        };
+
         let mut imported_from_ide = false;
-        if guard.is_none() {
+        if !matches!(action, SlotAction::Reuse) {
+            let old = self.sessions.lock().await.remove(&local_id);
+            if let Some(old_wp) = old {
+                Self::terminate_warm(
+                    old_wp,
+                    true,
+                    &self.sink,
+                    &self.storage,
+                    Some(&self.current_turn_ids),
+                )
+                .await;
+                let delay = if matches!(action, SlotAction::BusyImmediate) {
+                    35
+                } else {
+                    20
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if let Some(fresh_conv) = self.storage.get_conversation(&local_id)? {
+                    conv = fresh_conv;
+                }
+            }
+            self.evict_excess_idle_sessions(&local_id).await;
+
             if let Some(ref agy_id) = conv.agy_conversation_id {
                 let id_owned = agy_id.clone();
                 if let Ok(Ok(did_import)) = tokio::task::spawn_blocking(move || {
@@ -306,31 +714,34 @@ impl SessionManager {
                 }
             }
             let wp = self
-                .spawn_warm_process(&agy_bin, desired_key, conv.agy_conversation_id.as_deref())
+                .spawn_warm_process(&agy_bin, desired_key.clone(), conv.agy_conversation_id.as_deref())
                 .await?;
-            *guard = Some(wp);
+            self.sessions.lock().await.insert(local_id.clone(), wp);
         }
 
         let turn_id = Uuid::new_v4().to_string();
         let ts = now_ms();
+        if let Ok(mut tids) = self.current_turn_ids.lock() {
+            tids.insert(local_id.clone(), turn_id.clone());
+        }
 
-        // Update title on first prompt & record turn now that warm process is ready
+        // Update title provisionally on first prompt & record turn now that warm process is ready
         let mut transcript = self.storage.load_transcript(&local_id)?;
         if imported_from_ide {
             transcript.turns.retain(|t| !t.steps.is_empty());
         }
-        let mut title_changed = false;
-        if transcript.turns.is_empty() && conv.title == "New Conversation" {
+        if transcript.turns.is_empty()
+            && (conv.title == "New Conversation" || conv.title_source == "new")
+        {
             conv.title = derive_auto_title(trimmed_prompt);
-            title_changed = true;
+            conv.title_source = "provisional".to_string();
         }
+        conv.is_running = true;
         conv.updated_at_ms = ts;
         conv = self.storage.update_conversation(conv)?;
-        if title_changed {
-            (self.sink)(FrontendStreamEvent::ConversationUpdated {
-                conversation: conv.clone(),
-            });
-        }
+        (self.sink)(FrontendStreamEvent::ConversationUpdated {
+            conversation: conv.clone(),
+        });
 
         transcript.turns.push(TurnRecord {
             turn_id: turn_id.clone(),
@@ -342,19 +753,38 @@ impl SessionManager {
         });
         self.storage.save_transcript(&transcript)?;
 
-        let wp = guard.as_mut().expect("warm process initialized");
-        {
-            let mut active = wp.active_turn.lock().await;
-            *active = Some(InFlightTurn {
-                turn_id: turn_id.clone(),
-                steps: Vec::new(),
-            });
-        }
-        if let Ok(mut last) = wp.last_activity.lock() {
-            *last = Instant::now();
-        }
+        // Ensure warm slot exists (if watchdog evicted an idle slot during I/O, respawn cleanly)
+        let (stdin_arc, pid) = {
+            let need_respawn = {
+                let guard = self.sessions.lock().await;
+                guard
+                    .get(&local_id)
+                    .map(|wp| !wp.alive.load(Ordering::SeqCst) || !wp.has_stdin.load(Ordering::SeqCst))
+                    .unwrap_or(true)
+            };
+            if need_respawn {
+                let wp = self
+                    .spawn_warm_process(&agy_bin, desired_key, conv.agy_conversation_id.as_deref())
+                    .await?;
+                self.sessions.lock().await.insert(local_id.clone(), wp);
+            }
+            let guard = self.sessions.lock().await;
+            let wp = guard
+                .get(&local_id)
+                .ok_or_else(|| "Warm session unavailable after spawn".to_string())?;
+            {
+                let mut active = wp.active_turn.lock().await;
+                *active = Some(InFlightTurn {
+                    turn_id: turn_id.clone(),
+                    steps: Vec::new(),
+                });
+            }
+            if let Ok(mut last) = wp.last_activity.lock() {
+                *last = Instant::now();
+            }
+            (wp.stdin.clone(), wp.pid)
+        };
 
-        let pid = wp.pid;
         (self.sink)(FrontendStreamEvent::TurnStarted {
             local_id: local_id.clone(),
             turn_id: turn_id.clone(),
@@ -362,26 +792,34 @@ impl SessionManager {
         });
 
         let payload = format_user_turn_ndjson(&prompt);
-        let write_res = match wp.stdin.as_mut() {
-            Some(stdin) => {
-                let res = stdin.write_all(payload.as_bytes()).await;
-                if res.is_ok() {
-                    stdin.flush().await
-                } else {
-                    res
+        let write_res = {
+            let mut stdin_guard = stdin_arc.lock().await;
+            match stdin_guard.as_mut() {
+                Some(stdin) => {
+                    let wr = stdin.write_all(payload.as_bytes()).await;
+                    if wr.is_ok() {
+                        stdin.flush().await
+                    } else {
+                        wr
+                    }
                 }
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "agy stdin closed",
+                )),
             }
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "agy stdin closed",
-            )),
         };
 
         if let Err(e) = write_res {
-            // TurnStarted was already emitted; drop dead warm slot with mark_cancelled=false
-            // so the stdout EOF handler guarantees a matching TurnFinished { status: "ERROR" }
-            if let Some(old) = guard.take() {
-                Self::terminate_warm(old, false).await;
+            if let Some(old) = self.sessions.lock().await.remove(&local_id) {
+                Self::terminate_warm(
+                    old,
+                    false,
+                    &self.sink,
+                    &self.storage,
+                    Some(&self.current_turn_ids),
+                )
+                .await;
             }
             if e.kind() != std::io::ErrorKind::BrokenPipe {
                 return Err(format!("Failed writing prompt to agy stdin: {e}"));
@@ -397,13 +835,15 @@ impl SessionManager {
         key: SessionKey,
         agy_conv_id: Option<&str>,
     ) -> Result<WarmProcess, String> {
-        let args = build_session_args(
+        let args = build_session_args_with_context(
             &key.model,
             &key.effort,
             key.mode,
             key.sandbox,
             key.remote_control,
             agy_conv_id,
+            &key.additional_dirs,
+            key.agent.as_deref(),
         );
 
         let mut cmd = Command::new(agy_bin);
@@ -413,17 +853,23 @@ impl SessionManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
         configure_no_window(&mut cmd);
+
+        let agy_bin_owned = agy_bin.to_path_buf();
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn agy ({}): {e}", agy_bin.display()))?;
 
         let pid = child.id().unwrap_or(0);
-        let stdin = child
+        let stdin_raw = child
             .stdin
             .take()
             .ok_or_else(|| "Failed capturing agy stdin".to_string())?;
+        let stdin_arc = Arc::new(Mutex::new(Some(stdin_raw)));
+        let has_stdin = Arc::new(AtomicBool::new(true));
         let stdout = child
             .stdout
             .take()
@@ -435,6 +881,9 @@ impl SessionManager {
         let last_activity = Arc::new(StdMutex::new(Instant::now()));
         let cancelled = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
+        let current_tids_out = self.current_turn_ids.clone();
+        let current_tids_watch = self.current_turn_ids.clone();
+        let conv_lock_watch = self.conv_lock(&key.local_id);
 
         // Capture last stderr line in case process exits immediately with auth/flag error
         let last_stderr = Arc::new(StdMutex::new(String::new()));
@@ -657,6 +1106,19 @@ impl SessionManager {
                                     });
                                 }
 
+                                let is_success = status.eq_ignore_ascii_case("SUCCESS");
+                                let bound_agy_id = conversation_id.clone();
+                                let turn_user_text = storage
+                                    .load_transcript(&local_id)
+                                    .ok()
+                                    .and_then(|tr| {
+                                        tr.turns
+                                            .into_iter()
+                                            .find(|t| t.turn_id == turn_state.turn_id)
+                                            .map(|t| t.user_text)
+                                    })
+                                    .unwrap_or_default();
+
                                 persist_finished_turn(
                                     &storage,
                                     &local_id,
@@ -665,6 +1127,7 @@ impl SessionManager {
                                     usage.clone(),
                                     denied_actions.clone(),
                                     conversation_id,
+                                    Some(&current_tids_out),
                                 );
 
                                 sink(FrontendStreamEvent::TurnFinished {
@@ -675,6 +1138,24 @@ impl SessionManager {
                                     denied_actions,
                                     error,
                                 });
+
+                                if is_success {
+                                    let st_title = storage.clone();
+                                    let sk_title = sink.clone();
+                                    let lid_title = local_id.clone();
+                                    let bin_title = agy_bin_owned.clone();
+                                    tokio::spawn(async move {
+                                        resolve_ai_conversation_title(
+                                            st_title,
+                                            sk_title,
+                                            lid_title,
+                                            bin_title,
+                                            bound_agy_id,
+                                            turn_user_text,
+                                        )
+                                        .await;
+                                    });
+                                }
                             }
                         }
                     }
@@ -686,19 +1167,10 @@ impl SessionManager {
                     let _ = tokio::time::timeout(Duration::from_millis(250), handle).await;
                 }
                 let exit_status = child_clone.lock().await.wait().await.ok();
-                if let Some(mut unfinished) = active_turn_clone.lock().await.take() {
+                if let Some(unfinished) = active_turn_clone.lock().await.take() {
                     let was_cancelled = cancelled_clone.load(Ordering::SeqCst);
-                    for s in &mut unfinished.steps {
-                        if s.status == StepStatus::Active {
-                            s.status = if was_cancelled {
-                                StepStatus::Done
-                            } else {
-                                StepStatus::Error
-                            };
-                        }
-                    }
                     let err_msg = if was_cancelled {
-                        Some("Generation stopped by user.".to_string())
+                        None
                     } else {
                         let stderr_tail = stderr_clone
                             .lock()
@@ -716,76 +1188,128 @@ impl SessionManager {
                             ))
                         }
                     };
-                    let final_status = if was_cancelled {
-                        "INTERRUPTED".to_string()
-                    } else {
-                        "ERROR".to_string()
-                    };
-
-                    if !was_cancelled && unfinished.steps.is_empty() {
-                        if let Ok(mut tr) = storage.load_transcript(&local_id) {
-                            let before = tr.turns.len();
-                            tr.turns.retain(|t| t.turn_id != unfinished.turn_id);
-                            if tr.turns.len() != before {
-                                let _ = storage.save_transcript(&tr);
-                            }
-                        }
-                    } else {
-                        persist_finished_turn(
-                            &storage,
-                            &local_id,
-                            &unfinished.turn_id,
-                            unfinished.steps,
-                            None,
-                            Vec::new(),
-                            None,
-                        );
-                    }
-
-                    sink(FrontendStreamEvent::TurnFinished {
-                        local_id,
-                        turn_id: unfinished.turn_id,
-                        status: final_status,
-                        usage: None,
-                        denied_actions: Vec::new(),
-                        error: err_msg,
-                    });
+                    finalize_abandoned_turn(
+                        &storage,
+                        &sink,
+                        &local_id,
+                        unfinished,
+                        was_cancelled,
+                        err_msg,
+                        Some(&current_tids_out),
+                    );
                 }
             });
         }
 
-        // 5-minute idle reaper task (wakes once per minute while alive, exits immediately once closed)
+        // 15s unified watchdog: detects dead child processes, silent stalls (45s warn / 60s stalled), and 5m idle reaper
         {
-            let warm_slot = self.warm.clone();
+            let sessions_map = self.sessions.clone();
+            let storage_watch = self.storage.clone();
+            let sink_watch = self.sink.clone();
+            let local_id_watch = key.local_id.clone();
             let alive_watch = alive.clone();
             let last_watch = last_activity.clone();
             let active_watch = active_turn.clone();
+            let child_watch = child_arc.clone();
+            let stderr_watch = last_stderr.clone();
+            let cancelled_watch = cancelled.clone();
             let target_pid = pid;
             tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    tokio::time::sleep(WATCHDOG_INTERVAL).await;
                     if !alive_watch.load(Ordering::SeqCst) {
                         break;
                     }
-                    let is_busy = active_watch.lock().await.is_some();
-                    if is_busy {
+                    let active_turn_id_opt = active_watch
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map(|t| t.turn_id.clone());
+
+                    if let Some(active_tid) = active_turn_id_opt {
+                        let exited_status = {
+                            let mut c = child_watch.lock().await;
+                            c.try_wait().ok().flatten()
+                        };
+                        if let Some(st) = exited_status {
+                            alive_watch.store(false, Ordering::SeqCst);
+                            let was_cancelled = cancelled_watch.load(Ordering::SeqCst);
+                            if let Some(unfinished) = active_watch.lock().await.take() {
+                                let stderr_tail = stderr_watch
+                                    .lock()
+                                    .ok()
+                                    .map(|s| s.clone())
+                                    .unwrap_or_default();
+                                let msg = if !stderr_tail.is_empty() {
+                                    Some(stderr_tail)
+                                } else {
+                                    Some(format!("agy process exited unexpectedly ({st})"))
+                                };
+                                finalize_abandoned_turn(
+                                    &storage_watch,
+                                    &sink_watch,
+                                    &local_id_watch,
+                                    unfinished,
+                                    was_cancelled,
+                                    msg,
+                                    Some(&current_tids_watch),
+                                );
+                            }
+                            let mut map_guard = sessions_map.lock().await;
+                            if map_guard
+                                .get(&local_id_watch)
+                                .map(|w| w.pid == target_pid)
+                                .unwrap_or(false)
+                            {
+                                map_guard.remove(&local_id_watch);
+                            }
+                            break;
+                        }
+
+                        let idle_secs = last_watch
+                            .lock()
+                            .map(|t| t.elapsed().as_secs())
+                            .unwrap_or(0);
+                        if idle_secs >= STALL_WARN_SECS {
+                            sink_watch(FrontendStreamEvent::TurnHeartbeat {
+                                local_id: local_id_watch.clone(),
+                                turn_id: active_tid,
+                                idle_seconds: idle_secs,
+                                is_stalled: idle_secs >= STALL_FLAG_SECS,
+                            });
+                        }
                         continue;
                     }
+
                     let elapsed = last_watch
                         .lock()
                         .map(|t| t.elapsed())
                         .unwrap_or(Duration::ZERO);
                     if elapsed >= IDLE_TIMEOUT {
+                        let Ok(_conv_busy) = conv_lock_watch.try_lock() else {
+                            continue;
+                        };
                         let evicted = {
-                            let mut guard = warm_slot.lock().await;
-                            if guard.as_ref().map(|w| w.pid == target_pid).unwrap_or(false) {
-                                guard.take()
+                            let mut guard = sessions_map.lock().await;
+                            if guard
+                                .get(&local_id_watch)
+                                .map(|w| w.pid == target_pid)
+                                .unwrap_or(false)
+                            {
+                                guard.remove(&local_id_watch)
                             } else {
                                 None
                             }
                         };
                         if let Some(wp) = evicted {
-                            SessionManager::terminate_warm(wp, true).await;
+                            SessionManager::terminate_warm(
+                                wp,
+                                true,
+                                &sink_watch,
+                                &storage_watch,
+                                Some(&current_tids_watch),
+                            )
+                            .await;
                         }
                         break;
                     }
@@ -796,7 +1320,8 @@ impl SessionManager {
         Ok(WarmProcess {
             key,
             pid,
-            stdin: Some(stdin),
+            stdin: stdin_arc,
+            has_stdin,
             child: child_arc,
             active_turn,
             last_activity,
@@ -869,6 +1394,7 @@ fn persist_finished_turn(
     usage: Option<crate::models::UsageStats>,
     denied_actions: Vec<String>,
     agy_conv_id: Option<String>,
+    current_turn_ids: Option<&StdMutex<HashMap<String, String>>>,
 ) {
     if let Ok(mut transcript) = storage.load_transcript(local_id) {
         if let Some(turn) = transcript.turns.iter_mut().find(|t| t.turn_id == turn_id) {
@@ -878,7 +1404,20 @@ fn persist_finished_turn(
             let _ = storage.save_transcript(&transcript);
         }
     }
+    let should_clear_running = current_turn_ids
+        .and_then(|m| m.lock().ok())
+        .map(|mut map| {
+            let is_cur = map.get(local_id).map(|id| id == turn_id).unwrap_or(true);
+            if is_cur {
+                map.remove(local_id);
+            }
+            is_cur
+        })
+        .unwrap_or(true);
     if let Ok(Some(mut meta)) = storage.get_conversation(local_id) {
+        if should_clear_running {
+            meta.is_running = false;
+        }
         meta.updated_at_ms = now_ms();
         if let Some(cid) = agy_conv_id.filter(|s| !s.is_empty()) {
             meta.agy_conversation_id = Some(cid);
@@ -1339,5 +1878,180 @@ fn main() {
             .collect();
         assert_eq!(non_empty_responses.len(), 1);
         assert_eq!(non_empty_responses[0].text, "All checks passed.");
+    }
+
+    #[tokio::test]
+    async fn test_multitask_two_conversations_run_concurrently_without_killing_each_other() {
+        let dir = tempdir().unwrap();
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_multitask",
+            r#"use std::io::{self, BufRead, Write};
+use std::time::Duration;
+fn main() {
+    let mut out = io::stdout();
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    if line.contains("SLOW_A") {
+        writeln!(out, "{{\"event\":\"init\",\"conversation_id\":\"agy-a\",\"init\":{{}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"working A\"}}}}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Finished A\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-a\",\"status\":\"SUCCESS\",\"response\":\"Finished A\"}}}}").unwrap();
+        out.flush().unwrap();
+    } else {
+        writeln!(out, "{{\"event\":\"init\",\"conversation_id\":\"agy-b\",\"init\":{{}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Finished B\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-b\",\"status\":\"SUCCESS\",\"response\":\"Finished B\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(200));
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(script.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv_a = store
+            .create_conversation(None, "New Conversation", "gemini-4-carbon-low", "low", ExecutionMode::Turbo)
+            .unwrap();
+        let conv_b = store
+            .create_conversation(None, "New Conversation", "gemini-4-carbon-low", "low", ExecutionMode::Turbo)
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store.clone(),
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.send_turn(conv_a.local_id.clone(), "SLOW_A task".into(), None).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        mgr.prewarm(conv_b.local_id.clone()).await.unwrap();
+        mgr.send_turn(conv_b.local_id.clone(), "FAST_B task".into(), None).await.unwrap();
+
+        let mut finished_ids = Vec::new();
+        while finished_ids.len() < 2 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("both concurrent turns must finish cleanly")
+                .unwrap();
+            if let FrontendStreamEvent::TurnFinished { local_id, status, .. } = ev {
+                assert_eq!(status, "SUCCESS");
+                finished_ids.push(local_id);
+            }
+        }
+        assert!(finished_ids.contains(&conv_a.local_id));
+        assert!(finished_ids.contains(&conv_b.local_id));
+    }
+
+    #[tokio::test]
+    async fn test_stop_active_emits_interrupted_immediately_even_if_descendant_holds_pipe() {
+        let dir = tempdir().unwrap();
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_hang_stop",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"hanging\"}}}}").unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(script.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv = store
+            .create_conversation(None, "Hang", "gemini-4-carbon-low", "low", ExecutionMode::Turbo)
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store,
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+        mgr.send_turn(conv.local_id.clone(), "Hang forever".into(), None).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        mgr.stop_active(&conv.local_id).await.unwrap();
+
+        let mut saw_interrupted = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await
+        {
+            if let FrontendStreamEvent::TurnFinished { status, .. } = ev {
+                assert_eq!(status, "INTERRUPTED");
+                saw_interrupted = true;
+                break;
+            }
+        }
+        assert!(saw_interrupted, "stop_active must immediately finalize and emit INTERRUPTED");
+        assert!(mgr.active_turn_id(&conv.local_id).await.is_none());
+    }
+
+    #[test]
+    fn test_clean_generated_title_strips_quotes_prefixes_and_markdown() {
+        assert_eq!(
+            clean_generated_title("\"Fix Sidebar Stall Indicator.\""),
+            Some("Fix Sidebar Stall Indicator".to_string())
+        );
+        assert_eq!(
+            clean_generated_title("# Title: `Add Universal Right Drawer`"),
+            Some("Add Universal Right Drawer".to_string())
+        );
+        assert_eq!(clean_generated_title("   "), None);
+    }
+
+    #[tokio::test]
+    async fn test_ai_title_resolution_upgrades_provisional_without_overwriting_user_rename() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let conv = store
+            .create_conversation(
+                None,
+                "New Conversation",
+                "gemini-4-carbon-low",
+                "low",
+                ExecutionMode::Turbo,
+            )
+            .unwrap();
+        assert_eq!(conv.title_source, "new");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: EventSink = Arc::new(move |e| {
+            let _ = tx.send(e);
+        });
+
+        let mut meta = store.get_conversation(&conv.local_id).unwrap().unwrap();
+        meta.title = "Implementasi drawer kanan...".to_string();
+        meta.title_source = "provisional".to_string();
+        store.update_conversation(meta).unwrap();
+
+        apply_ai_title(&store, &sink, &conv.local_id, "Right Drawer File Viewer".into());
+        let updated = store.get_conversation(&conv.local_id).unwrap().unwrap();
+        assert_eq!(updated.title, "Right Drawer File Viewer");
+        assert_eq!(updated.title_source, "ai");
+        let ev = rx.recv().await.unwrap();
+        assert!(matches!(ev, FrontendStreamEvent::ConversationUpdated { .. }));
+
+        // Manual user rename must not be overwritten later by apply_ai_title
+        let mut manual = updated;
+        manual.title = "My Custom Name".to_string();
+        manual.title_source = "user".to_string();
+        store.update_conversation(manual).unwrap();
+        apply_ai_title(&store, &sink, &conv.local_id, "Should Ignore AI Title".into());
+        let final_meta = store.get_conversation(&conv.local_id).unwrap().unwrap();
+        assert_eq!(final_meta.title, "My Custom Name");
     }
 }

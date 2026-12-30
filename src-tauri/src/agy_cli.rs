@@ -1,4 +1,7 @@
-use crate::models::{AgyHealth, ModelEntry, QuotaBucket, QuotaGroup, QuotaSnapshot, RemoteControlStatus};
+use crate::models::{
+    AgentItem, AgyHealth, AntigravityUpdateStatus, McpServerItem, ModelEntry, QuotaBucket,
+    QuotaGroup, QuotaSnapshot, RemoteControlStatus,
+};
 use crate::storage::now_ms;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -535,7 +538,11 @@ async fn fetch_google_userinfo_and_avatar(
     access_token: &str,
 ) -> Option<(Option<String>, Option<String>, Option<String>, Option<String>)> {
     let trimmed = access_token.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '"' | '\0')) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '"' | '\\' | '\0'))
+    {
         return None;
     }
     let mut cmd = Command::new(curl_binary_name());
@@ -913,6 +920,7 @@ pub async fn toggle_agy_plugin(
 ) -> Result<String, String> {
     let trimmed = plugin_name.trim();
     if trimmed.is_empty()
+        || trimmed.starts_with('-')
         || !trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@'))
@@ -922,7 +930,387 @@ pub async fn toggle_agy_plugin(
     let bin = locate_agy_binary(explicit_path)
         .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
     let verb = if enabled { "enable" } else { "disable" };
-    run_agy_short(&bin, &["plugin", verb, trimmed], 15).await
+    let res = run_agy_short(&bin, &["plugin", verb, "--", trimmed], 15).await?;
+    crate::antigravity_sync::invalidate_customizations_cache();
+    Ok(res)
+}
+
+fn validate_cli_token_arg(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control() || matches!(c, ';' | '&' | '|' | '`'))
+    {
+        return Err(format!("Invalid {label}: {raw}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn manage_agy_plugin(
+    explicit_path: Option<&str>,
+    op: &str,
+    target: &str,
+) -> Result<String, String> {
+    let bin = locate_agy_binary(explicit_path)
+        .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+    let clean = validate_cli_token_arg(target, "plugin target")?;
+    let res = match op {
+        "install" => run_agy_short(&bin, &["plugin", "install", "--", &clean], 45).await?,
+        "uninstall" => run_agy_short(&bin, &["plugin", "uninstall", "--", &clean], 25).await?,
+        "validate" => run_agy_short(&bin, &["plugin", "validate", "--json", "--", &clean], 30).await?,
+        other => return Err(format!("Unsupported plugin operation: {other}")),
+    };
+    crate::antigravity_sync::invalidate_customizations_cache();
+    Ok(res)
+}
+
+pub async fn manage_agy_mcp(
+    explicit_path: Option<&str>,
+    op: &str,
+    name: &str,
+    transport: Option<&str>,
+    target: Option<&str>,
+    args: &[String],
+    env_vars: &[String],
+) -> Result<String, String> {
+    let bin = locate_agy_binary(explicit_path)
+        .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+    let clean_name = validate_cli_token_arg(name, "MCP server name")?;
+    let res = match op {
+        "remove" => run_agy_short(&bin, &["mcp", "remove", "--", &clean_name], 15).await?,
+        "enable" => run_agy_short(&bin, &["mcp", "enable", "--", &clean_name], 15).await?,
+        "disable" => run_agy_short(&bin, &["mcp", "disable", "--", &clean_name], 15).await?,
+        "add" => {
+            let cmd_or_url = target
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "MCP command or URL cannot be empty".to_string())?;
+            if cmd_or_url.starts_with('-') || cmd_or_url.chars().any(char::is_control) {
+                return Err("Unsafe MCP command or URL rejected".to_string());
+            }
+            let mode = transport.unwrap_or("stdio").trim().to_ascii_lowercase();
+            let mut cli_args = vec!["mcp".to_string(), "add".to_string()];
+            if mode == "http" {
+                if !cmd_or_url.starts_with("http://") && !cmd_or_url.starts_with("https://") {
+                    return Err("HTTP MCP server URL must start with http:// or https://".to_string());
+                }
+                cli_args.push("--type".to_string());
+                cli_args.push("http".to_string());
+            } else {
+                cli_args.push("--type".to_string());
+                cli_args.push("stdio".to_string());
+            }
+            for e in env_vars {
+                let clean_e = e.trim();
+                if clean_e.contains('=')
+                    && !clean_e.starts_with('-')
+                    && !clean_e.chars().any(char::is_control)
+                {
+                    cli_args.push("--env".to_string());
+                    cli_args.push(clean_e.to_string());
+                }
+            }
+            cli_args.push("--".to_string());
+            cli_args.push(clean_name);
+            cli_args.push(cmd_or_url.to_string());
+            for a in args {
+                let clean_a = a.trim();
+                if !clean_a.is_empty() && !clean_a.chars().any(char::is_control) {
+                    cli_args.push(clean_a.to_string());
+                }
+            }
+            let arg_refs: Vec<&str> = cli_args.iter().map(String::as_str).collect();
+            run_agy_short(&bin, &arg_refs, 20).await?
+        }
+        other => return Err(format!("Unsupported MCP action: {other}")),
+    };
+    crate::antigravity_sync::invalidate_customizations_cache();
+    Ok(res)
+}
+
+pub fn parse_mcp_list_output(raw: &str) -> Vec<McpServerItem> {
+    let cleaned = strip_ansi_and_spinners(raw);
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let t = line.trim().trim_start_matches('-').trim();
+        if t.is_empty() || t.to_ascii_lowercase().starts_with("configured mcp") || t.to_ascii_lowercase().starts_with("no mcp") {
+            continue;
+        }
+        if let Some((left, right)) = t.split_once(':') {
+            let l = left.trim();
+            let (name, transport) = if let Some((n, rest)) = l.split_once('(') {
+                (n.trim().to_string(), rest.trim_end_matches(')').trim().to_ascii_lowercase())
+            } else {
+                (l.to_string(), "stdio".to_string())
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let enabled = !right.to_ascii_lowercase().contains("[disabled]");
+            let target_clean = right
+                .replace("[enabled]", "")
+                .replace("[disabled]", "")
+                .trim()
+                .to_string();
+            out.push(McpServerItem {
+                name,
+                transport,
+                target: target_clean,
+                args: Vec::new(),
+                enabled,
+                source: "CLI".to_string(),
+                config_path: String::new(),
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_agents_output(raw: &str) -> Vec<AgentItem> {
+    let cleaned = strip_ansi_and_spinners(raw);
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.to_ascii_lowercase().starts_with("available agent") {
+            continue;
+        }
+        let split_pos = t.find("  ").or_else(|| t.find('\t'));
+        let (name, desc) = match split_pos {
+            Some(pos) => (t[..pos].trim().to_string(), t[pos..].trim().to_string()),
+            None => (t.to_string(), String::new()),
+        };
+        if !name.is_empty() && !name.contains(' ') {
+            out.push(AgentItem {
+                name,
+                description: desc,
+            });
+        }
+    }
+    out
+}
+
+pub async fn list_agy_agents(explicit_path: Option<&str>) -> Vec<AgentItem> {
+    let Some(bin) = locate_agy_binary(explicit_path) else {
+        return Vec::new();
+    };
+    match run_agy_short(&bin, &["agent"], 8).await {
+        Ok(raw) => parse_agents_output(&raw),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let maj: u64 = parts.next()?.parse().ok()?;
+    let min: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    let pat: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    Some((maj, min, pat))
+}
+
+pub fn parse_github_latest_release(
+    raw_json: &str,
+    current_version: &str,
+) -> Option<(String, String, bool)> {
+    let val: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let tag = val.get("tag_name").and_then(serde_json::Value::as_str)?;
+    let url = val
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("https://github.com/muktiaji13/rustgravity/releases/latest")
+        .to_string();
+    let clean_tag = tag.trim().trim_start_matches(['v', 'V']).to_string();
+    let newer = match (parse_semver_tuple(&clean_tag), parse_semver_tuple(current_version)) {
+        (Some(latest), Some(cur)) => latest > cur,
+        _ => !clean_tag.is_empty() && clean_tag != current_version.trim().trim_start_matches('v'),
+    };
+    Some((clean_tag, url, newer))
+}
+
+async fn fetch_rustgravity_latest_release(current_version: &str) -> Option<(String, String, bool)> {
+    let mut cmd = Command::new(curl_binary_name());
+    cmd.args([
+        "-sS",
+        "-fL",
+        "-m",
+        "6",
+        "-H",
+        "User-Agent: RustGravity",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "https://api.github.com/repos/muktiaji13/rustgravity/releases/latest",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+
+    let out = tokio::time::timeout(Duration::from_secs(7), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    parse_github_latest_release(&body, current_version)
+}
+
+fn read_cli_updater_status_note() -> Option<(bool, String)> {
+    let home = dirs::home_dir()?;
+    for sub in ["antigravity-cli", "antigravity"] {
+        let p = home.join(".gemini").join(sub).join("updater").join("update_status.json");
+        let Ok(bytes) = fs::read(&p) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let msg = val
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !msg.is_empty() {
+            let lower = msg.to_ascii_lowercase();
+            let avail = lower.contains("available") && !lower.contains("already on the latest");
+            return Some((avail, msg));
+        }
+    }
+    None
+}
+
+fn parse_server_status_fields(raw: &str) -> (bool, Option<String>, bool) {
+    let cleaned = strip_ansi_and_spinners(raw);
+    let lower = cleaned.to_ascii_lowercase();
+    let running = lower.contains("status: running") || lower.contains("running");
+    let mut version = None;
+    let mut needs_restart = lower.contains("older than cli");
+    for line in cleaned.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("Version:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                version = Some(v.to_string());
+            }
+        }
+        if l.starts_with("Update:") && l.to_ascii_lowercase().contains("older than cli") {
+            needs_restart = true;
+        }
+    }
+    (running, version, needs_restart)
+}
+
+pub async fn check_antigravity_updates(
+    explicit_path: Option<&str>,
+    current_app_version: &str,
+) -> AntigravityUpdateStatus {
+    let install_hint = default_install_hint();
+    let bin = locate_agy_binary(explicit_path);
+    let agy_found = bin.is_some();
+    let agy_path = bin.as_ref().map(|p| p.to_string_lossy().to_string());
+
+    let agy_version = match bin.as_deref() {
+        Some(b) => run_agy_short(b, &["--version"], 6).await.ok(),
+        None => None,
+    };
+
+    let (server_running, server_version, server_needs_restart) = match bin.as_deref() {
+        Some(b) => match run_agy_short(b, &["server", "status"], 6).await {
+            Ok(out) => parse_server_status_fields(&out),
+            Err(_) => (false, None, false),
+        },
+        None => (false, None, false),
+    };
+
+    let (agy_update_available, agy_update_message) = if !agy_found {
+        (true, "Antigravity CLI (agy) is not installed on this machine.".to_string())
+    } else if let Some((avail, msg)) = read_cli_updater_status_note() {
+        (avail, msg)
+    } else {
+        (false, "Click 'Check & Update agy' to verify CLI upstream version.".to_string())
+    };
+
+    let gh_release = fetch_rustgravity_latest_release(current_app_version).await;
+    let (rustgravity_latest, rustgravity_release_url, rustgravity_update_available) = match gh_release {
+        Some((ver, url, newer)) => (Some(ver), Some(url), newer),
+        None => (None, None, false),
+    };
+
+    AntigravityUpdateStatus {
+        agy_found,
+        agy_version,
+        agy_path,
+        agy_update_message,
+        agy_update_available,
+        server_running,
+        server_version,
+        server_needs_restart,
+        rustgravity_current: current_app_version.to_string(),
+        rustgravity_latest,
+        rustgravity_update_available,
+        rustgravity_release_url,
+        install_hint,
+    }
+}
+
+pub async fn run_antigravity_cli_update(
+    explicit_path: Option<&str>,
+    action: &str,
+    current_app_version: &str,
+) -> Result<AntigravityUpdateStatus, String> {
+    match action {
+        "install-cli" => {
+            #[cfg(windows)]
+            {
+                let mut cmd = Command::new("powershell");
+                cmd.args(["-NoProfile", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"])
+                    .kill_on_drop(true);
+                configure_no_window(&mut cmd);
+                let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+                    .await
+                    .map_err(|_| "agy install timed out".to_string())?
+                    .map_err(|e| format!("Failed launching PowerShell installer: {e}"))?;
+                if !out.status.success() {
+                    return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = Command::new("bash");
+                cmd.args(["-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"])
+                    .kill_on_drop(true);
+                let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+                    .await
+                    .map_err(|_| "agy install timed out".to_string())?
+                    .map_err(|e| format!("Failed launching shell installer: {e}"))?;
+                if !out.status.success() {
+                    return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                }
+            }
+        }
+        "update-cli" => {
+            let bin = locate_agy_binary(explicit_path)
+                .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+            let out = run_agy_short(&bin, &["update"], 45).await?;
+            let mut st = check_antigravity_updates(explicit_path, current_app_version).await;
+            if !out.is_empty() {
+                st.agy_update_message = out;
+            }
+            return Ok(st);
+        }
+        "restart-server" => {
+            let bin = locate_agy_binary(explicit_path)
+                .ok_or_else(|| "Antigravity CLI (agy) binary not found".to_string())?;
+            run_agy_short(&bin, &["server", "restart"], 20).await?;
+        }
+        other => return Err(format!("Unsupported Antigravity update action: {other}")),
+    }
+
+    Ok(check_antigravity_updates(explicit_path, current_app_version).await)
 }
 
 #[derive(Default)]
@@ -1588,5 +1976,28 @@ fn main() {
                 "missing fallback model {required_id}"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_mcp_agents_and_release_json() {
+        let mcp_raw = "Configured MCP servers:\n- context7 (http): https://mcp.context7.com/mcp [enabled]\n- fs (stdio): npx -y @modelcontextprotocol/server-filesystem /work\n";
+        let mcps = parse_mcp_list_output(mcp_raw);
+        assert_eq!(mcps.len(), 2);
+        assert_eq!(mcps[0].name, "context7");
+        assert_eq!(mcps[1].name, "fs");
+
+        let agents_raw = "code-reviewer  Reviews code diffs\nsecurity-auditor  Checks security\n";
+        let agents = parse_agents_output(agents_raw);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0].name, "code-reviewer");
+
+        let rel_json = r#"{"tag_name":"v0.3.0","html_url":"https://github.com/muktiaji13/rustgravity/releases/tag/v0.3.0"}"#;
+        let (ver, url, newer) = parse_github_latest_release(rel_json, "0.2.8").unwrap();
+        assert_eq!(ver, "0.3.0");
+        assert!(url.contains("/tag/v0.3.0"));
+        assert!(newer);
+
+        let (_v2, _u2, same) = parse_github_latest_release(rel_json, "0.3.0").unwrap();
+        assert!(!same);
     }
 }

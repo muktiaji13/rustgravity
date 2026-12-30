@@ -1,33 +1,48 @@
 use crate::agy_cli::{
-    check_agy_health_fast, check_agy_health_with_cache, enrich_health_from_profile_cache,
-    fetch_models, fetch_usage_snapshot, load_cached_or_fallback_models, load_cached_usage,
-    logout_agy, manage_remote_control, run_conversations_maintenance, set_remote_device_name,
-    toggle_agy_plugin, AgyLoginManager, SleepInhibitorManager,
+    check_agy_health_fast, check_agy_health_with_cache, check_antigravity_updates,
+    enrich_health_from_profile_cache, fetch_models, fetch_usage_snapshot, list_agy_agents,
+    load_cached_or_fallback_models, load_cached_usage, logout_agy, manage_agy_mcp,
+    manage_agy_plugin, manage_remote_control, run_antigravity_cli_update,
+    run_conversations_maintenance, set_remote_device_name, toggle_agy_plugin, AgyLoginManager,
+    SleepInhibitorManager,
 };
 use crate::antigravity_sync::{
-    compute_local_token_analytics, discover_gemini_dirs, inspect_conversation_overview,
-    load_brain_transcript_from_dirs, poll_ide_live_state, read_brain_item_preview,
-    read_skill_markdown_preview, rollback_cli_conversation_to_turn, scan_customizations,
+    compute_local_token_analytics, create_user_skill, discover_gemini_dirs,
+    import_user_skill_from_path, inspect_conversation_overview, load_brain_transcript_from_dirs,
+    poll_ide_live_state, read_brain_item_preview, read_skill_markdown_preview_with_project,
+    remove_user_skill, rollback_cli_conversation_to_turn, scan_customizations_with_project,
     summarize_local_token_usage, sync_ide_snapshot_to_cli, sync_local_antigravity_state,
 };
+use crate::media_viewer::{
+    open_local_path_viewer_scoped, save_composer_image_attachment, MediaRegistry,
+};
 use crate::models::{
-    AgyHealth, AppSettings, BootstrapState, ConversationMeta, ConversationOverview,
-    CustomizationsSnapshot, ExecutionMode, FilePreviewContent, GitDiffSummary,
-    LiveAntigravityUpdate, ModelEntry, Project, QuotaSnapshot, RemoteControlStatus,
-    SyncStateResult, TokenAnalyticsSnapshot, Transcript, UndoTurnResult,
+    AgyHealth, AntigravityUpdateStatus, AppSettings, BootstrapState, ComposerImageAttachment,
+    ConversationMeta, ConversationOverview, CustomizationsSnapshot, ExecutionMode,
+    FilePreviewContent, GitDiffSummary, LiveAntigravityUpdate, ModelEntry, Project, QuotaSnapshot,
+    RemoteControlStatus, SyncStateResult, TokenAnalyticsSnapshot, Transcript, UndoTurnResult,
+    ViewerPayload,
 };
 use crate::session::SessionManager;
 use crate::storage::Storage;
-use crate::workspace::{inspect_git_changes, list_workspace_files, read_workspace_file_preview};
-use std::path::PathBuf;
+use crate::web_preview::{
+    open_or_navigate_web_preview, set_web_preview_visible, update_web_preview_bounds,
+    web_preview_control,
+};
+use crate::workspace::{
+    export_markdown_file, git_file_action, inspect_git_changes, list_workspace_files,
+    read_workspace_file_preview,
+};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 pub struct AppContext {
     pub storage: Arc<Storage>,
     pub sessions: SessionManager,
     pub login: AgyLoginManager,
     pub sleep_inhibitor: SleepInhibitorManager,
+    pub media: Arc<MediaRegistry>,
 }
 
 #[tauri::command]
@@ -176,6 +191,7 @@ pub async fn rename_conversation(
     let trimmed = title.trim();
     if !trimmed.is_empty() {
         meta.title = trimmed.to_string();
+        meta.title_source = "user".to_string();
     }
     ctx.storage.update_conversation(meta)
 }
@@ -217,6 +233,7 @@ pub async fn delete_conversation_cmd(
     local_id: String,
 ) -> Result<(), String> {
     let _ = ctx.sessions.stop_active(&local_id).await;
+    ctx.sessions.forget_conversation(&local_id);
     ctx.storage.delete_conversation(&local_id)
 }
 
@@ -225,7 +242,17 @@ async fn assemble_conversation_transcript(
     local_id: &str,
 ) -> Result<Transcript, String> {
     let mut local_transcript = ctx.storage.load_transcript(local_id)?;
-    let active_turn_id = ctx.sessions.active_turn_id(local_id).await;
+    let active_snap = ctx.sessions.active_turn_snapshot(local_id).await;
+    let active_turn_id = active_snap.as_ref().map(|(tid, _)| tid.clone());
+    if let Some((ref tid, ref active_steps)) = active_snap {
+        if !active_steps.is_empty() {
+            if let Some(lt) = local_transcript.turns.iter_mut().find(|t| &t.turn_id == tid) {
+                if lt.steps.is_empty() {
+                    lt.steps = active_steps.clone();
+                }
+            }
+        }
+    }
     if let Ok(Some(meta)) = ctx.storage.get_conversation(local_id) {
         if let Some(agy_id) = meta.agy_conversation_id {
             let local_id_owned = local_id.to_string();
@@ -596,14 +623,38 @@ pub async fn get_token_analytics_cmd() -> Result<TokenAnalyticsSnapshot, String>
         .map_err(|e| format!("Token analytics task failed: {e}"))
 }
 
+async fn load_full_customizations(
+    ctx: &AppContext,
+    project_id: Option<String>,
+    force_refresh: bool,
+) -> Result<CustomizationsSnapshot, String> {
+    let settings = ctx.storage.load_settings()?;
+    let project_root = match project_id.filter(|s| !s.trim().is_empty()) {
+        Some(pid) => Some(resolve_project_root(&ctx.storage, Some(&pid))?),
+        None => None,
+    };
+    let mut snap = tokio::task::spawn_blocking(move || {
+        scan_customizations_with_project(&discover_gemini_dirs(), project_root.as_deref(), force_refresh)
+    })
+    .await
+    .map_err(|e| format!("Customizations scan failed: {e}"))?;
+    snap.agents = list_agy_agents(settings.agy_path.as_deref()).await;
+    Ok(snap)
+}
+
+fn primary_user_gemini_dir() -> Result<PathBuf, String> {
+    dirs::home_dir()
+        .map(|h| h.join(".gemini"))
+        .ok_or_else(|| "Home directory unavailable".to_string())
+}
+
 #[tauri::command]
 pub async fn get_customizations_cmd(
+    ctx: State<'_, AppContext>,
     force_refresh: Option<bool>,
+    project_id: Option<String>,
 ) -> Result<CustomizationsSnapshot, String> {
-    let force = force_refresh.unwrap_or(false);
-    tokio::task::spawn_blocking(move || scan_customizations(&discover_gemini_dirs(), force))
-        .await
-        .map_err(|e| format!("Customizations scan failed: {e}"))
+    load_full_customizations(&ctx, project_id, force_refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -614,9 +665,185 @@ pub async fn toggle_agy_plugin_cmd(
 ) -> Result<CustomizationsSnapshot, String> {
     let settings = ctx.storage.load_settings()?;
     toggle_agy_plugin(settings.agy_path.as_deref(), &plugin_name, enabled).await?;
-    tokio::task::spawn_blocking(|| scan_customizations(&discover_gemini_dirs(), true))
+    load_full_customizations(&ctx, None, true).await
+}
+
+#[tauri::command]
+pub async fn manage_agy_plugin_cmd(
+    ctx: State<'_, AppContext>,
+    op: String,
+    target: String,
+) -> Result<serde_json::Value, String> {
+    let settings = ctx.storage.load_settings()?;
+    let output = manage_agy_plugin(settings.agy_path.as_deref(), &op, &target).await?;
+    let snapshot = if op == "validate" {
+        None
+    } else {
+        Some(load_full_customizations(&ctx, None, true).await?)
+    };
+    Ok(serde_json::json!({
+        "snapshot": snapshot,
+        "output": output,
+    }))
+}
+
+#[tauri::command]
+pub async fn manage_agy_mcp_cmd(
+    ctx: State<'_, AppContext>,
+    op: String,
+    name: String,
+    transport: Option<String>,
+    target: Option<String>,
+    args: Vec<String>,
+    env: Vec<String>,
+) -> Result<CustomizationsSnapshot, String> {
+    let settings = ctx.storage.load_settings()?;
+    manage_agy_mcp(
+        settings.agy_path.as_deref(),
+        &op,
+        &name,
+        transport.as_deref(),
+        target.as_deref(),
+        &args,
+        &env,
+    )
+    .await?;
+    load_full_customizations(&ctx, None, true).await
+}
+
+#[tauri::command]
+pub async fn import_user_skill_cmd(
+    ctx: State<'_, AppContext>,
+    source_path: String,
+) -> Result<CustomizationsSnapshot, String> {
+    let gemini_dir = primary_user_gemini_dir()?;
+    let src = PathBuf::from(source_path);
+    tokio::task::spawn_blocking(move || import_user_skill_from_path(&gemini_dir, &src))
         .await
-        .map_err(|e| format!("Customizations refresh failed: {e}"))
+        .map_err(|e| format!("Skill import task failed: {e}"))??;
+    load_full_customizations(&ctx, None, true).await
+}
+
+#[tauri::command]
+pub async fn create_user_skill_cmd(
+    ctx: State<'_, AppContext>,
+    name: String,
+    description: String,
+    instructions: String,
+) -> Result<CustomizationsSnapshot, String> {
+    let gemini_dir = primary_user_gemini_dir()?;
+    tokio::task::spawn_blocking(move || {
+        create_user_skill(&gemini_dir, &name, &description, &instructions)
+    })
+    .await
+    .map_err(|e| format!("Create skill task failed: {e}"))??;
+    load_full_customizations(&ctx, None, true).await
+}
+
+#[tauri::command]
+pub async fn remove_user_skill_cmd(
+    ctx: State<'_, AppContext>,
+    name: String,
+) -> Result<CustomizationsSnapshot, String> {
+    let gemini_dir = primary_user_gemini_dir()?;
+    tokio::task::spawn_blocking(move || remove_user_skill(&gemini_dir, &name))
+        .await
+        .map_err(|e| format!("Remove skill task failed: {e}"))??;
+    load_full_customizations(&ctx, None, true).await
+}
+
+#[tauri::command]
+pub async fn check_antigravity_updates_cmd(
+    ctx: State<'_, AppContext>,
+) -> Result<AntigravityUpdateStatus, String> {
+    let settings = ctx.storage.load_settings()?;
+    Ok(check_antigravity_updates(settings.agy_path.as_deref(), env!("CARGO_PKG_VERSION")).await)
+}
+
+#[tauri::command]
+pub async fn run_antigravity_cli_update_cmd(
+    ctx: State<'_, AppContext>,
+    action: String,
+) -> Result<AntigravityUpdateStatus, String> {
+    let settings = ctx.storage.load_settings()?;
+    run_antigravity_cli_update(
+        settings.agy_path.as_deref(),
+        &action,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn git_file_action_cmd(
+    ctx: State<'_, AppContext>,
+    project_id: Option<String>,
+    action: String,
+    rel_path: Option<String>,
+    commit_message: Option<String>,
+) -> Result<GitDiffSummary, String> {
+    let pid = project_id
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Select a workspace project to run git actions".to_string())?;
+    let root = resolve_project_root(&ctx.storage, Some(&pid))?;
+    git_file_action(&root, &action, rel_path.as_deref(), commit_message.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn export_markdown_file_cmd(dest_path: String, content: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || export_markdown_file(Path::new(&dest_path), &content))
+        .await
+        .map_err(|e| format!("Export markdown task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fork_conversation_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+) -> Result<ConversationMeta, String> {
+    ctx.storage.fork_conversation(&local_id)
+}
+
+#[tauri::command]
+pub async fn update_conversation_extra_cmd(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+    additional_dirs: Vec<String>,
+    agent: Option<String>,
+) -> Result<ConversationMeta, String> {
+    let mut meta = ctx
+        .storage
+        .get_conversation(&local_id)?
+        .ok_or_else(|| format!("Conversation not found: {local_id}"))?;
+    let mut deduped = Vec::new();
+    for dir in additional_dirs {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('-') || trimmed.chars().any(char::is_control) {
+            return Err(format!("Unsafe directory path rejected: {trimmed}"));
+        }
+        if !deduped.iter().any(|existing: &String| existing == trimmed) {
+            deduped.push(trimmed.to_string());
+        }
+    }
+    let clean_agent = match agent
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+    {
+        Some(ag) => {
+            if ag.starts_with('-') || ag.chars().any(char::is_control) {
+                return Err(format!("Unsafe agent profile name rejected: {ag}"));
+            }
+            Some(ag)
+        }
+        None => None,
+    };
+    meta.additional_dirs = deduped;
+    meta.agent = clean_agent;
+    meta.updated_at_ms = crate::storage::now_ms();
+    ctx.storage.update_conversation(meta)
 }
 
 #[tauri::command]
@@ -676,20 +903,152 @@ pub async fn read_project_file_cmd(
 }
 
 #[tauri::command]
-pub async fn read_skill_preview_cmd(skill_name: String) -> Result<FilePreviewContent, String> {
+pub async fn read_skill_preview_cmd(
+    ctx: State<'_, AppContext>,
+    skill_name: String,
+    project_id: Option<String>,
+) -> Result<FilePreviewContent, String> {
+    let project_root = match project_id.filter(|s| !s.trim().is_empty()) {
+        Some(pid) => Some(resolve_project_root(&ctx.storage, Some(&pid))?),
+        None => None,
+    };
     tokio::task::spawn_blocking(move || {
-        read_skill_markdown_preview(&discover_gemini_dirs(), &skill_name)
+        read_skill_markdown_preview_with_project(
+            &discover_gemini_dirs(),
+            project_root.as_deref(),
+            &skill_name,
+        )
     })
     .await
     .map_err(|e| format!("Skill preview failed: {e}"))?
 }
 
+fn collect_allowed_viewer_roots(
+    storage: &Storage,
+    project_root: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots = discover_gemini_dirs();
+    roots.push(storage.root_dir().join("attachments"));
+    if let Some(pr) = project_root {
+        roots.push(pr.to_path_buf());
+    }
+    if let Ok(convs) = storage.list_conversations() {
+        for c in convs {
+            for d in c.additional_dirs {
+                let p = PathBuf::from(d);
+                if p.is_dir() && !roots.contains(&p) {
+                    roots.push(p);
+                }
+            }
+        }
+    }
+    roots
+}
+
+#[tauri::command]
+pub async fn open_local_path_viewer_cmd(
+    ctx: State<'_, AppContext>,
+    project_id: Option<String>,
+    target: String,
+) -> Result<ViewerPayload, String> {
+    let project_root = match project_id.filter(|s| !s.trim().is_empty()) {
+        Some(pid) => Some(resolve_project_root(&ctx.storage, Some(&pid))?),
+        None => None,
+    };
+    let allowed_roots = collect_allowed_viewer_roots(&ctx.storage, project_root.as_deref());
+    let registry = ctx.media.clone();
+    tokio::task::spawn_blocking(move || {
+        open_local_path_viewer_scoped(&registry, project_root.as_deref(), &allowed_roots, &target)
+    })
+    .await
+    .map_err(|e| format!("Local path viewer task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn open_local_path_externally_cmd(
+    ctx: State<'_, AppContext>,
+    project_id: Option<String>,
+    target: String,
+) -> Result<(), String> {
+    let project_root = match project_id.filter(|s| !s.trim().is_empty()) {
+        Some(pid) => Some(resolve_project_root(&ctx.storage, Some(&pid))?),
+        None => None,
+    };
+    let allowed_roots = collect_allowed_viewer_roots(&ctx.storage, project_root.as_deref());
+    let registry = ctx.media.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        open_local_path_viewer_scoped(&registry, project_root.as_deref(), &allowed_roots, &target)
+    })
+    .await
+    .map_err(|e| format!("External path check failed: {e}"))??;
+    tauri_plugin_opener::open_path(&payload.path, None::<&str>)
+        .map_err(|e| format!("Failed opening {}: {e}", payload.path))
+}
+
+#[tauri::command]
+pub async fn save_composer_image_cmd(
+    ctx: State<'_, AppContext>,
+    conv_id: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<ComposerImageAttachment, String> {
+    let registry = ctx.media.clone();
+    let root = ctx.storage.root_dir().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        save_composer_image_attachment(&registry, &root, &conv_id, &filename, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Image attachment save failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn open_web_preview_cmd(
+    app: AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<String, String> {
+    open_or_navigate_web_preview(app, url, x, y, width, height).await
+}
+
+#[tauri::command]
+pub async fn update_web_preview_bounds_cmd(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    update_web_preview_bounds(app, x, y, width, height, visible).await
+}
+
+#[tauri::command]
+pub async fn set_web_preview_visible_cmd(
+    app: AppHandle,
+    visible: bool,
+) -> Result<(), String> {
+    set_web_preview_visible(app, visible).await
+}
+
+#[tauri::command]
+pub async fn web_preview_control_cmd(
+    app: AppHandle,
+    action: String,
+) -> Result<(), String> {
+    web_preview_control(app, &action).await
+}
+
 fn resolve_project_root(storage: &Storage, project_id: Option<&str>) -> Result<PathBuf, String> {
     if let Some(pid) = project_id {
         let projects = storage.list_projects()?;
-        if let Some(proj) = projects.into_iter().find(|p| p.id == pid) {
-            return Ok(PathBuf::from(proj.path));
-        }
+        let proj = projects
+            .into_iter()
+            .find(|p| p.id == pid)
+            .ok_or_else(|| format!("Project not found: {pid}"))?;
+        return Ok(PathBuf::from(proj.path));
     }
     Ok(dirs::home_dir().unwrap_or_else(|| storage.root_dir().to_path_buf()))
 }

@@ -14,11 +14,13 @@ import {
   getActiveDraft,
   markConvUnreadOnFinish,
   onTurnFinishedDequeue,
+  pushViewerHistoryState,
   restorePromptOnUndo,
   restoreStashedDraft,
   setActiveDraft,
   submitComposerPrompt,
 } from "./state";
+import { findTranscriptMatches } from "./ui/quick_open";
 import {
   formatTokenAnalyticsMarkdownTable,
   parseTokenAnalyticsFromRawText,
@@ -279,5 +281,104 @@ describe("Antigravity slashCommand link serializer & normalizer", () => {
     expect(cliPrompt).toBe(
       "/brainstorming /goal /compact cek /home/mukti/Projects/RustGravity/src/main.ts sama /modv2",
     );
+  });
+
+  it("manages viewer history navigation without duplicating consecutive identical paths and finds chat matches", () => {
+    let st = createInitialState();
+    st = pushViewerHistoryState(st, {
+      payload: {
+        path: "/repo/a.ts",
+        display_name: "a.ts",
+        kind: "code",
+        content: "const a = 1;",
+        media_url: null,
+        mime_type: "text/plain",
+        size_bytes: 12,
+        truncated: false,
+        start_line: 1,
+        end_line: 1,
+        project_rel_path: "a.ts",
+      },
+      rawMode: false,
+      zoom: 0,
+    });
+    st = pushViewerHistoryState(st, {
+      payload: {
+        path: "/repo/a.ts",
+        display_name: "a.ts",
+        kind: "code",
+        content: "const a = 1;",
+        media_url: null,
+        mime_type: "text/plain",
+        size_bytes: 12,
+        truncated: false,
+        start_line: 1,
+        end_line: 1,
+        project_rel_path: "a.ts",
+      },
+      rawMode: true,
+      zoom: 0,
+    });
+    expect(st.viewerHistory).toHaveLength(1);
+    expect(st.viewerHistory[0].rawMode).toBe(true);
+
+    st = pushViewerHistoryState(st, {
+      payload: {
+        path: "/repo/b.md",
+        display_name: "b.md",
+        kind: "markdown",
+        content: "# Title",
+        media_url: null,
+        mime_type: "text/markdown",
+        size_bytes: 7,
+        truncated: false,
+        start_line: null,
+        end_line: null,
+        project_rel_path: "b.md",
+      },
+      rawMode: false,
+      zoom: 0,
+    });
+    expect(st.viewerHistory).toHaveLength(2);
+    expect(st.viewerHistoryIdx).toBe(1);
+    expect(st.rightPanelTab).toBe("viewer");
+
+    const matches = findTranscriptMatches(
+      {
+        local_id: "c1",
+        turns: [
+          {
+            turn_id: "t1",
+            user_text: "Check alpha setup",
+            created_at_ms: 1,
+            steps: [],
+            usage: null,
+            denied_actions: [],
+          },
+          {
+            turn_id: "t2",
+            user_text: "Nothing here",
+            created_at_ms: 2,
+            steps: [
+              {
+                step_index: 1,
+                kind: "tool",
+                status: "done",
+                text: "",
+                tool_name: "read_file",
+                tool_params_json: '{"Path":"alpha.rs"}',
+                tool_output: null,
+                error_message: null,
+                duration_seconds: null,
+              },
+            ],
+            usage: null,
+            denied_actions: [],
+          },
+        ],
+      },
+      "alpha",
+    );
+    expect(matches).toEqual([0, 1]);
   });
 });

@@ -883,8 +883,11 @@ export function renderComposerHtml(
         <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-files">
           <span class="rg-model-item-main">${ICONS.fileText}<span>Files</span></span>
         </button>
+        <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-image">
+          <span class="rg-model-item-main">${ICONS.layers}<span>Attach Image</span></span>
+        </button>
         <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-folder">
-          <span class="rg-model-item-main">${ICONS.folder}<span>Folder</span></span>
+          <span class="rg-model-item-main">${ICONS.folder}<span>Add Context Folder (--add-dir)</span></span>
         </button>
         <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-mentions">
           <span class="rg-model-item-main">${ICONS.atSign}<span>Mentions</span></span>
@@ -892,9 +895,63 @@ export function renderComposerHtml(
         <button type="button" role="menuitem" class="rg-model-menu-item" data-action="context-add-actions">
           <span class="rg-model-item-main">${ICONS.zap}<span>Actions</span></span>
         </button>
+        ${
+          (state.customizations?.agents?.length ?? 0) > 0
+            ? `<div class="rg-model-menu-divider"></div>
+               <div class="rg-model-menu-header">Agent Profile (--agent)</div>
+               <button type="button" role="menuitem" class="rg-model-menu-item${!activeConv?.agent ? " is-selected" : ""}" data-action="pick-conv-agent" data-agent-name="">
+                 <span class="rg-model-item-main">${ICONS.user}<span>Default Agent</span></span>
+               </button>
+               ${state.customizations!.agents!.slice(0, 8).map((ag) => `
+                 <button type="button" role="menuitem" class="rg-model-menu-item${activeConv?.agent === ag.name ? " is-selected" : ""}" data-action="pick-conv-agent" data-agent-name="${escapeHtml(ag.name)}" title="${escapeHtml(ag.description || ag.name)}">
+                   <span class="rg-model-item-main">${ICONS.user}<span>${escapeHtml(ag.name)}</span></span>
+                 </button>
+               `).join("")}`
+            : ""
+        }
       </div>
     `
     : "";
+
+  const pendingImgs = activeConv
+    ? state.pendingAttachmentsByConv[activeConv.local_id] || []
+    : [];
+  const attachmentsHtml =
+    pendingImgs.length > 0
+      ? `
+      <div class="rg-composer-attachments">
+        ${pendingImgs
+          .map(
+            (att, idx) => `
+          <div class="rg-composer-att-chip">
+            <img src="${escapeHtml(att.media_url)}" alt="${escapeHtml(att.display_name)}" class="rg-composer-att-thumb" />
+            <span class="rg-composer-att-name">${escapeHtml(att.display_name)}</span>
+            <button type="button" class="rg-mini-btn" data-action="remove-composer-attachment" data-att-idx="${idx}" title="Remove attachment">${ICONS.close}</button>
+          </div>
+        `,
+          )
+          .join("")}
+      </div>
+    `
+      : "";
+
+  const extraContextBadges =
+    (activeConv?.additional_dirs?.length ?? 0) > 0 || activeConv?.agent
+      ? `
+      <div class="rg-composer-context-chips">
+        ${
+          activeConv?.agent
+            ? `<span class="rg-context-chip">Agent: ${escapeHtml(activeConv.agent)} <button type="button" class="rg-mini-btn" data-action="pick-conv-agent" data-agent-name="" title="Clear agent">${ICONS.close}</button></span>`
+            : ""
+        }
+        ${(activeConv?.additional_dirs || []).map(
+          (dir) => `
+          <span class="rg-context-chip" title="${escapeHtml(dir)}">${ICONS.folder}<span>${escapeHtml(dir.split(/[\\/]/).filter(Boolean).pop() || dir)}</span> <button type="button" class="rg-mini-btn" data-action="remove-conv-extra-dir" data-dir-path="${escapeHtml(dir)}" title="Remove folder">${ICONS.close}</button></span>
+        `,
+        ).join("")}
+      </div>
+    `
+      : "";
 
   const placeholder =
     state.settings.send_key === "ctrl-enter"
@@ -910,6 +967,9 @@ export function renderComposerHtml(
       <div class="rg-composer-box">
         <div id="composer-popover-slot">${popoverHtml}</div>
         ${draftStashHtml}
+        ${extraContextBadges}
+        ${attachmentsHtml}
+        <input type="file" id="composer-image-file-input" accept="image/*" multiple style="display:none" aria-hidden="true" tabindex="-1" />
         <div class="rg-composer-editor-stack${draftText.length > 0 ? " has-text" : ""}" id="composer-editor-stack">
           <div class="rg-composer-highlight" id="composer-highlight-backdrop" aria-hidden="true">${renderComposerHighlightHtml(draftText, state.customizations)}</div>
           <textarea

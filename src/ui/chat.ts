@@ -9,6 +9,7 @@ import {
   renderConvMoreMenuHtml,
   renderFloatingOverviewHtml,
 } from "./overview_panel";
+import { renderChatSearchBarHtml } from "./quick_open";
 
 export function stepDomKey(
   turnId: string,
@@ -51,6 +52,7 @@ export interface FormattedToolActivity {
   extBadge: string | null;
   fullTitle: string;
   lineRange: string | null;
+  openPath: string | null;
 }
 
 function extractFileDisplay(rawPath: string): {
@@ -151,6 +153,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: step.error_message || toolRaw,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -167,6 +170,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge,
       fullTitle: rawPath || toolRaw,
       lineRange,
+      openPath: rawPath ? `${rawPath}${lineRange || ""}` : null,
     };
   }
 
@@ -182,6 +186,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge,
       fullTitle: rawPath || toolRaw,
       lineRange,
+      openPath: rawPath ? `${rawPath}${lineRange || ""}` : null,
     };
   }
 
@@ -193,6 +198,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge,
       fullTitle: rawPath || toolRaw,
       lineRange,
+      openPath: rawPath ? `${rawPath}${lineRange || ""}` : null,
     };
   }
 
@@ -204,6 +210,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: rawPath || ".",
       lineRange: null,
+      openPath: rawPath || null,
     };
   }
 
@@ -216,6 +223,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: rawPath ? `${target} (${rawPath})` : target,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -237,6 +245,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: cmd || raw,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -248,6 +257,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: q,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -259,6 +269,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: u,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -270,6 +281,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
       extBadge: null,
       fullTitle: role,
       lineRange: null,
+      openPath: null,
     };
   }
 
@@ -279,6 +291,7 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
     extBadge: null,
     fullTitle: step.tool_params_json || toolRaw,
     lineRange: null,
+    openPath: null,
   };
 }
 
@@ -360,7 +373,11 @@ export function formatToolRowLabelHtml(step: StepRecord): string {
   const rangeHtml = info.lineRange
     ? `<span class="rg-step-range">${escapeHtml(info.lineRange)}</span>`
     : "";
-  return `<span class="rg-step-verb">${escapeHtml(info.verb)}</span>${badgeHtml}<span class="rg-step-target">${escapeHtml(info.target)}</span>${rangeHtml}`;
+  const targetInner = `${badgeHtml}<span class="rg-step-target">${escapeHtml(info.target)}</span>${rangeHtml}`;
+  const targetHtml = info.openPath
+    ? `<button type="button" class="rg-step-file-btn" data-action="open-local-file" data-file-path="${escapeHtml(info.openPath)}" title="Open in Right Side Panel">${targetInner}</button>`
+    : targetInner;
+  return `<span class="rg-step-verb">${escapeHtml(info.verb)}</span>${targetHtml}`;
 }
 
 export function formatThinkingRowLabel(step: StepRecord): string {
@@ -714,11 +731,26 @@ export function renderTurn(
     })
     .join("");
 
+  const stallInfo = state.stalledByConv[convId];
+  const isStalled = Boolean(isTurnRunning && stallInfo?.isStalled);
+  const quietSuffix =
+    !isStalled && stallInfo && stallInfo.idleSeconds >= 45
+      ? ` (quiet ${stallInfo.idleSeconds}s)`
+      : "";
   const liveProgressHtml = isTurnRunning
-    ? `
+    ? isStalled
+      ? `
+      <div class="rg-live-turn-bar is-stalled" id="live-turn-progress-bar" data-turn-id="${escapeHtml(turn.turn_id)}">
+        <span class="rg-stall-icon" aria-hidden="true">${ICONS.alertCircle}</span>
+        <span class="rg-live-turn-label" id="live-turn-progress-label">No updates for ${escapeHtml(formatElapsedDuration((stallInfo?.idleSeconds || 60) * 1000))} — may be stalled</span>
+        <span class="rg-live-turn-elapsed" id="live-turn-elapsed">${escapeHtml(elapsedText)}</span>
+        <button type="button" class="rg-mini-btn rg-stall-stop-btn" data-action="stop-stalled-conv" data-conv-id="${escapeHtml(convId)}" title="Force stop stalled session">Stop</button>
+      </div>
+    `
+      : `
       <div class="rg-live-turn-bar" id="live-turn-progress-bar" data-turn-id="${escapeHtml(turn.turn_id)}">
         <span class="rg-spinner" aria-hidden="true"></span>
-        <span class="rg-live-turn-label" id="live-turn-progress-label">${escapeHtml(describeLiveTurnProgress(turn))}</span>
+        <span class="rg-live-turn-label" id="live-turn-progress-label">${escapeHtml(describeLiveTurnProgress(turn) + quietSuffix)}</span>
         <span class="rg-live-turn-elapsed" id="live-turn-elapsed">${escapeHtml(elapsedText)}</span>
       </div>
     `
@@ -934,18 +966,33 @@ export function renderChatAreaHtml(
   const isLoadingTranscript =
     Boolean(activeConv) && state.loadingTranscriptId === activeConv?.local_id;
 
+  const matchSet = state.chatSearch.open
+    ? new Set(state.chatSearch.matchIndices)
+    : null;
+  const activeMatchTurnIdx =
+    state.chatSearch.open && state.chatSearch.matchIndices.length > 0
+      ? state.chatSearch.matchIndices[
+          Math.max(0, Math.min(state.chatSearch.activeMatch, state.chatSearch.matchIndices.length - 1))
+        ]
+      : -1;
+
   const bodyHtml =
     turns.length > 0
       ? turns
-          .map((t, idx) =>
-            renderTurn(
+          .map((t, idx) => {
+            const turnHtml = renderTurn(
               state,
               activeConv!.local_id,
               t,
               idx === turns.length - 1,
               turnDurations,
-            ),
-          )
+            );
+            if (!matchSet?.has(idx)) {
+              return turnHtml;
+            }
+            const cls = idx === activeMatchTurnIdx ? "is-search-active-match" : "is-search-match";
+            return `<div class="${cls}" data-search-turn-idx="${idx}">${turnHtml}</div>`;
+          })
           .join("")
       : isLoadingTranscript
         ? `
@@ -963,10 +1010,6 @@ export function renderChatAreaHtml(
       </div>
     `;
 
-  const showDiffButton =
-    state.settings.interface_layout === "software-engineering" ||
-    state.diffDrawerOpen ||
-    true;
   const overview = activeConv
     ? state.overviewByConv[activeConv.local_id]
     : undefined;
@@ -995,15 +1038,12 @@ export function renderChatAreaHtml(
           ${ICONS.overviewList}
           ${hasRunningTask ? `<span class="rg-live-dot rg-dot-corner"></span>` : ""}
         </button>
-        ${
-          showDiffButton
-            ? `<button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Right Side Panel (Ctrl+Shift+B)">${ICONS.panelRight}</button>`
-            : ""
-        }
+        <button type="button" class="rg-icon-btn${state.diffDrawerOpen ? " is-active" : ""}" data-action="toggle-diff-drawer" title="Toggle Right Side Panel (Ctrl+Shift+B)">${ICONS.panelRight}</button>
       </div>
     </div>
 
     ${stickyTopCard}
+    ${renderChatSearchBarHtml(state.chatSearch)}
 
     <div class="rg-chat-body-wrap">
       <div class="rg-chat-scroll" id="chat-scroll-container">

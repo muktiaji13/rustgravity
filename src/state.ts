@@ -1,6 +1,8 @@
 import type {
   AgyHealth,
+  AntigravityUpdateStatus,
   AppSettings,
+  ComposerImageAttachment,
   ConversationMeta,
   ConversationOverview,
   CustomizationsSnapshot,
@@ -14,6 +16,8 @@ import type {
   TokenAnalyticsSnapshot,
   Transcript,
 } from "./types";
+import type { ChatSearchState, QuickOpenModalState } from "./ui/quick_open";
+import type { ViewerUiState, WebPreviewUiState } from "./ui/right_viewer";
 
 export type SettingsTab =
   | "general"
@@ -35,7 +39,9 @@ export type RightPanelTab =
   | "files"
   | "tasks"
   | "artifacts"
-  | "skill";
+  | "skill"
+  | "viewer"
+  | "web";
 
 export interface SelectedSkillDocState {
   name: string;
@@ -63,7 +69,10 @@ export interface AppState {
   inFlightByConv: Record<string, boolean>;
   unreadByConv: Record<string, boolean>;
   turnStartedAtByConv: Record<string, number>;
+  lastEventAtByConv: Record<string, number>;
+  stalledByConv: Record<string, { idleSeconds: number; isStalled: boolean }>;
   queuedPromptsByConv: Record<string, string[]>;
+  pendingAttachmentsByConv: Record<string, ComposerImageAttachment[]>;
   draftByConv: Record<string, string>;
   pendingNewDraft: string;
   stashedDraftsByConv: Record<string, string[]>;
@@ -80,6 +89,7 @@ export interface AppState {
   overviewOpen: boolean;
   diffDrawerOpen: boolean;
   rightPanelTab: RightPanelTab;
+  rightDrawerWidth: number;
   workspaceFiles: string[];
   filesFilterQuery: string;
   selectedFilePreview: FilePreviewContent | null;
@@ -87,6 +97,13 @@ export interface AppState {
   selectedTaskLogPreview: FilePreviewContent | null;
   selectedArtifactPreview: FilePreviewContent | null;
   selectedSkillPreview: SelectedSkillDocState | null;
+  viewer: ViewerUiState | null;
+  viewerHistory: ViewerUiState[];
+  viewerHistoryIdx: number;
+  webPreview: WebPreviewUiState | null;
+  quickOpen: QuickOpenModalState;
+  chatSearch: ChatSearchState;
+  antigravityUpdate: AntigravityUpdateStatus | null;
   overviewByConv: Record<string, ConversationOverview>;
   searchQuery: string;
 }
@@ -119,7 +136,7 @@ export function createInitialState(): AppState {
       notifications_enabled: true,
       sound_enabled: false,
       sound_volume: 80,
-      link_open_mode: "external",
+      link_open_mode: "side-panel",
       download_dir: "",
       browser_allowed_domains: "",
       profile_display_name: "",
@@ -152,7 +169,10 @@ export function createInitialState(): AppState {
     inFlightByConv: {},
     unreadByConv: {},
     turnStartedAtByConv: {},
+    lastEventAtByConv: {},
+    stalledByConv: {},
     queuedPromptsByConv: {},
+    pendingAttachmentsByConv: {},
     draftByConv: {},
     pendingNewDraft: "",
     stashedDraftsByConv: {},
@@ -169,6 +189,7 @@ export function createInitialState(): AppState {
     overviewOpen: false,
     diffDrawerOpen: false,
     rightPanelTab: "review",
+    rightDrawerWidth: 420,
     workspaceFiles: [],
     filesFilterQuery: "",
     selectedFilePreview: null,
@@ -176,6 +197,13 @@ export function createInitialState(): AppState {
     selectedTaskLogPreview: null,
     selectedArtifactPreview: null,
     selectedSkillPreview: null,
+    viewer: null,
+    viewerHistory: [],
+    viewerHistoryIdx: -1,
+    webPreview: null,
+    quickOpen: { open: false, query: "", selectedIndex: 0, files: [] },
+    chatSearch: { open: false, query: "", matchIndices: [], activeMatch: 0 },
+    antigravityUpdate: null,
     overviewByConv: {},
     searchQuery: "",
   };
@@ -274,6 +302,11 @@ export function submitComposerPrompt(
         ...state.turnStartedAtByConv,
         [convId]: Date.now(),
       },
+      lastEventAtByConv: {
+        ...state.lastEventAtByConv,
+        [convId]: Date.now(),
+      },
+      stalledByConv: omitKey(state.stalledByConv, convId),
       lastErrorByConv: {
         ...state.lastErrorByConv,
         [convId]: null,
@@ -297,6 +330,8 @@ export function onTurnFinishedDequeue(
           [convId]: false,
         },
         turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
+        lastEventAtByConv: omitKey(state.lastEventAtByConv, convId),
+        stalledByConv: omitKey(state.stalledByConv, convId),
       },
       dispatchNext: null,
     };
@@ -314,6 +349,11 @@ export function onTurnFinishedDequeue(
         ...state.turnStartedAtByConv,
         [convId]: Date.now(),
       },
+      lastEventAtByConv: {
+        ...state.lastEventAtByConv,
+        [convId]: Date.now(),
+      },
+      stalledByConv: omitKey(state.stalledByConv, convId),
       queuedPromptsByConv: {
         ...state.queuedPromptsByConv,
         [convId]: rest,
@@ -371,6 +411,8 @@ export function restorePromptOnUndo(
       [convId]: false,
     },
     turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
+    lastEventAtByConv: omitKey(state.lastEventAtByConv, convId),
+    stalledByConv: omitKey(state.stalledByConv, convId),
     unreadByConv: omitKey(state.unreadByConv, convId),
     lastErrorByConv: {
       ...state.lastErrorByConv,
@@ -463,10 +505,43 @@ export function cleanupConvUiState(state: AppState, convId: string): AppState {
     inFlightByConv: omitKey(state.inFlightByConv, convId),
     unreadByConv: omitKey(state.unreadByConv, convId),
     turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
+    lastEventAtByConv: omitKey(state.lastEventAtByConv, convId),
+    stalledByConv: omitKey(state.stalledByConv, convId),
     queuedPromptsByConv: omitKey(state.queuedPromptsByConv, convId),
+    pendingAttachmentsByConv: omitKey(state.pendingAttachmentsByConv, convId),
     draftByConv: omitKey(state.draftByConv, convId),
     stashedDraftsByConv: omitKey(state.stashedDraftsByConv, convId),
     lastErrorByConv: omitKey(state.lastErrorByConv, convId),
+  };
+}
+
+export function pushViewerHistoryState(
+  state: AppState,
+  nextViewer: ViewerUiState,
+): AppState {
+  const cur = state.viewerHistory[state.viewerHistoryIdx];
+  const nextHistory =
+    cur && cur.payload.path === nextViewer.payload.path
+      ? state.viewerHistory.map((item, idx) =>
+          idx === state.viewerHistoryIdx ? nextViewer : item,
+        )
+      : [
+          ...state.viewerHistory.slice(0, state.viewerHistoryIdx + 1),
+          nextViewer,
+        ].slice(-30);
+  const nextIdx =
+    cur && cur.payload.path === nextViewer.payload.path
+      ? state.viewerHistoryIdx
+      : nextHistory.length - 1;
+  return {
+    ...state,
+    viewer: nextViewer,
+    viewerHistory: nextHistory,
+    viewerHistoryIdx: nextIdx,
+    diffDrawerOpen: true,
+    rightPanelTab: "viewer",
+    overviewOpen: false,
+    convMenuOpen: false,
   };
 }
 

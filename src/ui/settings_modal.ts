@@ -25,6 +25,12 @@ export interface SettingsAuxOutput {
   remoteUrlCopied?: boolean;
   remoteError?: string;
   remoteStatusText?: string;
+  pluginStatusText?: string;
+  skillCreateOpen?: boolean;
+  skillCreateError?: string;
+  mcpError?: string;
+  updateBusy?: boolean;
+  updateError?: string;
 }
 
 export function resolveRemoteControlUrl(state: AppState): string {
@@ -48,6 +54,8 @@ interface ShortcutDef {
 }
 
 const SHORTCUT_DEFS: ShortcutDef[] = [
+  { category: "Navigation", label: "Quick Open File in Viewer", keys: ["Ctrl+P"] },
+  { category: "Navigation", label: "Find in Conversation", keys: ["Ctrl+F"] },
   { category: "Navigation", label: "Open Conversation Search", keys: ["Ctrl+K"] },
   { category: "Navigation", label: "New Conversation", keys: ["Ctrl+N"] },
   { category: "Navigation", label: "Select Previous Conversation", keys: ["Alt+Up"] },
@@ -203,6 +211,51 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
       </div>
     </div>
 
+    <div style="font-weight:600;font-size:12.5px;margin:16px 0 8px">Antigravity (<code>agy</code>) &amp; App Updates</div>
+    <div class="rg-settings-group">
+      <div class="rg-settings-row">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:500">
+            <span>Antigravity CLI Status</span>
+            <span class="rg-status-pill${state.antigravityUpdate?.agy_found ?? state.agyHealth.found ? " is-active" : " is-error"}">${state.antigravityUpdate?.agy_found ?? state.agyHealth.found ? "Installed" : "Not Found"}</span>
+            ${(state.antigravityUpdate?.agy_version || state.agyHealth.version) ? `<span style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-muted)">v${escapeHtml(state.antigravityUpdate?.agy_version || state.agyHealth.version || "")}</span>` : ""}
+          </div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px">
+            ${escapeHtml(state.antigravityUpdate?.agy_update_message || (state.agyHealth.found ? "Click Check Updates to verify upstream Antigravity CLI and server daemon status." : state.agyHealth.install_hint))}
+          </div>
+          ${
+            state.antigravityUpdate
+              ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:4px">
+                   Daemon: ${state.antigravityUpdate.server_running ? "Running" : "Stopped"}${state.antigravityUpdate.server_version ? ` (v${escapeHtml(state.antigravityUpdate.server_version)})` : ""}${state.antigravityUpdate.server_needs_restart ? " — Restart recommended" : ""}
+                   ${
+                     state.antigravityUpdate.rustgravity_update_available && state.antigravityUpdate.rustgravity_latest
+                       ? ` · New RustGravity v${escapeHtml(state.antigravityUpdate.rustgravity_latest)} available`
+                       : state.antigravityUpdate.rustgravity_latest
+                         ? ` · RustGravity v${escapeHtml(state.antigravityUpdate.rustgravity_current)} (up to date)`
+                         : ""
+                   }
+                 </div>`
+              : ""
+          }
+          ${aux.updateError ? `<div style="font-size:11.5px;color:var(--accent-red);margin-top:4px">${escapeHtml(aux.updateError)}</div>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex-shrink:0">
+          <button type="button" class="rg-btn-secondary" data-action="check-agy-updates"${aux.updateBusy ? " disabled" : ""}>${aux.updateBusy ? "Checking..." : "Check Updates"}</button>
+          ${
+            (state.antigravityUpdate?.agy_found ?? state.agyHealth.found)
+              ? `<button type="button" class="rg-btn-primary" data-action="run-agy-update" data-update-op="update-cli"${aux.updateBusy ? " disabled" : ""}>Update agy</button>
+                 <button type="button" class="rg-btn-secondary" data-action="run-agy-update" data-update-op="restart-server"${aux.updateBusy ? " disabled" : ""}>Restart Server</button>`
+              : `<button type="button" class="rg-btn-primary" data-action="run-agy-update" data-update-op="install-cli"${aux.updateBusy ? " disabled" : ""}>Install agy CLI</button>`
+          }
+          ${
+            state.antigravityUpdate?.rustgravity_update_available && state.antigravityUpdate?.rustgravity_release_url
+              ? `<a href="${escapeHtml(state.antigravityUpdate.rustgravity_release_url)}" data-close-settings="true" class="rg-btn-secondary" style="text-decoration:none">Get v${escapeHtml(state.antigravityUpdate.rustgravity_latest || "")}</a>`
+              : ""
+          }
+        </div>
+      </div>
+    </div>
+
     <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">Remote Control</div>
     <div class="rg-settings-group">
       <div class="rg-settings-row">
@@ -309,7 +362,7 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
           <div style="font-size:11.5px;color:var(--text-muted)">RustGravity desktop shell + Google Antigravity CLI</div>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
-          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.2.8</span>
+          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.3.0</span>
           <button type="button" class="rg-btn-secondary" data-settings-tab="about">About</button>
         </div>
       </div>
@@ -633,10 +686,11 @@ function renderBrowserTab(state: AppState): string {
       <div class="rg-settings-row">
         <div>
           <div style="font-weight:500">Open links in</div>
-          <div style="font-size:11.5px;color:var(--text-muted)">Choose how external links in chat messages are opened.</div>
+          <div style="font-size:11.5px;color:var(--text-muted)">Choose how web URLs and links in chat messages are opened.</div>
         </div>
         <div class="rg-segmented">
-          <button type="button" class="rg-seg-btn${(s.link_open_mode || "external") === "external" ? " is-active" : ""}" data-action="set-link-open-mode" data-link-mode="external">External Browser</button>
+          <button type="button" class="rg-seg-btn${(s.link_open_mode || "side-panel") === "side-panel" ? " is-active" : ""}" data-action="set-link-open-mode" data-link-mode="side-panel">Side Panel</button>
+          <button type="button" class="rg-seg-btn${s.link_open_mode === "external" ? " is-active" : ""}" data-action="set-link-open-mode" data-link-mode="external">External Browser</button>
           <button type="button" class="rg-seg-btn${s.link_open_mode === "copy-only" ? " is-active" : ""}" data-action="set-link-open-mode" data-link-mode="copy-only">Copy URL Only</button>
         </div>
       </div>
@@ -665,7 +719,7 @@ function renderBrowserTab(state: AppState): string {
   `;
 }
 
-function renderConversationsTab(state: AppState): string {
+function renderConversationsTab(state: AppState, aux: SettingsAuxOutput): string {
   const c = state.customizations;
   if (!c) {
     return `
@@ -740,9 +794,14 @@ function renderConversationsTab(state: AppState): string {
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 8px;flex-wrap:wrap">
       <div style="font-weight:600;font-size:12.5px">Plugins (${c.plugins.length})</div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <input id="settings-plugin-install-input" class="rg-input-field" style="width:200px;font-size:12px" placeholder="plugin name or git URL..." />
+        <button type="button" class="rg-btn-secondary" data-action="manage-plugin" data-plugin-op="install">Install</button>
+      </div>
     </div>
+    ${aux.pluginStatusText ? `<div style="font-size:11.5px;color:var(--text-secondary);margin:0 0 8px;white-space:pre-wrap">${escapeHtml(aux.pluginStatusText)}</div>` : ""}
     <div class="rg-settings-group">
       ${
         c.plugins.length > 0
@@ -750,7 +809,7 @@ function renderConversationsTab(state: AppState): string {
               .map(
                 (p) => `
           <div class="rg-settings-row">
-            <div>
+            <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px;font-weight:500">
                 <span>${escapeHtml(p.name)}</span>
                 <span class="rg-status-pill">${escapeHtml(p.source)}</span>
@@ -758,12 +817,16 @@ function renderConversationsTab(state: AppState): string {
               </div>
               <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(p.description)}</div>
             </div>
-            ${renderSwitch(
-              p.enabled,
-              "toggle-agy-plugin",
-              `data-plugin-name="${escapeHtml(p.name)}" data-plugin-enabled="${p.enabled ? "true" : "false"}"`,
-              `Toggle plugin ${p.name}`,
-            )}
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+              <button type="button" class="rg-mini-btn" data-action="manage-plugin" data-plugin-op="validate" data-plugin-name="${escapeHtml(p.name)}">Validate</button>
+              <button type="button" class="rg-mini-btn" data-action="manage-plugin" data-plugin-op="uninstall" data-plugin-name="${escapeHtml(p.name)}">Remove</button>
+              ${renderSwitch(
+                p.enabled,
+                "toggle-agy-plugin",
+                `data-plugin-name="${escapeHtml(p.name)}" data-plugin-enabled="${p.enabled ? "true" : "false"}"`,
+                `Toggle plugin ${p.name}`,
+              )}
+            </div>
           </div>
         `,
               )
@@ -772,7 +835,48 @@ function renderConversationsTab(state: AppState): string {
       }
     </div>
 
-    <div style="font-weight:600;font-size:12.5px;margin:14px 0 8px">Rules (${c.rules.length})</div>
+    <div style="font-weight:600;font-size:12.5px;margin:14px 0 8px">MCP Servers (${c.mcp_servers?.length ?? 0})</div>
+    <div class="rg-settings-group">
+      ${
+        (c.mcp_servers?.length ?? 0) > 0
+          ? c.mcp_servers!
+              .map(
+                (m) => `
+          <div class="rg-settings-row">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:500">
+                <span>${escapeHtml(m.name)}</span>
+                <span class="rg-status-pill">${escapeHtml(m.transport)}</span>
+                <span class="rg-status-pill">${escapeHtml(m.source)}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis">${escapeHtml(`${m.target} ${m.args.join(" ")}`.trim())}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+              <button type="button" class="rg-mini-btn" data-action="mcp-manage" data-mcp-op="${m.enabled ? "disable" : "enable"}" data-mcp-name="${escapeHtml(m.name)}">${m.enabled ? "Disable" : "Enable"}</button>
+              <button type="button" class="rg-mini-btn" data-action="mcp-manage" data-mcp-op="remove" data-mcp-name="${escapeHtml(m.name)}">Remove</button>
+            </div>
+          </div>
+        `,
+              )
+              .join("")
+          : `<div class="rg-settings-row"><span style="color:var(--text-muted)">No MCP servers configured.</span></div>`
+      }
+      <div class="rg-settings-row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div style="font-weight:500;font-size:12px">Add MCP Server</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <input id="mcp-add-name" class="rg-input-field" style="width:140px;font-size:12px" placeholder="Server name" />
+          <select id="mcp-add-transport" class="rg-select" style="font-size:12px">
+            <option value="stdio">stdio</option>
+            <option value="http">http</option>
+          </select>
+          <input id="mcp-add-target" class="rg-input-field" style="flex:1;min-width:180px;font-size:12px" placeholder="Command + args or https:// URL" />
+          <button type="button" class="rg-btn-secondary" data-action="mcp-manage" data-mcp-op="add">Add Server</button>
+        </div>
+        ${aux.mcpError ? `<div style="font-size:11.5px;color:var(--accent-red)">${escapeHtml(aux.mcpError)}</div>` : ""}
+      </div>
+    </div>
+
+    <div style="font-weight:600;font-size:12.5px;margin:14px 0 8px">Rules &amp; Workflows (${c.rules.length + (c.workflows?.length ?? 0)})</div>
     <div class="rg-settings-group">
       ${
         c.rules.length > 0
@@ -780,10 +884,14 @@ function renderConversationsTab(state: AppState): string {
               .map(
                 (r) => `
           <div class="rg-settings-row">
-            <div>
+            <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px;font-weight:500">
-                <span>${escapeHtml(r.name)}</span>
-                <span class="rg-status-pill">${escapeHtml(r.scope)}</span>
+                ${
+                  r.path
+                    ? `<button type="button" class="rg-link-btn" data-action="open-local-file" data-file-path="${escapeHtml(r.path)}" data-close-settings="true">${escapeHtml(r.name)}</button>`
+                    : `<span>${escapeHtml(r.name)}</span>`
+                }
+                <span class="rg-status-pill">${escapeHtml(r.scope)} Rule</span>
               </div>
               <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(r.preview)}</div>
             </div>
@@ -792,21 +900,62 @@ function renderConversationsTab(state: AppState): string {
         `,
               )
               .join("")
-          : `<div class="rg-settings-row"><span style="color:var(--text-muted)">No AGENTS.md rules found.</span></div>`
+          : `<div class="rg-settings-row"><span style="color:var(--text-muted)">No AGENTS.md or workspace rules found.</span></div>`
       }
+      ${(c.workflows ?? [])
+        .map(
+          (w) => `
+          <div class="rg-settings-row">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:500">
+                <button type="button" class="rg-link-btn" data-action="open-local-file" data-file-path="${escapeHtml(w.path)}" data-close-settings="true">/${escapeHtml(w.name)}</button>
+                <span class="rg-status-pill">${escapeHtml(w.scope)} Workflow</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(w.description)}</div>
+            </div>
+          </div>
+        `,
+        )
+        .join("")}
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 8px;flex-wrap:wrap">
       <div style="font-weight:600;font-size:12.5px">Skills (${filteredSkills.length})</div>
-      <input
-        type="search"
-        id="settings-skills-search"
-        class="rg-search-input"
-        style="width:220px"
-        placeholder="Filter skills..."
-        value="${escapeHtml(state.skillsQuery)}"
-      />
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="rg-btn-secondary" data-action="import-skill-folder">+ Folder</button>
+        <button type="button" class="rg-btn-secondary" data-action="import-skill-file">+ .zip / SKILL.md</button>
+        <button type="button" class="rg-btn-secondary" data-action="toggle-skill-create">+ Create</button>
+        <input
+          type="search"
+          id="settings-skills-search"
+          class="rg-search-input"
+          style="width:180px"
+          placeholder="Filter skills..."
+          value="${escapeHtml(state.skillsQuery)}"
+        />
+      </div>
     </div>
+    ${
+      aux.skillCreateOpen
+        ? `
+      <div class="rg-settings-group" style="padding:12px 14px;margin-bottom:10px">
+        <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">Create New User Skill</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <input id="skill-create-name" class="rg-input-field" placeholder="Skill slug (e.g. rust-reviewer)" />
+          <input id="skill-create-desc" class="rg-input-field" placeholder="Short description (when agent should use it)" />
+          <textarea id="skill-create-body" class="rg-input-field" rows="4" placeholder="# Instructions&#10;Write SKILL.md markdown instructions..."></textarea>
+          ${aux.skillCreateError ? `<div style="font-size:11.5px;color:var(--accent-red)">${escapeHtml(aux.skillCreateError)}</div>` : ""}
+          <div style="display:flex;gap:8px">
+            <button type="button" class="rg-btn-primary" data-action="submit-create-skill">Save Skill</button>
+            <button type="button" class="rg-btn-secondary" data-action="toggle-skill-create">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `
+        : aux.skillCreateError
+          ? `<div style="font-size:11.5px;color:var(--accent-red);margin-bottom:8px">${escapeHtml(aux.skillCreateError)}</div>`
+          : ""
+    }
     <div class="rg-settings-group">
       ${
         filteredSkills.length > 0
@@ -816,13 +965,24 @@ function renderConversationsTab(state: AppState): string {
           <div class="rg-settings-row">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px;font-weight:500;flex-wrap:wrap">
-                <span>${escapeHtml(sk.name)}</span>
+                <button type="button" class="rg-link-btn" data-action="open-skill-doc" data-skill-name="${escapeHtml(sk.name)}" data-close-settings="true">${escapeHtml(sk.name)}</button>
                 <span class="rg-status-pill">${escapeHtml(sk.scope)}</span>
                 ${sk.excluded ? `<span class="rg-status-pill is-warn">Excluded</span>` : ""}
               </div>
               <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(sk.description)}</div>
             </div>
-            <span style="font-size:11px;color:var(--text-muted);flex-shrink:0">${escapeHtml(formatTokenCount(sk.estimated_tokens))} tok</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+              ${
+                sk.scope === "User" ||
+                (sk.scope === "Global" &&
+                  !sk.path?.includes("/builtin/") &&
+                  !sk.path?.includes("\\builtin\\") &&
+                  !sk.path?.includes("plugins"))
+                  ? `<button type="button" class="rg-mini-btn" data-action="remove-user-skill" data-skill-name="${escapeHtml(sk.name)}">Remove</button>`
+                  : ""
+              }
+              <span style="font-size:11px;color:var(--text-muted)">${escapeHtml(formatTokenCount(sk.estimated_tokens))} tok</span>
+            </div>
           </div>
         `,
               )
@@ -1009,7 +1169,7 @@ function renderAboutTab(): string {
     <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
     <div class="rg-settings-group" style="padding:14px 16px">
       <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-        RustGravity v0.2.8 - Unofficial Desktop UI for Google Antigravity CLI
+        RustGravity v0.3.0 - Unofficial Desktop UI for Google Antigravity CLI
       </div>
       <p style="margin:6px 0;color:var(--text-secondary)">
         Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (Ubuntu / Debian) and Windows.
@@ -1058,7 +1218,7 @@ export function renderSettingsModalHtml(
       contentHtml = renderBrowserTab(state);
       break;
     case "conversations":
-      contentHtml = renderConversationsTab(state);
+      contentHtml = renderConversationsTab(state, aux);
       break;
     case "projects":
       contentHtml = renderProjectsTab(state);

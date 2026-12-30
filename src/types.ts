@@ -36,12 +36,13 @@ export interface AppSettings {
   notifications_enabled?: boolean;
   sound_enabled?: boolean;
   sound_volume?: number;
-  link_open_mode?: "external" | "copy-only";
+  link_open_mode?: "side-panel" | "external" | "copy-only";
   download_dir?: string;
   browser_allowed_domains?: string;
   profile_display_name?: string;
   telemetry_enabled?: boolean;
   marketing_emails?: boolean;
+  right_drawer_width?: number;
 }
 
 export interface Project {
@@ -72,6 +73,9 @@ export interface ConversationMeta {
   mode: ExecutionMode;
   last_usage: UsageStats | null;
   is_running?: boolean;
+  title_source?: string;
+  additional_dirs?: string[];
+  agent?: string | null;
 }
 
 export interface StepRecord {
@@ -214,6 +218,30 @@ export interface CustomizationRuleItem {
   scope: string;
   preview: string;
   estimated_tokens: number;
+  path?: string;
+}
+
+export interface CustomizationWorkflowItem {
+  name: string;
+  description: string;
+  scope: string;
+  path: string;
+  estimated_tokens: number;
+}
+
+export interface McpServerItem {
+  name: string;
+  transport: string;
+  target: string;
+  args: string[];
+  enabled: boolean;
+  source: string;
+  config_path?: string;
+}
+
+export interface AgentItem {
+  name: string;
+  description: string;
 }
 
 export interface CustomizationPluginItem {
@@ -232,6 +260,9 @@ export interface CustomizationsSnapshot {
   skills: CustomizationSkillItem[];
   rules: CustomizationRuleItem[];
   plugins: CustomizationPluginItem[];
+  workflows?: CustomizationWorkflowItem[];
+  mcp_servers?: McpServerItem[];
+  agents?: AgentItem[];
 }
 
 export interface SubagentSummaryItem {
@@ -256,6 +287,8 @@ export interface BrainArtifactItem {
   summary: string;
   updated_at_ms: number;
   is_markdown: boolean;
+  full_path?: string;
+  media_kind?: string;
 }
 
 export interface ConversationOverview {
@@ -269,6 +302,43 @@ export interface FilePreviewContent {
   content: string;
   truncated: boolean;
   size_bytes: number;
+}
+
+export interface ViewerPayload {
+  path: string;
+  display_name: string;
+  kind: "markdown" | "code" | "image" | "video" | "audio" | "pdf" | "binary";
+  content: string;
+  media_url: string | null;
+  mime_type: string;
+  size_bytes: number;
+  truncated: boolean;
+  start_line: number | null;
+  end_line: number | null;
+  project_rel_path: string | null;
+}
+
+export interface ComposerImageAttachment {
+  path: string;
+  display_name: string;
+  media_url: string;
+  size_bytes: number;
+}
+
+export interface AntigravityUpdateStatus {
+  agy_found: boolean;
+  agy_version: string | null;
+  agy_path: string | null;
+  agy_update_message: string;
+  agy_update_available: boolean;
+  server_running: boolean;
+  server_version: string | null;
+  server_needs_restart: boolean;
+  rustgravity_current: string;
+  rustgravity_latest: string | null;
+  rustgravity_update_available: boolean;
+  rustgravity_release_url: string | null;
+  install_hint: string;
 }
 
 export interface UndoTurnResult {
@@ -305,6 +375,13 @@ export type FrontendStreamEvent =
       turn_id: string;
       step: StepRecord;
       delta: string | null;
+    }
+  | {
+      type: "turn_heartbeat";
+      local_id: string;
+      turn_id: string;
+      idle_seconds: number;
+      is_stalled: boolean;
     }
   | {
       type: "turn_finished";

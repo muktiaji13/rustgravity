@@ -2231,7 +2231,7 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     try {
       await Promise.resolve();
       await Promise.resolve();
-      expect(client.getCustomizations).toHaveBeenCalledWith(false);
+      expect(client.getCustomizations).toHaveBeenCalledWith(false, "proj-1");
 
       const input = root.querySelector<HTMLTextAreaElement>("#composer-input")!;
       input.focus();
@@ -3054,7 +3054,7 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(client.readSkillPreview).toHaveBeenCalledWith("modv2");
+      expect(client.readSkillPreview).toHaveBeenCalledWith("modv2", "proj-1");
       const drawer = root.querySelector(".rg-drawer");
       expect(drawer).not.toBeNull();
       expect(drawer?.textContent).toContain("SKILL.md");
@@ -3424,6 +3424,548 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       );
     } finally {
       unmount();
+    }
+  });
+
+  it("opens file:// links, step files, media with video codec fallback, and embedded Web preview with modal auto-hide in Right Side Panel", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const { client, emit } = createMockClient();
+
+    client.openLocalPathViewer = vi.fn().mockImplementation(async (_projId, target) => {
+      if (target.includes("demo.mp4")) {
+        return {
+          path: "/tmp/demo.mp4",
+          display_name: "demo.mp4",
+          kind: "video",
+          content: "",
+          media_url: "http://rgmedia.localhost/tok1/demo.mp4",
+          mime_type: "video/mp4",
+          size_bytes: 2048,
+          truncated: false,
+          start_line: null,
+          end_line: null,
+          project_rel_path: null,
+        };
+      }
+      if (target.includes("notes.md")) {
+        return {
+          path: "/repo/notes.md",
+          display_name: "notes.md",
+          kind: "markdown",
+          content: "# Spec Title\n\nBody paragraph.",
+          media_url: null,
+          mime_type: "text/markdown",
+          size_bytes: 32,
+          truncated: false,
+          start_line: null,
+          end_line: null,
+          project_rel_path: "notes.md",
+        };
+      }
+      return {
+        path: "/repo/src/lib.rs",
+        display_name: "lib.rs",
+        kind: "code",
+        content: "line1\nline2\nline3\nline4\nline5",
+        media_url: null,
+        mime_type: "text/x-rust",
+        size_bytes: 29,
+        truncated: false,
+        start_line: 2,
+        end_line: 4,
+        project_rel_path: "src/lib.rs",
+      };
+    });
+    client.openLocalPathExternally = vi.fn().mockResolvedValue(undefined);
+    client.openWebPreview = vi.fn().mockImplementation(async (url) => url);
+    client.updateWebPreviewBounds = vi.fn().mockResolvedValue(undefined);
+    client.setWebPreviewVisible = vi.fn().mockResolvedValue(undefined);
+    client.webPreviewControl = vi.fn().mockResolvedValue(undefined);
+
+    const unmount = await mountApp(root, client);
+    try {
+      emit({
+        type: "turn_started",
+        local_id: "conv-1",
+        turn_id: "t-v",
+        pid: 12,
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-v",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "read_file",
+          tool_params_json: JSON.stringify({
+            Path: "/repo/src/lib.rs",
+            StartLine: 2,
+            EndLine: 4,
+          }),
+          tool_output: null,
+          error_message: null,
+          duration_seconds: 0.2,
+        },
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-v",
+        delta: null,
+        step: {
+          step_index: 2,
+          kind: "agent-response",
+          status: "done",
+          text: "Inspect [notes](file:///repo/notes.md), [video](file:///tmp/demo.mp4), and [Antigravity](https://antigravity.google).",
+          tool_name: null,
+          tool_params_json: null,
+          tool_output: null,
+          error_message: null,
+          duration_seconds: 0.2,
+        },
+      });
+
+      // 1. Clicking step filename opens code viewer with highlighted #L2-4 lines
+      root.querySelector<HTMLButtonElement>(".rg-step-file-btn")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.openLocalPathViewer).toHaveBeenCalledWith("proj-1", "/repo/src/lib.rs#L2-4");
+      expect(root.querySelectorAll(".rg-code-line.is-highlighted")).toHaveLength(3);
+
+      // 2. Clicking file:// markdown link opens rendered Markdown viewer & allows Preview/Raw toggle
+      const mdLink = Array.from(root.querySelectorAll<HTMLAnchorElement>(".rg-markdown a")).find(
+        (a) => a.getAttribute("href") === "file:///repo/notes.md",
+      )!;
+      mdLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(root.querySelector(".rg-viewer-scroll .rg-markdown h1")?.textContent).toBe("Spec Title");
+      root.querySelector<HTMLButtonElement>("[data-action='set-viewer-raw'][data-viewer-raw='true']")!.click();
+      expect(root.querySelector(".rg-code-viewer")?.textContent).toContain("# Spec Title");
+
+      // 3. Back button navigates history to /repo/src/lib.rs
+      root.querySelector<HTMLButtonElement>("[data-action='viewer-nav-back']")!.click();
+      expect(root.querySelector(".rg-viewer-toolbar")?.textContent).toContain("lib.rs#L2-4");
+
+      // 4. Clicking file:// video shows video tag and unhides codec fallback on decode error
+      const vidLink = Array.from(root.querySelectorAll<HTMLAnchorElement>(".rg-markdown a")).find(
+        (a) => a.getAttribute("href") === "file:///tmp/demo.mp4",
+      )!;
+      vidLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      const vidEl = root.querySelector<HTMLVideoElement>("#right-viewer-video")!;
+      expect(vidEl).not.toBeNull();
+      vidEl.dispatchEvent(new Event("error"));
+      const fallback = root.querySelector<HTMLElement>("#right-viewer-codec-fallback")!;
+      expect(fallback.hidden).toBe(false);
+      root.querySelector<HTMLButtonElement>("#right-viewer-codec-fallback [data-action='open-viewer-external']")!.click();
+      expect(client.openLocalPathExternally).toHaveBeenCalledWith("proj-1", "/tmp/demo.mp4");
+
+      // 5. Clicking https:// opens embedded Web tab & opening Settings hides native child WebView
+      const webLink = Array.from(root.querySelectorAll<HTMLAnchorElement>(".rg-markdown a")).find(
+        (a) => a.getAttribute("href") === "https://antigravity.google",
+      )!;
+      webLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.openWebPreview).toHaveBeenCalled();
+      expect(root.querySelector("#right-web-stage")).not.toBeNull();
+
+      root.querySelector<HTMLButtonElement>("[data-action='open-settings']")!.click();
+      expect(client.setWebPreviewVisible).toHaveBeenCalledWith(false);
+    } finally {
+      unmount();
+      root.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("supports Git stage/diff coloring, Ctrl+P Quick Open, Ctrl+F Chat Find, Skill/MCP/Updates Settings, multitask background spinner, immediate Stop, and stall indicator", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const { client, emit } = createMockClient();
+    const baseBoot = await client.getBootstrapState();
+    baseBoot.conversations.push({
+      local_id: "conv-2",
+      agy_conversation_id: "agy-conv-2",
+      project_id: "proj-1",
+      title: "Second Concurrent Task",
+      pinned: false,
+      created_at_ms: Date.now() - 1000,
+      updated_at_ms: Date.now() - 500,
+      model: "gemini-4-carbon-high",
+      effort: "high",
+      mode: "request-review",
+      last_usage: null,
+    });
+    vi.mocked(client.getBootstrapState).mockResolvedValue(baseBoot);
+    vi.mocked(client.getProjectGitDiff).mockResolvedValue({
+      files: [{ status: " M", path: "README.md" }],
+      diff_text: "diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-Old line\n+New line",
+      is_git_repo: true,
+    });
+    client.gitFileAction = vi.fn().mockResolvedValue({
+      files: [{ status: "M ", path: "README.md" }],
+      diff_text: "+New line",
+      is_git_repo: true,
+    });
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules_tokens: 100,
+      skills_tokens: 200,
+      mcp_tokens: 50,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      workflows: [],
+      mcp_servers: [],
+      skills: [],
+      agents: [],
+    });
+    client.createUserSkill = vi.fn().mockResolvedValue({
+      rules_tokens: 100,
+      skills_tokens: 250,
+      mcp_tokens: 50,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      workflows: [],
+      mcp_servers: [],
+      skills: [
+        {
+          name: "my-custom-skill",
+          description: "Custom test skill",
+          scope: "User",
+          estimated_tokens: 50,
+          excluded: false,
+          path: "/home/u/.gemini/config/skills/my-custom-skill/SKILL.md",
+        },
+      ],
+      agents: [],
+    });
+    client.manageAgyMcp = vi.fn().mockResolvedValue({
+      rules_tokens: 100,
+      skills_tokens: 250,
+      mcp_tokens: 80,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      workflows: [],
+      mcp_servers: [
+        {
+          name: "docs-mcp",
+          transport: "http",
+          target: "https://mcp.example.com",
+          args: [],
+          enabled: true,
+          source: "CLI",
+          config_path: "",
+        },
+      ],
+      skills: [],
+      agents: [],
+    });
+    client.checkAntigravityUpdates = vi.fn().mockResolvedValue({
+      agy_found: true,
+      agy_version: "1.6.1",
+      agy_path: "/usr/bin/agy",
+      agy_update_message: "Up to date",
+      agy_update_available: false,
+      server_running: true,
+      server_version: "1.6.1",
+      server_needs_restart: false,
+      rustgravity_current: "0.3.0",
+      rustgravity_latest: "0.3.0",
+      rustgravity_update_available: false,
+      rustgravity_release_url: null,
+      install_hint: "",
+    });
+    client.openLocalPathViewer = vi.fn().mockResolvedValue({
+      path: "/home/mukti/Projects/MuktOS/src/main.rs",
+      display_name: "main.rs",
+      kind: "code",
+      content: "fn main() {}",
+      media_url: null,
+      mime_type: "text/x-rust",
+      size_bytes: 12,
+      truncated: false,
+      start_line: null,
+      end_line: null,
+      project_rel_path: "src/main.rs",
+    });
+
+    const unmount = await mountApp(root, client);
+    try {
+      // 1. Review tab renders colored diff and stages file
+      root.querySelector<HTMLButtonElement>("[data-action='toggle-diff-drawer']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(root.querySelector(".rg-diff-line.is-add")?.textContent).toContain("+New line");
+      expect(root.querySelector(".rg-diff-line.is-del")?.textContent).toContain("-Old line");
+      root.querySelector<HTMLButtonElement>("[data-action='git-stage-file'][data-file-path='README.md']")!.click();
+      await Promise.resolve();
+      expect(client.gitFileAction).toHaveBeenCalledWith("proj-1", "stage", "README.md", null);
+
+      // 2. Ctrl+P opens Quick Open and picking a file opens it in Viewer
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      const qoInp = root.querySelector<HTMLInputElement>("#quick-open-input")!;
+      expect(qoInp).not.toBeNull();
+      qoInp.value = "main.rs";
+      qoInp.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("[data-action='quick-open-pick'][data-file-path='src/main.rs']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.openLocalPathViewer).toHaveBeenCalledWith("proj-1", "src/main.rs");
+
+      // 3. Ctrl+F finds matching turn in active conversation
+      emit({ type: "turn_started", local_id: "conv-1", turn_id: "t-find", pid: 44 });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-find",
+        delta: "Benchmark needle found here",
+        step: {
+          step_index: 1,
+          kind: "agent-response",
+          status: "done",
+          text: "Benchmark needle found here",
+          tool_name: null,
+          tool_params_json: null,
+          tool_output: null,
+          error_message: null,
+          duration_seconds: 0.1,
+        },
+      });
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+      const findInp = root.querySelector<HTMLInputElement>("#chat-find-input")!;
+      findInp.value = "needle";
+      findInp.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(root.querySelector(".rg-chat-search-count")?.textContent).toBe("1 / 1");
+      expect(root.querySelector(".is-search-active-match")).not.toBeNull();
+
+      // 4. Switch to conv-2 while conv-1 is active/running -> conv-1 stays spinning in sidebar, heartbeat stall flags amber, and Stop clears immediately
+      root.querySelector<HTMLElement>("[data-action='select-conv'][data-conv-id='conv-2']")!.click();
+      await Promise.resolve();
+      const conv1RowSpinning = root.querySelector<HTMLElement>(".rg-conv-item[data-conv-id='conv-1']");
+      expect(conv1RowSpinning?.querySelector(".rg-conv-running")).not.toBeNull();
+
+      emit({
+        type: "turn_heartbeat",
+        local_id: "conv-1",
+        turn_id: "t-find",
+        idle_seconds: 75,
+        is_stalled: true,
+      });
+      const conv1RowStalled = root.querySelector<HTMLElement>(".rg-conv-item[data-conv-id='conv-1']");
+      expect(conv1RowStalled?.classList.contains("is-stalled")).toBe(true);
+      expect(conv1RowStalled?.querySelector(".rg-conv-stalled")).not.toBeNull();
+
+      // Switch back to conv-1 -> sees stalled progress bar + Stop button clears spinner immediately
+      root.querySelector<HTMLElement>("[data-action='select-conv'][data-conv-id='conv-1']")!.click();
+      await Promise.resolve();
+      const stalledBar = root.querySelector<HTMLElement>("#live-turn-progress-bar.is-stalled");
+      expect(stalledBar?.textContent).toContain("may be stalled");
+      stalledBar!.querySelector<HTMLButtonElement>("[data-action='stop-stalled-conv']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.stopChatGeneration).toHaveBeenCalledWith("conv-1");
+      expect(root.querySelector("#live-turn-progress-bar")).toBeNull();
+
+      // 5. Settings Skill Create, MCP Add, and Antigravity Update Checker
+      root.querySelector<HTMLButtonElement>("[data-action='open-settings']")!.click();
+      root.querySelector<HTMLButtonElement>("[data-settings-tab='conversations']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      root.querySelector<HTMLButtonElement>("[data-action='toggle-skill-create']")!.click();
+      root.querySelector<HTMLInputElement>("#skill-create-name")!.value = "my-custom-skill";
+      root.querySelector<HTMLInputElement>("#skill-create-desc")!.value = "Custom test skill";
+      root.querySelector<HTMLTextAreaElement>("#skill-create-body")!.value = "# Body";
+      root.querySelector<HTMLButtonElement>("[data-action='submit-create-skill']")!.click();
+      await Promise.resolve();
+      expect(client.createUserSkill).toHaveBeenCalledWith("my-custom-skill", "Custom test skill", "# Body");
+
+      root.querySelector<HTMLInputElement>("#mcp-add-name")!.value = "docs-mcp";
+      root.querySelector<HTMLSelectElement>("#mcp-add-transport")!.value = "http";
+      root.querySelector<HTMLInputElement>("#mcp-add-target")!.value = "https://mcp.example.com";
+      root.querySelector<HTMLButtonElement>("[data-action='mcp-manage'][data-mcp-op='add']")!.click();
+      await Promise.resolve();
+      expect(client.manageAgyMcp).toHaveBeenCalledWith("add", {
+        name: "docs-mcp",
+        transport: "http",
+        target: "https://mcp.example.com",
+        args: [],
+      });
+
+      root.querySelector<HTMLButtonElement>("[data-settings-tab='application']")!.click();
+      root.querySelector<HTMLButtonElement>("[data-action='check-agy-updates']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.checkAntigravityUpdates).toHaveBeenCalled();
+      expect(root.querySelector("#settings-modal-body")?.textContent).toContain("v1.6.1");
+    } finally {
+      unmount();
+      root.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles staged vs unstaged git actions, Global skill deletion, conversation_updated DOM preservation, and project-scoped skill preview", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+
+    vi.mocked(client.getProjectGitDiff).mockResolvedValue({
+      is_git_repo: true,
+      diff_text: "diff --git a/staged.ts b/staged.ts\n+ok\n",
+      files: [
+        { path: "staged.ts", status: "M " },
+        { path: "unstaged.ts", status: " M" },
+      ],
+    });
+    client.getCustomizations = vi.fn().mockResolvedValue({
+      rules_tokens: 10,
+      skills_tokens: 20,
+      mcp_tokens: 0,
+      token_budget: 20000,
+      rules: [],
+      plugins: [],
+      workflows: [],
+      mcp_servers: [],
+      skills: [
+        {
+          name: "user-global-skill",
+          description: "Global skill",
+          scope: "Global",
+          estimated_tokens: 10,
+          excluded: false,
+          path: "/home/u/.gemini/config/skills/user-global-skill/SKILL.md",
+        },
+        {
+          name: "plugin-skill",
+          description: "Plugin skill",
+          scope: "Plugins",
+          estimated_tokens: 10,
+          excluded: false,
+          path: "/home/u/.gemini/plugins/cache/plugin-skill/SKILL.md",
+        },
+      ],
+      agents: [],
+    });
+    client.readSkillPreview = vi.fn().mockResolvedValue({
+      path: "/home/u/.gemini/config/skills/user-global-skill/SKILL.md",
+      content: "# Skill Docs",
+      size_bytes: 12,
+      truncated: false,
+    });
+
+    const unmount = await mountApp(root, client);
+    try {
+      // 1. Staged ("M ") renders Unstage button while unstaged (" M") renders Stage button
+      root.querySelector<HTMLButtonElement>("[data-action='toggle-diff-drawer']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        root.querySelector("[data-action='git-unstage-file'][data-file-path='staged.ts']"),
+      ).not.toBeNull();
+      expect(
+        root.querySelector("[data-action='git-stage-file'][data-file-path='unstaged.ts']"),
+      ).not.toBeNull();
+
+      // 2. conversation_updated updates breadcrumb & preserves open <details> without rebuilding chat DOM
+      emit({ type: "turn_started", local_id: "conv-1", turn_id: "t-title", pid: 77 });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-title",
+        delta: "Reasoning step",
+        step: {
+          step_index: 1,
+          kind: "thinking",
+          status: "done",
+          text: "Reasoning step",
+          tool_name: null,
+          tool_params_json: null,
+          tool_output: null,
+          error_message: null,
+          duration_seconds: 0.2,
+        },
+      });
+      const details = root.querySelector<HTMLDetailsElement>("details.rg-step-row")!;
+      expect(details).not.toBeNull();
+      details.open = true;
+      emit({
+        type: "conversation_updated",
+        conversation: {
+          local_id: "conv-1",
+          agy_conversation_id: "agy-1",
+          project_id: "proj-1",
+          title: "AI Synthesized Title",
+          pinned: false,
+          created_at_ms: 1000,
+          updated_at_ms: 2000,
+          model: "gemini-4-carbon-high",
+          effort: "high",
+          mode: "request-review",
+          last_usage: null,
+          is_running: false,
+        },
+      });
+      expect(root.querySelector(".rg-breadcrumb-conv")?.textContent).toBe(
+        "AI Synthesized Title",
+      );
+      expect(details.isConnected).toBe(true);
+      expect(details.open).toBe(true);
+
+      // 3. Remove button appears for Global user skill but NOT Plugins skill, and open-skill-doc passes projId
+      root.querySelector<HTMLButtonElement>("[data-action='open-settings']")!.click();
+      root.querySelector<HTMLButtonElement>("[data-settings-tab='conversations']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        root.querySelector(
+          "[data-action='remove-user-skill'][data-skill-name='user-global-skill']",
+        ),
+      ).not.toBeNull();
+      expect(
+        root.querySelector(
+          "[data-action='remove-user-skill'][data-skill-name='plugin-skill']",
+        ),
+      ).toBeNull();
+
+      root
+        .querySelector<HTMLButtonElement>(
+          "[data-action='open-skill-doc'][data-skill-name='user-global-skill']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.readSkillPreview).toHaveBeenCalledWith(
+        "user-global-skill",
+        "proj-1",
+      );
+    } finally {
+      unmount();
+      root.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

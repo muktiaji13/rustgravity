@@ -14,7 +14,7 @@
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.2.8**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Footprint**](#runtime--memory-footprint) · [**Architecture**](#system-architecture) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
+[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.0**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Footprint**](#runtime--memory-footprint) · [**Architecture**](#system-architecture) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
 
 <br/>
 
@@ -28,16 +28,27 @@
 
 ## Runtime & Memory Footprint
 
-For a visual feature tour, see [rustgravity.mukutist.my.id](https://rustgravity.mukutist.my.id/). Below is the engineering comparison between running an Electron shell versus wrapping `agy` directly in **Rust + Tauri v2** (measured idle on Linux laptop hardware with Intel Celeron N4020, 8 GB RAM):
+For a visual feature tour, see [rustgravity.mukutist.my.id](https://rustgravity.mukutist.my.id/). Below is the engineering comparison and real `/proc/<pid>/smaps_rollup` measurement of **`RustGravity v0.3.0`** on Linux (`Intel Celeron N4020 @ 1.10GHz`, `8 GB RAM`, `WebKitGTK 4.1`):
 
-| Layer / Metric | Antigravity Desktop (Electron) | RustGravity (Rust + Tauri v2) |
+| Layer / Metric | Antigravity Desktop (Electron) | RustGravity v0.3.0 (Rust + Tauri v2) |
 | --- | --- | --- |
 | **Process Model** | Bundled Chromium + Node workers | Single Rust binary + OS WebView + on-demand `agy` child |
-| **Idle RSS Footprint** | `> 1,000 MB (> 1 GB)` | `~100-160 MB` |
-| **Idle CPU / Timers** | Background renderer timers | `~0%` (0 idle polling timers; event-driven IPC) |
-| **IPC Transport** | Electron renderer/main bridges | Tauri v2 commands + `agy://stream` NDJSON events |
-| **Installer Footprint** | `~100-250 MB` | `~3.8-6.4 MB` (`.exe`, `.msi`, `.deb`, `.tar.gz`) |
+| **Rust Core Process (`rustgravity`)** | N/A | **`65.9–88.1 MiB PSS`** (`93.3–152.9 MiB RSS`) |
+| **Full Desktop UI Shell (+ WebKitGTK)** | `> 1,000 MB (> 1 GB)` typical idle | **`~238.1 MiB PSS`** (`~402.4 MiB RSS`, ~4x+ lower) |
+| **Right Side Panel Delta** | Heavy bundled editor panes | **~0–2 MiB delta** (`237.7 MiB PSS` Viewer open) |
+| **Active `agy` Child Session (×1)** | Persistent Electron backend workers | `+412.2 MiB PSS` while warm/active (auto-reaped after 5m idle) |
+| **Idle CPU / Timers** | Background renderer timers | `~0%` idle background polling timers; event-driven IPC |
+| **On-Disk / Installer Footprint** | `524 MB` `/opt/antigravity` (`~100–250 MB` pkg) | **`4.89 MiB` `.deb`** / **`6.30 MiB` `.tar.gz`** (`17.1 MiB` ELF binary) |
 | **UI Stack** | Full Electron / React bundle | Zero-framework Vanilla TypeScript (`marked` + `dompurify` + `uqr`) |
+
+### Verified `v0.3.0` Linux RAM Table (`/proc/<pid>/smaps_rollup`)
+
+| Scenario (Intel Celeron N4020, 8 GB RAM) | UI Shell PSS | UI Shell RSS | `agy` Child PSS | Combined Total PSS (RSS) |
+| --- | --- | --- | --- | --- |
+| **Clean Idle** (zero history, 7s settle) | `281.9 MiB` | `446.0 MiB` | `0.0 MiB` | `281.9 MiB` (`446.0 MiB`) |
+| **Loaded Workspace Idle** (22s settled, 1 warm `agy`) | `238.1 MiB` | `402.4 MiB` | `412.2 MiB` | `650.3 MiB` (`833.5 MiB`) |
+| **Right Side Panel Open** (`Ctrl+P` Markdown Viewer) | `237.7 MiB` | `402.0 MiB` | `412.1 MiB` | `649.9 MiB` (`833.2 MiB`) |
+| **Long-Settled UI Only** (post 5m `agy` idle reap, `v0.2.8` ref) | `296.6 MiB` (`65.9 MiB` Rust) | `352.3 MiB` (`93.3 MiB` Rust) | `0.0 MiB` | `296.6 MiB` (`352.3 MiB`) |
 
 ---
 
@@ -46,12 +57,12 @@ For a visual feature tour, see [rustgravity.mukutist.my.id](https://rustgravity.
 RustGravity separates process supervision, local `.gemini` state discovery, and DOM rendering into two thin layers:
 
 1. **Rust Backend (`src-tauri/src/`):**
-   - **Stream-JSON Supervisor (`session.rs`, `protocol.rs`):** Maintains warm `agy --input-format stream-json --output-format stream-json` worker handles per active turn with `tokio::process`, incremental NDJSON line framing, permission denial capture, and automatic idle reaping after inactivity.
-   - **Non-Blocking Bootstrap & Antigravity Sync (`antigravity_sync.rs`, `storage.rs`):** Opens the UI immediately from local JSON indexes (`projects.json`, `conversations_index.json`, `settings.json`), then incrementally reconciles read-only `conversation_summaries.db` entries and tail-reads `brain/` `.jsonl` transcripts (`logs/transcript.jsonl`), computes token analytics, scans customizations under the `20,000`-token prompt budget, and inspects workspace Git diffs/files (`workspace.rs`).
-   - **CLI & System Integration (`agy_cli.rs`, `linux_env.rs`):** Discovers `agy`, parses model families and usage quota snapshots (`agy usage --json`), caches Google OAuth `userinfo` display name and base64 avatar (`google_profile_cache.json`), constructs Remote Control `AccountChooser` + `/r/<id>-v2` deep links, updates `cliRemoteControlHostname` via `agy remote-control start --name`, and manages Linux `systemd-inhibit` sleep locks (`SleepInhibitorManager`).
+   - **Multi-Task Stream-JSON Supervisor (`session.rs`, `protocol.rs`):** Maintains per-conversation warm `agy --input-format stream-json --output-format stream-json` worker handles in a concurrent `HashMap` (`max 2` idle sessions without evicting active turns), supports `--add-dir` & `--agent`, terminates entire process groups cleanly on Stop (`kill -s KILL -- -<pgid>` / `taskkill /T /F`), runs a 15s stall & dead-process watchdog (`TurnHeartbeat`), and upgrades provisional prompt titles to AI titles asynchronously.
+   - **Universal Media & Child WebView (`media_viewer.rs`, `web_preview.rs`, `workspace.rs`):** Registers capability-tokenized `rgmedia://` (`http://rgmedia.localhost` on Windows) HTTP `Range` (`206`) streams for images/videos/audio/PDF, opens local `file://` links with `#L` highlights, manages an on-demand native Tauri child `WebView` (`Web` tab) auto-hidden under HTML overlays, and runs Git `stage`/`unstage`/`discard`/`commit` + Markdown export.
+   - **Non-Blocking Bootstrap, Skills/MCP & Updater (`antigravity_sync.rs`, `agy_cli.rs`, `storage.rs`):** Opens UI immediately from local JSON indexes, reconciles read-only SQLite `conversation_summaries.db` and `brain/` transcripts, imports/creates/removes skills (`.zip` Zip-Slip & symlink guarded), manages plugins & MCP servers (`agy mcp`), checks/updates `agy` & server daemon inside Settings, and manages Linux `systemd-inhibit` sleep locks (`SleepInhibitorManager`).
 2. **Vanilla TypeScript Frontend (`src/`):**
-   - **Single-Store Reactive Shell (`main.ts`, `state.ts`, `ipc.ts`):** Routes Tauri IPC calls cleanly (`createTauriApiClient`), supports targeted slot re-renders (preserving chat and settings scroll positions across updates), and batches high-frequency markdown tokens in `requestAnimationFrame` via `StreamBatcher` (`stream_batcher.ts`).
-   - **Security & Component Rendering (`markdown.ts`, `ui/`):** Sanitizes rendered Markdown and strips untrusted `data-action` attributes with DOMPurify, intercepts all anchor clicks through `openExternalUrl`, renders crisp inline/lightbox Remote Control QR SVGs via `uqr` (`ui/qr.ts`), and separates persistent `Overview` floating state (`ui/overview_panel.ts`) from the docked multi-tab right inspector (`ui/right_panel.ts`).
+   - **Single-Store Reactive Shell (`main.ts`, `state.ts`, `ipc.ts`):** Routes Tauri IPC calls (`createTauriApiClient`), supports targeted slot re-renders, `Ctrl+P` Quick Open (`ui/quick_open.ts`), `Ctrl+F` In-Chat Search, image paste/drop attachments, Conversation Forking, and `requestAnimationFrame` delta batching via `StreamBatcher`.
+   - **Security & Component Rendering (`markdown.ts`, `ui/`):** Sanitizes rendered Markdown via DOMPurify, intercepts `file://` links into the Universal Right Side Panel (`ui/right_viewer.ts`, `ui/right_panel.ts`) and `https://` links into Side Panel WebView or external browser, renders color-coded `+`/`-`/`@@` diffs, QR SVGs (`uqr`), and Amber Stall Recovery banners (`ui/sidebar.ts`, `ui/chat.ts`).
 
 ---
 
@@ -63,7 +74,9 @@ RustGravity/
 │   ├── lib.rs                 # Tauri builder, AppContext setup, command handler registry & shutdown hook
 │   ├── main.rs                # Desktop binary entrypoint
 │   ├── commands.rs            # Async #[tauri::command] bridge exposed to src/ipc.ts
-│   ├── models.rs              # Shared serde structs (AppSettings, AgyHealth, RemoteControlStatus, Analytics)
+│   ├── media_viewer.rs        # Capability-tokenized rgmedia protocol & Range streaming + attachment store
+│   ├── web_preview.rs         # On-demand native child WebView lifecycle & URL validation
+│   ├── models.rs              # Shared serde structs (AppSettings, ViewerPayload, Updates, Analytics)
 │   ├── agy_cli.rs             # agy CLI discovery, OAuth login/profile/avatar cache, Remote Control, sleep lock
 │   ├── antigravity_sync.rs    # Read-only SQLite summary import, tail JSONL loader, token analytics, customizations
 │   ├── session.rs             # Persistent/warm agy stream-json process lifecycle and turn execution
@@ -86,7 +99,9 @@ RustGravity/
 │       ├── chat.ts            # Header controls, transcript steps, inline Permission Review banner
 │       ├── composer.ts        # Floating pill composer, grouped model/effort submenu, mode & context popovers
 │       ├── overview_panel.ts  # Persistent floating Overview card & live task aggregation
-│       ├── right_panel.ts     # Docked Right Side Panel (Review diff, Files, Tasks, Artifacts)
+│       ├── right_panel.ts     # Resizable Right Side Panel (Review diff+git, Files, Tasks, Artifacts, Viewer, Web)
+│       ├── right_viewer.ts    # Universal Markdown, line-highlighted code, image, video, PDF & Web stage renderer
+│       ├── quick_open.ts      # Ctrl+P Workspace Quick-Open modal & Ctrl+F In-Chat Search bar
 │       ├── diff_drawer.ts     # Re-export compatibility shim for right_panel.ts
 │       ├── settings_modal.ts  # Settings parity UI, Account profile, Remote Control settings, Customizations
 │       ├── token_analytics.ts # 24h & All-Time KPI cards + Top Models Markdown/HTML table
@@ -104,16 +119,16 @@ RustGravity/
 
 ## Download & Install
 
-Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.2.8`**):
+Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.0`**):
 
 | Platform | Format | Package | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.2.8_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_amd64.deb) | ~6.1 MB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.2.8_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_amd64.AppImage) | ~84.5 MB |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.2.8-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/rustgravity-0.2.8-linux-x86_64.tar.gz) | ~6.1 MB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.2.8_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_x64-setup.exe) | ~3.8 MB |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.2.8_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/RustGravity_0.2.8_x64_en-US.msi) | ~5.5 MB |
-| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.2.8/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.0_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.deb) | ~4.9 MiB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.0_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.AppImage) | ~85 MB (CI) |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.0-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/rustgravity-0.3.0-linux-x86_64.tar.gz) | ~6.3 MiB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.0_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64-setup.exe) | ~4.0 MB (CI) |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.0_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64_en-US.msi) | ~5.6 MB (CI) |
+| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/SHA256SUMS.txt) | < 1 KB |
 
 ### Prerequisites
 
@@ -129,12 +144,12 @@ Prebuilt cross-platform packages are published under [GitHub Releases](https://g
 
 ```bash
 # Ubuntu / Debian
-sudo apt install ./RustGravity_0.2.8_amd64.deb
+sudo apt install ./RustGravity_0.3.0_amd64.deb
 rustgravity
 
 # AppImage
-chmod +x RustGravity_0.2.8_amd64.AppImage
-./RustGravity_0.2.8_amd64.AppImage
+chmod +x RustGravity_0.3.0_amd64.AppImage
+./RustGravity_0.3.0_amd64.AppImage
 ```
 
 ---

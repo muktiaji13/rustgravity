@@ -1,6 +1,6 @@
 [package]
 name = "rustgravity"
-version = "0.2.8"
+version = "0.3.0"
 description = "Unofficial lightweight desktop UI client for Google Antigravity CLI (agy)"
 authors = ["Mukti"]
 license = "GPL-3.0-or-later"
@@ -17,7 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +27,7 @@ ignore = "0.4"
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"

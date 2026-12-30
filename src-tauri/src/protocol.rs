@@ -256,6 +256,29 @@ pub fn build_session_args(
     remote_control: bool,
     agy_conversation_id: Option<&str>,
 ) -> Vec<String> {
+    build_session_args_with_context(
+        model,
+        effort,
+        mode,
+        sandbox,
+        remote_control,
+        agy_conversation_id,
+        &[],
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_session_args_with_context(
+    model: &str,
+    effort: &str,
+    mode: ExecutionMode,
+    sandbox: bool,
+    remote_control: bool,
+    agy_conversation_id: Option<&str>,
+    additional_dirs: &[String],
+    agent: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "--input-format".to_string(),
         "stream-json".to_string(),
@@ -288,6 +311,23 @@ pub fn build_session_args(
             args.push("--conversation".to_string());
             args.push(conv_id.trim().to_string());
         }
+    }
+    for dir in additional_dirs {
+        let clean_dir = dir.trim();
+        if !clean_dir.is_empty()
+            && !clean_dir.starts_with('-')
+            && !clean_dir.chars().any(char::is_control)
+        {
+            args.push("--add-dir".to_string());
+            args.push(clean_dir.to_string());
+        }
+    }
+    if let Some(ag) = agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(char::is_control))
+    {
+        args.push("--agent".to_string());
+        args.push(ag.to_string());
     }
     match mode {
         ExecutionMode::RequestReview => {}
@@ -437,5 +477,27 @@ mod tests {
                 "expected no --effort for orchestrator model {orch}: {orch_args:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_build_session_args_with_context_includes_add_dir_and_agent() {
+        let args = build_session_args_with_context(
+            "gemini-4-carbon-high",
+            "high",
+            ExecutionMode::AcceptEdits,
+            false,
+            false,
+            None,
+            &["/tmp/shared-lib".to_string(), "/tmp/docs".to_string()],
+            Some("code-reviewer"),
+        );
+        let add_dirs: Vec<_> = args
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(add_dirs, vec!["/tmp/shared-lib", "/tmp/docs"]);
+        let ag_idx = args.iter().position(|a| a == "--agent").unwrap();
+        assert_eq!(args[ag_idx + 1], "code-reviewer");
     }
 }

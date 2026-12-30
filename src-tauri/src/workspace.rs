@@ -135,14 +135,14 @@ pub async fn inspect_git_changes(
         if line.len() < 4 {
             continue;
         }
-        let status = line[..2].trim().to_string();
+        let raw_xy = line[..2].to_string();
         let raw_path = line[3..].trim();
         let clean_path = match raw_path.split_once(" -> ") {
             Some((_, new_p)) => new_p.trim().trim_matches('"').to_string(),
             None => raw_path.trim_matches('"').to_string(),
         };
         files.push(GitFileChange {
-            status: if status.is_empty() { "M".to_string() } else { status },
+            status: if raw_xy.trim().is_empty() { " M".to_string() } else { raw_xy },
             path: clean_path,
         });
     }
@@ -236,6 +236,140 @@ pub fn read_workspace_file_preview(root: &Path, rel_path: &str) -> Result<FilePr
     })
 }
 
+fn validate_safe_repo_rel_path(root: &Path, raw_rel: &str) -> Result<String, String> {
+    let trimmed = raw_rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(format!("Unsafe or empty file path rejected: {trimmed}"));
+    }
+    let rel = Path::new(trimmed);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Path traversal rejected: {trimmed}"));
+            }
+        }
+    }
+    let canon_root = fs::canonicalize(root)
+        .map_err(|e| format!("Failed resolving workspace root: {e}"))?;
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("Symlink component rejected: {trimmed}"));
+                }
+            }
+        }
+    }
+    let joined = canon_root.join(rel);
+    if joined.exists() {
+        let canon_target = fs::canonicalize(&joined)
+            .map_err(|e| format!("Failed resolving path {trimmed}: {e}"))?;
+        if !canon_target.starts_with(&canon_root) {
+            return Err(format!("File escapes workspace root: {trimmed}"));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn git_file_action(
+    root: &Path,
+    action: &str,
+    rel_path: Option<&str>,
+    commit_message: Option<&str>,
+) -> Result<GitDiffSummary, String> {
+    if !root.is_dir() {
+        return Err(format!("Project directory does not exist: {}", root.display()));
+    }
+    let (has_head, _) = run_git(root, &["rev-parse", "--verify", "HEAD"]).await?;
+
+    match action {
+        "stage" => {
+            let rp = validate_safe_repo_rel_path(root, rel_path.unwrap_or_default())?;
+            let (ok, _) = run_git(root, &["add", "--", &rp]).await?;
+            if !ok {
+                return Err(format!("git add failed for {rp}"));
+            }
+        }
+        "unstage" => {
+            let rp = validate_safe_repo_rel_path(root, rel_path.unwrap_or_default())?;
+            let (ok, _) = if has_head {
+                run_git(root, &["reset", "HEAD", "--", &rp]).await?
+            } else {
+                run_git(root, &["rm", "--cached", "-f", "--", &rp]).await?
+            };
+            if !ok {
+                return Err(format!("git unstage failed for {rp}"));
+            }
+        }
+        "discard" => {
+            let rp = validate_safe_repo_rel_path(root, rel_path.unwrap_or_default())?;
+            let (tracked, _) = run_git(root, &["ls-files", "--error-unmatch", "--", &rp]).await?;
+            if tracked {
+                let (ok, _) = run_git(root, &["checkout", "--", &rp]).await?;
+                if !ok {
+                    return Err(format!("git checkout failed for {rp}"));
+                }
+            } else {
+                let target = root.join(&rp);
+                if target.is_file() {
+                    fs::remove_file(&target)
+                        .map_err(|e| format!("Failed removing untracked file {rp}: {e}"))?;
+                }
+            }
+        }
+        "stage-all" => {
+            let (ok, _) = run_git(root, &["add", "-A"]).await?;
+            if !ok {
+                return Err("git add -A failed".to_string());
+            }
+        }
+        "unstage-all" => {
+            let (ok, _) = if has_head {
+                run_git(root, &["reset", "HEAD"]).await?
+            } else {
+                run_git(root, &["rm", "--cached", "-r", "."]).await?
+            };
+            if !ok {
+                return Err("git unstage all failed".to_string());
+            }
+        }
+        "commit" => {
+            let msg = commit_message.map(str::trim).unwrap_or("");
+            if msg.is_empty() {
+                return Err("Commit message cannot be empty".to_string());
+            }
+            let (ok, _) = run_git(root, &["commit", "-m", msg]).await?;
+            if !ok {
+                return Err("git commit failed (ensure staged changes exist and git user.name/email are set)".to_string());
+            }
+        }
+        other => return Err(format!("Unsupported git action: {other}")),
+    }
+
+    if let Ok(mut map) = workspace_files_cache().lock() {
+        map.remove(root);
+    }
+    inspect_git_changes(root, None).await
+}
+
+pub fn export_markdown_file(dest_path: &Path, content: &str) -> Result<String, String> {
+    if dest_path.as_os_str().is_empty() {
+        return Err("Export path cannot be empty".to_string());
+    }
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating export folder {}: {e}", parent.display()))?;
+        }
+    }
+    fs::write(dest_path, content.as_bytes())
+        .map_err(|e| format!("Failed writing exported file {}: {e}", dest_path.display()))?;
+    Ok(dest_path.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +460,80 @@ mod tests {
 
         assert!(read_workspace_file_preview(dir.path(), "../etc/passwd").is_err());
         assert!(read_workspace_file_preview(dir.path(), "/etc/passwd").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_git_file_action_stages_unstages_discards_commits_and_rejects_traversal() {
+        let repo = tempdir().unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Tester"]);
+        std::fs::write(repo.path().join("a.txt"), "base\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-m", "initial"]);
+
+        std::fs::write(repo.path().join("a.txt"), "base\nmodified\n").unwrap();
+        let sum1 = git_file_action(repo.path(), "stage", Some("a.txt"), None).await.unwrap();
+        assert!(sum1.files.iter().any(|f| f.path == "a.txt" && f.status.contains('M')));
+
+        let sum2 = git_file_action(repo.path(), "unstage", Some("a.txt"), None).await.unwrap();
+        assert!(sum2.diff_text.contains("+modified"));
+
+        let sum3 = git_file_action(repo.path(), "discard", Some("a.txt"), None).await.unwrap();
+        assert!(sum3.files.is_empty());
+        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "base\n");
+
+        std::fs::write(repo.path().join("b.txt"), "hello\n").unwrap();
+        git_file_action(repo.path(), "stage-all", None, None).await.unwrap();
+        let sum4 = git_file_action(repo.path(), "commit", None, Some("add b")).await.unwrap();
+        assert!(sum4.files.is_empty());
+
+        assert!(git_file_action(repo.path(), "stage", Some("../secret"), None).await.is_err());
+        assert!(git_file_action(repo.path(), "stage", Some("--all"), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_git_preserves_xy_porcelain_status_and_blocks_symlinks() {
+        let repo = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Tester"]);
+        std::fs::write(repo.path().join("staged.txt"), "v1\n").unwrap();
+        std::fs::write(repo.path().join("unstaged.txt"), "v1\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+
+        std::fs::write(repo.path().join("staged.txt"), "v2\n").unwrap();
+        run(&["add", "staged.txt"]);
+        std::fs::write(repo.path().join("unstaged.txt"), "v2\n").unwrap();
+
+        let summary = inspect_git_changes(repo.path(), None).await.unwrap();
+        let staged = summary.files.iter().find(|f| f.path == "staged.txt").unwrap();
+        let unstaged = summary.files.iter().find(|f| f.path == "unstaged.txt").unwrap();
+        assert_eq!(staged.status, "M ");
+        assert_eq!(unstaged.status, " M");
+
+        #[cfg(unix)]
+        {
+            let target_file = outside.path().join("leak.txt");
+            std::fs::write(&target_file, "secret").unwrap();
+            std::os::unix::fs::symlink(&target_file, repo.path().join("sym.txt")).unwrap();
+            assert!(validate_safe_repo_rel_path(repo.path(), "sym.txt").is_err());
+        }
     }
 }

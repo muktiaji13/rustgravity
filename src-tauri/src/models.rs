@@ -88,6 +88,7 @@ pub struct AppSettings {
     pub profile_display_name: String,
     pub telemetry_enabled: bool,
     pub marketing_emails: bool,
+    pub right_drawer_width: u16,
 }
 
 impl Default for AppSettings {
@@ -124,12 +125,13 @@ impl Default for AppSettings {
             notifications_enabled: true,
             sound_enabled: false,
             sound_volume: 80,
-            link_open_mode: "external".to_string(),
+            link_open_mode: "side-panel".to_string(),
             download_dir: default_download_dir,
             browser_allowed_domains: String::new(),
             profile_display_name: String::new(),
             telemetry_enabled: false,
             marketing_emails: false,
+            right_drawer_width: 420,
         }
     }
 }
@@ -167,6 +169,12 @@ pub struct ConversationMeta {
     pub last_usage: Option<UsageStats>,
     #[serde(default)]
     pub is_running: bool,
+    #[serde(default)]
+    pub title_source: String,
+    #[serde(default)]
+    pub additional_dirs: Vec<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +303,12 @@ pub enum FrontendStreamEvent {
         step: StepRecord,
         delta: Option<String>,
     },
+    TurnHeartbeat {
+        local_id: String,
+        turn_id: String,
+        idle_seconds: u64,
+        is_stalled: bool,
+    },
     TurnFinished {
         local_id: String,
         turn_id: String,
@@ -403,6 +417,37 @@ pub struct CustomizationRuleItem {
     pub scope: String,
     pub preview: String,
     pub estimated_tokens: usize,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomizationWorkflowItem {
+    pub name: String,
+    pub description: String,
+    pub scope: String,
+    pub path: String,
+    pub estimated_tokens: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerItem {
+    pub name: String,
+    pub transport: String,
+    pub target: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub enabled: bool,
+    pub source: String,
+    #[serde(default)]
+    pub config_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentItem {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +468,12 @@ pub struct CustomizationsSnapshot {
     pub skills: Vec<CustomizationSkillItem>,
     pub rules: Vec<CustomizationRuleItem>,
     pub plugins: Vec<CustomizationPluginItem>,
+    #[serde(default)]
+    pub workflows: Vec<CustomizationWorkflowItem>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerItem>,
+    #[serde(default)]
+    pub agents: Vec<AgentItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +501,10 @@ pub struct BrainArtifactItem {
     pub summary: String,
     pub updated_at_ms: u64,
     pub is_markdown: bool,
+    #[serde(default)]
+    pub full_path: String,
+    #[serde(default)]
+    pub media_kind: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +520,46 @@ pub struct FilePreviewContent {
     pub content: String,
     pub truncated: bool,
     pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewerPayload {
+    pub path: String,
+    pub display_name: String,
+    pub kind: String,
+    pub content: String,
+    pub media_url: Option<String>,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+    pub project_rel_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposerImageAttachment {
+    pub path: String,
+    pub display_name: String,
+    pub media_url: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AntigravityUpdateStatus {
+    pub agy_found: bool,
+    pub agy_version: Option<String>,
+    pub agy_path: Option<String>,
+    pub agy_update_message: String,
+    pub agy_update_available: bool,
+    pub server_running: bool,
+    pub server_version: Option<String>,
+    pub server_needs_restart: bool,
+    pub rustgravity_current: String,
+    pub rustgravity_latest: Option<String>,
+    pub rustgravity_update_available: bool,
+    pub rustgravity_release_url: Option<String>,
+    pub install_hint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

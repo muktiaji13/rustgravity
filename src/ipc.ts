@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AgyHealth,
+  AntigravityUpdateStatus,
   AppSettings,
   BootstrapState,
+  ComposerImageAttachment,
   ConversationMeta,
   ConversationOverview,
   CustomizationsSnapshot,
@@ -22,6 +24,7 @@ import type {
   TokenAnalyticsSnapshot,
   Transcript,
   UndoTurnResult,
+  ViewerPayload,
 } from "./types";
 
 export interface ApiClient {
@@ -84,11 +87,88 @@ export interface ApiClient {
   conversationsMaintenance(action: "list" | "compact"): Promise<string>;
   logoutAgy?(): Promise<AgyHealth>;
   getTokenAnalytics?(): Promise<TokenAnalyticsSnapshot>;
-  getCustomizations?(forceRefresh?: boolean): Promise<CustomizationsSnapshot>;
+  getCustomizations?(
+    forceRefresh?: boolean,
+    projectId?: string | null,
+  ): Promise<CustomizationsSnapshot>;
   toggleAgyPlugin?(
     pluginName: string,
     enabled: boolean,
   ): Promise<CustomizationsSnapshot>;
+  manageAgyPlugin?(
+    op: "install" | "uninstall" | "validate",
+    target: string,
+  ): Promise<{ snapshot: CustomizationsSnapshot | null; output: string }>;
+  manageAgyMcp?(
+    op: "add" | "remove" | "enable" | "disable",
+    params: {
+      name: string;
+      transport?: string;
+      target?: string;
+      args?: string[];
+      env?: string[];
+    },
+  ): Promise<CustomizationsSnapshot>;
+  importUserSkill?(sourcePath: string): Promise<CustomizationsSnapshot>;
+  createUserSkill?(
+    name: string,
+    description: string,
+    instructions: string,
+  ): Promise<CustomizationsSnapshot>;
+  removeUserSkill?(name: string): Promise<CustomizationsSnapshot>;
+  pickSkillImportDialog?(directoryMode: boolean): Promise<string | null>;
+  checkAntigravityUpdates?(): Promise<AntigravityUpdateStatus>;
+  runAntigravityCliUpdate?(
+    action: "update-cli" | "restart-server" | "install-cli",
+  ): Promise<AntigravityUpdateStatus>;
+  gitFileAction?(
+    projectId: string | null,
+    action: "stage" | "unstage" | "discard" | "stage-all" | "unstage-all" | "commit",
+    relPath?: string | null,
+    commitMessage?: string | null,
+  ): Promise<GitDiffSummary>;
+  exportTranscriptMarkdown?(
+    defaultFilename: string,
+    content: string,
+  ): Promise<string | null>;
+  forkConversation?(localId: string): Promise<ConversationMeta>;
+  updateConversationExtra?(
+    localId: string,
+    additionalDirs: string[],
+    agent: string | null,
+  ): Promise<ConversationMeta>;
+  openLocalPathViewer?(
+    projectId: string | null,
+    target: string,
+  ): Promise<ViewerPayload>;
+  openLocalPathExternally?(
+    projectId: string | null,
+    target: string,
+  ): Promise<void>;
+  saveComposerImage?(
+    convId: string,
+    filename: string,
+    bytes: number[],
+  ): Promise<ComposerImageAttachment>;
+  openWebPreview?(
+    url: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): Promise<string>;
+  updateWebPreviewBounds?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean,
+  ): Promise<void>;
+  setWebPreviewVisible?(visible: boolean): Promise<void>;
+  webPreviewControl?(
+    action: "reload" | "back" | "forward" | "close",
+  ): Promise<void>;
+  onWebPreviewNav?(handler: (url: string) => void): Promise<() => void>;
   clearLocalCaches?(): Promise<void>;
   getConversationOverview?(localId: string): Promise<ConversationOverview>;
   readConversationBrainItem?(
@@ -100,7 +180,10 @@ export interface ApiClient {
     projectId: string | null,
     relPath: string,
   ): Promise<FilePreviewContent>;
-  readSkillPreview?(skillName: string): Promise<FilePreviewContent>;
+  readSkillPreview?(
+    skillName: string,
+    projectId?: string | null,
+  ): Promise<FilePreviewContent>;
   onStreamEvent(
     handler: (event: FrontendStreamEvent) => void,
   ): Promise<() => void>;
@@ -219,15 +302,131 @@ export function createTauriApiClient(): ApiClient {
     logoutAgy: () => invoke<AgyHealth>("logout_agy_cmd"),
     getTokenAnalytics: () =>
       invoke<TokenAnalyticsSnapshot>("get_token_analytics_cmd"),
-    getCustomizations: (forceRefresh) =>
+    getCustomizations: (forceRefresh, projectId) =>
       invoke<CustomizationsSnapshot>("get_customizations_cmd", {
         forceRefresh: forceRefresh ?? false,
+        projectId: projectId ?? null,
       }),
     toggleAgyPlugin: (pluginName, enabled) =>
       invoke<CustomizationsSnapshot>("toggle_agy_plugin_cmd", {
         pluginName,
         enabled,
       }),
+    manageAgyPlugin: (op, target) =>
+      invoke<{ snapshot: CustomizationsSnapshot | null; output: string }>(
+        "manage_agy_plugin_cmd",
+        { op, target },
+      ),
+    manageAgyMcp: (op, params) =>
+      invoke<CustomizationsSnapshot>("manage_agy_mcp_cmd", {
+        op,
+        name: params.name,
+        transport: params.transport ?? null,
+        target: params.target ?? null,
+        args: params.args ?? [],
+        env: params.env ?? [],
+      }),
+    importUserSkill: (sourcePath) =>
+      invoke<CustomizationsSnapshot>("import_user_skill_cmd", { sourcePath }),
+    createUserSkill: (name, description, instructions) =>
+      invoke<CustomizationsSnapshot>("create_user_skill_cmd", {
+        name,
+        description,
+        instructions,
+      }),
+    removeUserSkill: (name) =>
+      invoke<CustomizationsSnapshot>("remove_user_skill_cmd", { name }),
+    async pickSkillImportDialog(directoryMode) {
+      if (!isTauriRuntime()) {
+        return window.prompt(
+          directoryMode
+            ? "Enter path to skill folder:"
+            : "Enter path to .zip or SKILL.md:",
+        );
+      }
+      const picked = await openDialog({
+        directory: directoryMode,
+        multiple: false,
+        title: directoryMode
+          ? "Select Skill Folder (containing SKILL.md)"
+          : "Select Skill (.zip or SKILL.md)",
+        filters: directoryMode
+          ? undefined
+          : [{ name: "Skills", extensions: ["zip", "md", "markdown"] }],
+      });
+      return typeof picked === "string" ? picked : null;
+    },
+    checkAntigravityUpdates: () =>
+      invoke<AntigravityUpdateStatus>("check_antigravity_updates_cmd"),
+    runAntigravityCliUpdate: (action) =>
+      invoke<AntigravityUpdateStatus>("run_antigravity_cli_update_cmd", {
+        action,
+      }),
+    gitFileAction: (projectId, action, relPath, commitMessage) =>
+      invoke<GitDiffSummary>("git_file_action_cmd", {
+        projectId,
+        action,
+        relPath: relPath ?? null,
+        commitMessage: commitMessage ?? null,
+      }),
+    async exportTranscriptMarkdown(defaultFilename, content) {
+      if (!isTauriRuntime()) {
+        return null;
+      }
+      const dest = await saveDialog({
+        defaultPath: defaultFilename,
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+        title: "Export Conversation as Markdown",
+      });
+      if (!dest) return null;
+      return invoke<string>("export_markdown_file_cmd", { destPath: dest, content });
+    },
+    forkConversation: (localId) =>
+      invoke<ConversationMeta>("fork_conversation_cmd", { localId }),
+    updateConversationExtra: (localId, additionalDirs, agent) =>
+      invoke<ConversationMeta>("update_conversation_extra_cmd", {
+        localId,
+        additionalDirs,
+        agent,
+      }),
+    openLocalPathViewer: (projectId, target) =>
+      invoke<ViewerPayload>("open_local_path_viewer_cmd", {
+        projectId,
+        target,
+      }),
+    openLocalPathExternally: (projectId, target) =>
+      invoke<void>("open_local_path_externally_cmd", {
+        projectId,
+        target,
+      }),
+    saveComposerImage: (convId, filename, bytes) =>
+      invoke<ComposerImageAttachment>("save_composer_image_cmd", {
+        convId,
+        filename,
+        bytes,
+      }),
+    openWebPreview: (url, x, y, width, height) =>
+      invoke<string>("open_web_preview_cmd", { url, x, y, width, height }),
+    updateWebPreviewBounds: (x, y, width, height, visible) =>
+      invoke<void>("update_web_preview_bounds_cmd", {
+        x,
+        y,
+        width,
+        height,
+        visible,
+      }),
+    setWebPreviewVisible: (visible) =>
+      invoke<void>("set_web_preview_visible_cmd", { visible }),
+    webPreviewControl: (action) =>
+      invoke<void>("web_preview_control_cmd", { action }),
+    async onWebPreviewNav(handler) {
+      if (!isTauriRuntime()) {
+        return () => {};
+      }
+      return listen<string>("rg://web-preview-nav", (ev) =>
+        handler(ev.payload),
+      );
+    },
     clearLocalCaches: () => invoke<void>("clear_local_caches_cmd"),
     getConversationOverview: (localId) =>
       invoke<ConversationOverview>("get_conversation_overview_cmd", {
@@ -244,9 +443,10 @@ export function createTauriApiClient(): ApiClient {
         projectId,
         relPath,
       }),
-    readSkillPreview: (skillName) =>
+    readSkillPreview: (skillName, projectId) =>
       invoke<FilePreviewContent>("read_skill_preview_cmd", {
         skillName,
+        projectId: projectId ?? null,
       }),
     async onStreamEvent(handler) {
       if (!isTauriRuntime()) {

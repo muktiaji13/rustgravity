@@ -140,6 +140,12 @@ export function renderConvMoreMenuHtml(state: AppState): string {
       <button type="button" class="rg-model-menu-item" role="menuitem" data-action="conv-menu-copy-markdown"${activeConv ? "" : " disabled"}>
         <span class="rg-model-item-main">${ICONS.copy}<span>Copy Transcript</span></span>
       </button>
+      <button type="button" class="rg-model-menu-item" role="menuitem" data-action="conv-menu-export-markdown"${activeConv ? "" : " disabled"}>
+        <span class="rg-model-item-main">${ICONS.fileText}<span>Export Markdown...</span></span>
+      </button>
+      <button type="button" class="rg-model-menu-item" role="menuitem" data-action="conv-menu-fork"${activeConv ? "" : " disabled"}>
+        <span class="rg-model-item-main">${ICONS.layers}<span>Fork Conversation</span></span>
+      </button>
       <button type="button" class="rg-model-menu-item" role="menuitem" data-action="conv-menu-copy-id"${activeConv ? "" : " disabled"}>
         <span class="rg-model-item-main">${ICONS.code}<span>Copy Conversation ID</span></span>
       </button>

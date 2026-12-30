@@ -19,21 +19,25 @@ function renderConversationRow(
   projectBadge: string | null,
   isRunning: boolean,
   isUnread: boolean,
+  stallInfo?: { idleSeconds: number; isStalled: boolean },
 ): string {
   const isActive = conv.local_id === activeId ? " is-active" : "";
+  const isStalled = Boolean(isRunning && stallInfo?.isStalled);
   const age = formatRelativeAge(conv.updated_at_ms);
   const pinLabel = conv.pinned ? "Unpin" : "Pin";
   const sub = projectBadge
     ? `<div class="rg-conv-sub" style="display:flex;align-items:center;gap:4px">${ICONS.folder}<span>${escapeHtml(projectBadge)}</span></div>`
     : "";
-  const statusSlot = isRunning
-    ? `<span class="rg-conv-running" title="Conversation is running" aria-label="Running">${ICONS.convRunning}</span>`
-    : isUnread
-      ? `<span class="rg-conv-unread-dot" title="Completed (unread)" aria-label="Unread completion"></span>`
-      : `<span class="rg-conv-age" data-age-ts="${conv.updated_at_ms}">${escapeHtml(age)}</span>`;
+  const statusSlot = isStalled
+    ? `<span class="rg-conv-stalled" title="No updates for ${stallInfo!.idleSeconds}s — may be stalled" aria-label="Stalled">${ICONS.alertCircle}</span>`
+    : isRunning
+      ? `<span class="rg-conv-running" title="Conversation is running" aria-label="Running">${ICONS.convRunning}</span>`
+      : isUnread
+        ? `<span class="rg-conv-unread-dot" title="Completed (unread)" aria-label="Unread completion"></span>`
+        : `<span class="rg-conv-age" data-age-ts="${conv.updated_at_ms}">${escapeHtml(age)}</span>`;
 
   return `
-    <div class="rg-conv-item${isActive}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
+    <div class="rg-conv-item${isActive}${isRunning ? " is-running" : ""}${isStalled ? " is-stalled" : ""}${isUnread ? " is-unread" : ""}" data-action="select-conv" data-conv-id="${escapeHtml(conv.local_id)}">
       <div class="rg-conv-main">
         <div class="rg-conv-title">${escapeHtml(conv.title)}</div>
         ${sub}
@@ -114,6 +118,7 @@ export function renderSidebarHtml(
               c.project_id ? projectMap.get(c.project_id)?.name || null : null,
               Boolean(state.inFlightByConv[c.local_id] || c.is_running),
               Boolean(state.unreadByConv[c.local_id]),
+              state.stalledByConv[c.local_id],
             ),
           )
           .join("")
@@ -147,6 +152,7 @@ export function renderSidebarHtml(
                       null,
                       Boolean(state.inFlightByConv[c.local_id] || c.is_running),
                       Boolean(state.unreadByConv[c.local_id]),
+                      state.stalledByConv[c.local_id],
                     ),
                   )
                   .join("")
@@ -169,6 +175,7 @@ export function renderSidebarHtml(
             null,
             Boolean(state.inFlightByConv[c.local_id] || c.is_running),
             Boolean(state.unreadByConv[c.local_id]),
+            state.stalledByConv[c.local_id],
           ),
         )
         .join("")}

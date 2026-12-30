@@ -1,8 +1,43 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { type AppState, type RightPanelTab, formatRelativeAge } from "../state";
+import { renderFileTypeIconHtml } from "./file_icons";
 import { ICONS } from "./icons";
 import { extractConversationTasks } from "./overview_panel";
+import {
+  parseMarkdownFrontmatter,
+  renderUniversalViewerHtml,
+  renderWebPreviewTabHtml,
+} from "./right_viewer";
 import { formatTokenCount } from "./token_analytics";
+
+function renderColoredDiffHtml(rawDiff: string): string {
+  if (!rawDiff.trim()) {
+    return `<div style="padding:10px;color:var(--text-muted)">(No diff hunks to display)</div>`;
+  }
+  return rawDiff
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      let cls = "rg-diff-line";
+      if (
+        line.startsWith("diff --git") ||
+        line.startsWith("index ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("+++ ") ||
+        line.startsWith("===")
+      ) {
+        cls += " is-meta";
+      } else if (line.startsWith("@@")) {
+        cls += " is-hunk";
+      } else if (line.startsWith("+")) {
+        cls += " is-add";
+      } else if (line.startsWith("-")) {
+        cls += " is-del";
+      }
+      return `<div class="${cls}">${escapeHtml(line) || " "}</div>`;
+    })
+    .join("");
+}
 
 function renderReviewTab(
   state: AppState,
@@ -16,28 +51,64 @@ function renderReviewTab(
     return `<div style="padding:14px;color:var(--text-muted)">Active workspace is not a Git repository.</div>`;
   }
 
+  const actionsHeaderHtml =
+    diff.files.length > 0
+      ? `
+      <div class="rg-review-actions-bar">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="rg-mini-btn" data-action="git-stage-all" title="Stage all changes">Stage All</button>
+          <button type="button" class="rg-mini-btn" data-action="git-unstage-all" title="Unstage all changes">Unstage All</button>
+        </div>
+        <div class="rg-review-commit-row">
+          <input
+            type="text"
+            id="git-commit-message-input"
+            class="rg-input-field"
+            style="flex:1;min-width:0;font-size:11.5px;padding:4px 8px"
+            placeholder="Commit staged changes..."
+          />
+          <button type="button" class="rg-btn-primary" style="padding:4px 10px;font-size:11.5px" data-action="git-commit">Commit</button>
+        </div>
+      </div>
+    `
+      : "";
+
   const fileItems =
     diff.files.length > 0
       ? diff.files
           .map((f) => {
             const selected =
               selectedFileFilter === f.path ? " is-selected" : "";
+            const firstCh = f.status[0] ?? " ";
+            const isStaged = f.status.length >= 2 && firstCh !== " " && firstCh !== "?";
+            const badgeText = f.status.trim() || "M";
+            const iconHtml = renderFileTypeIconHtml(f.path, "rg-file-icon-inline", true);
             return `
-            <button
-              type="button"
-              class="rg-popover-item${selected}"
-              data-action="filter-diff-file"
-              data-file-path="${escapeHtml(f.path)}"
-            >
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(f.path)}</span>
-              <span class="rg-status-pill">${escapeHtml(f.status)}</span>
-            </button>
+            <div class="rg-review-file-row${selected}">
+              <button
+                type="button"
+                class="rg-review-file-pick"
+                data-action="filter-diff-file"
+                data-file-path="${escapeHtml(f.path)}"
+                title="Filter diff to ${escapeHtml(f.path)}"
+              >
+                ${iconHtml}
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(f.path)}</span>
+              </button>
+              <div class="rg-review-file-controls">
+                <span class="rg-status-pill">${escapeHtml(badgeText)}</span>
+                <button type="button" class="rg-mini-btn" data-action="${isStaged ? "git-unstage-file" : "git-stage-file"}" data-file-path="${escapeHtml(f.path)}" title="${isStaged ? "Unstage file" : "Stage file"}">${isStaged ? "Unstage" : "Stage"}</button>
+                <button type="button" class="rg-mini-btn" data-action="git-discard-file" data-file-path="${escapeHtml(f.path)}" title="Discard changes in ${escapeHtml(f.path)}">Discard</button>
+                <button type="button" class="rg-mini-btn" data-action="open-local-file" data-file-path="${escapeHtml(f.path)}" title="Open file in Viewer">View</button>
+              </div>
+            </div>
           `;
           })
           .join("")
       : `<div style="padding:6px 8px;color:var(--text-muted);font-size:12px">Working tree clean</div>`;
 
   return `
+    ${actionsHeaderHtml}
     <div class="rg-drawer-files">
       ${
         selectedFileFilter
@@ -46,7 +117,7 @@ function renderReviewTab(
       }
       ${fileItems}
     </div>
-    <div class="rg-drawer-diff">${escapeHtml(diff.diff_text || "(No unstaged diff output)")}</div>
+    <div class="rg-drawer-diff">${renderColoredDiffHtml(diff.diff_text)}</div>
   `;
 }
 
@@ -83,6 +154,7 @@ function renderFilesTab(state: AppState): string {
       <div class="rg-task-terminal-head">
         <span style="font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(preview.path)} (${escapeHtml(formatTokenCount(preview.size_bytes))} B)</span>
         <div style="display:flex;gap:4px;flex-shrink:0">
+          <button type="button" class="rg-mini-btn" data-action="open-local-file" data-file-path="${escapeHtml(preview.path)}" title="Open in Universal Viewer">Viewer</button>
           <button type="button" class="rg-mini-btn" data-action="mention-preview-file" data-file-path="${escapeHtml(preview.path)}">@Mention</button>
           <button type="button" class="rg-mini-btn" data-action="copy-right-preview">Copy</button>
         </div>
@@ -254,7 +326,15 @@ function renderArtifactsTab(state: AppState): string {
     ? `
       <div class="rg-task-terminal-head">
         <span style="font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(preview.path)}</span>
-        <button type="button" class="rg-mini-btn" data-action="copy-right-preview">Copy</button>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          ${(() => {
+            const artItem = artifacts.find((a) => a.filename === preview.path);
+            return artItem?.full_path
+              ? `<button type="button" class="rg-mini-btn" data-action="open-local-file" data-file-path="${escapeHtml(artItem.full_path)}">Viewer</button>`
+              : "";
+          })()}
+          <button type="button" class="rg-mini-btn" data-action="copy-right-preview">Copy</button>
+        </div>
       </div>
       ${
         isMd
@@ -272,48 +352,6 @@ function renderArtifactsTab(state: AppState): string {
   `;
 }
 
-function parseSkillMarkdownFrontmatter(raw: string): {
-  name: string | null;
-  description: string | null;
-  body: string;
-} {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) {
-    return { name: null, description: null, body: normalized };
-  }
-  const closingIdx = normalized.indexOf("\n---\n", 4);
-  if (closingIdx < 0) {
-    return { name: null, description: null, body: normalized };
-  }
-  const fm = normalized.slice(4, closingIdx);
-  const body = normalized.slice(closingIdx + 5).replace(/^\n+/, "");
-  let name: string | null = null;
-  let description: string | null = null;
-  const lines = fm.split("\n");
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith("name:")) {
-      name = trimmed
-        .slice("name:".length)
-        .trim()
-        .replace(/^["']|["']$/g, "");
-    } else if (trimmed.startsWith("description:")) {
-      const rest = trimmed.slice("description:".length).trim();
-      if (rest === ">" || rest === "|" || rest === ">-" || rest === "|-") {
-        const blockLines: string[] = [];
-        while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
-          i += 1;
-          blockLines.push(lines[i].trim());
-        }
-        description = blockLines.join(rest.startsWith(">") ? " " : "\n").trim();
-      } else {
-        description = rest.replace(/^["']|["']$/g, "");
-      }
-    }
-  }
-  return { name, description, body };
-}
-
 function renderSkillDocTab(state: AppState): string {
   const skill = state.selectedSkillPreview;
   if (!skill) {
@@ -326,7 +364,7 @@ function renderSkillDocTab(state: AppState): string {
         .filter(Boolean)
         .join(" › ")
     : `${skill.name} › SKILL.md`;
-  const parsed = parseSkillMarkdownFrontmatter(skill.content);
+  const parsed = parseMarkdownFrontmatter(skill.content);
   const displayName = parsed.name || skill.name;
   const displayDesc = parsed.description || skill.description;
 
@@ -405,18 +443,38 @@ export function renderRightPanelHtml(
     bodyHtml = renderTasksTab(state);
   } else if (state.rightPanelTab === "skill") {
     bodyHtml = renderSkillDocTab(state);
+  } else if (state.rightPanelTab === "viewer") {
+    const canBack = state.viewerHistoryIdx > 0;
+    const canForward =
+      state.viewerHistoryIdx >= 0 &&
+      state.viewerHistoryIdx < state.viewerHistory.length - 1;
+    const rel = state.viewer?.payload.project_rel_path;
+    const isInDiff = Boolean(
+      rel && state.gitDiff?.files.some((f) => f.path === rel),
+    );
+    bodyHtml = renderUniversalViewerHtml(
+      state.viewer,
+      canBack,
+      canForward,
+      isInDiff,
+    );
+  } else if (state.rightPanelTab === "web") {
+    bodyHtml = renderWebPreviewTabHtml(state.webPreview);
   } else {
     bodyHtml = renderArtifactsTab(state);
   }
 
   return `
-    <aside class="rg-drawer" aria-label="Workspace Side Panel">
+    <aside class="rg-drawer" aria-label="Workspace Side Panel" style="width:${Math.max(300, Math.min(820, state.rightDrawerWidth || 420))}px">
+      <div class="rg-drawer-resizer" data-action="resize-right-drawer" title="Drag to resize side panel"></div>
       <div class="rg-drawer-header">
         <div class="rg-right-tabs" role="tablist">
           ${tabBtn("review", "Review")}
           ${tabBtn("files", "Files")}
           ${tabBtn("tasks", "Tasks", hasRunningTask)}
           ${tabBtn("artifacts", "Artifacts")}
+          ${state.viewer || state.rightPanelTab === "viewer" ? tabBtn("viewer", "Preview") : ""}
+          ${state.webPreview || state.rightPanelTab === "web" ? tabBtn("web", "Web") : ""}
           ${state.selectedSkillPreview || state.rightPanelTab === "skill" ? tabBtn("skill", "SKILL.md") : ""}
         </div>
         <div style="display:flex;gap:4px;flex-shrink:0">

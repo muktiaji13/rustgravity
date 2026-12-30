@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for RustGravity main window",
-  "windows": ["main"],
+  "description": "Default capabilities for RustGravity main webview only (excludes child web previews)",
+  "webviews": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",

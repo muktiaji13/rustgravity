@@ -323,6 +323,13 @@ impl Storage {
             mode,
             last_usage: None,
             is_running: false,
+            title_source: if clean_title == "New Conversation" {
+                "new".to_string()
+            } else {
+                "user".to_string()
+            },
+            additional_dirs: Vec::new(),
+            agent: None,
         };
         convs.push(meta.clone());
         let snapshot = convs.clone();
@@ -438,10 +445,16 @@ impl Storage {
                     existing.project_id = ic.project_id;
                     convs_dirty = true;
                 }
-                if (existing.title == "New Conversation" || existing.title.trim().is_empty())
+                if (existing.title == "New Conversation"
+                    || existing.title.trim().is_empty()
+                    || matches!(existing.title_source.as_str(), "new" | "provisional"))
                     && !ic.title.trim().is_empty()
+                    && (existing.title_source != "provisional" || ic.title_source == "ai")
                 {
                     existing.title = ic.title;
+                    if !ic.title_source.is_empty() {
+                        existing.title_source = ic.title_source;
+                    }
                     convs_dirty = true;
                 }
             } else {
@@ -485,6 +498,45 @@ impl Storage {
         let t_path = self.transcript_path(&t.local_id)?;
         let _cache = self.cache.lock().map_err(|_| "Storage lock poisoned".to_string())?;
         self.write_json_atomic(&t_path, t, false)
+    }
+
+    pub fn fork_conversation(&self, source_local_id: &str) -> Result<ConversationMeta, String> {
+        let src = self
+            .get_conversation(source_local_id)?
+            .ok_or_else(|| format!("Conversation not found: {source_local_id}"))?;
+        let src_transcript = self.load_transcript(source_local_id)?;
+
+        let mut cache = self.cache.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+        let convs = self.ensure_convs_cached(&mut cache)?;
+        let ts = now_ms();
+        let forked = ConversationMeta {
+            local_id: Uuid::new_v4().to_string(),
+            agy_conversation_id: None,
+            project_id: src.project_id.clone(),
+            title: format!("{} (Fork)", src.title),
+            pinned: false,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            model: src.model.clone(),
+            effort: src.effort.clone(),
+            mode: src.mode,
+            last_usage: src.last_usage.clone(),
+            is_running: false,
+            title_source: "user".to_string(),
+            additional_dirs: src.additional_dirs.clone(),
+            agent: src.agent.clone(),
+        };
+        convs.push(forked.clone());
+        let snapshot = convs.clone();
+        self.write_json_atomic(&self.conversations_path(), &snapshot, true)?;
+
+        let forked_transcript = Transcript {
+            local_id: forked.local_id.clone(),
+            turns: src_transcript.turns,
+        };
+        let t_path = self.transcript_path(&forked.local_id)?;
+        self.write_json_atomic(&t_path, &forked_transcript, false)?;
+        Ok(forked)
     }
 
     pub fn clear_ui_caches(&self) -> Result<(), String> {

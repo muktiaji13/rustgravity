@@ -1,9 +1,9 @@
 use crate::models::{
     BrainArtifactItem, BrainTaskLogItem, ConversationMeta, ConversationOverview,
-    CustomizationPluginItem, CustomizationRuleItem, CustomizationSkillItem, CustomizationsSnapshot,
-    ExecutionMode, FilePreviewContent, ModelTokenRow, Project, StepKind, StepRecord, StepStatus,
-    SubagentSummaryItem, TokenAnalyticsSnapshot, TokenWindowTotals, Transcript, TurnRecord,
-    UsageStats,
+    CustomizationPluginItem, CustomizationRuleItem, CustomizationSkillItem,
+    CustomizationWorkflowItem, CustomizationsSnapshot, ExecutionMode, FilePreviewContent,
+    McpServerItem, ModelTokenRow, Project, StepKind, StepRecord, StepStatus, SubagentSummaryItem,
+    TokenAnalyticsSnapshot, TokenWindowTotals, Transcript, TurnRecord, UsageStats,
 };
 use crate::storage::{normalize_canonical_path, now_ms, Storage};
 use rusqlite::{backup::Backup, Connection, OpenFlags};
@@ -54,10 +54,16 @@ fn token_usage_cache() -> &'static Mutex<HashMap<PathBuf, FileTokenRecord>> {
 }
 
 fn customizations_cache(
-) -> &'static Mutex<Option<(Instant, Vec<PathBuf>, CustomizationsSnapshot)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PathBuf>, CustomizationsSnapshot)>>> =
+) -> &'static Mutex<Option<(Instant, Vec<PathBuf>, Option<PathBuf>, CustomizationsSnapshot)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PathBuf>, Option<PathBuf>, CustomizationsSnapshot)>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn invalidate_customizations_cache() {
+    if let Ok(mut guard) = customizations_cache().lock() {
+        *guard = None;
+    }
 }
 
 fn file_len_and_mtime_ms(meta: &fs::Metadata) -> (u64, u64) {
@@ -378,6 +384,14 @@ pub fn collect_from_gemini_dir(
             let is_running =
                 run_status == "CASCADE_RUN_STATUS_RUNNING" || not_fully_idle != 0;
 
+            let title_source = if !raw_title.trim().is_empty() && raw_title.trim() != raw_preview.trim() {
+                "ai".to_string()
+            } else if title == "Conversation" {
+                "new".to_string()
+            } else {
+                "provisional".to_string()
+            };
+
             let meta = ConversationMeta {
                 local_id: format!("agy-{conv_id}"),
                 agy_conversation_id: Some(conv_id.clone()),
@@ -391,6 +405,9 @@ pub fn collect_from_gemini_dir(
                 mode: default_mode,
                 last_usage: None,
                 is_running,
+                title_source,
+                additional_dirs: Vec::new(),
+                agent: None,
             };
 
             let prev_running = conv_map
@@ -468,6 +485,45 @@ pub fn sync_local_antigravity_state(
         all_convs.extend(c);
     }
     storage.merge_imported_state(all_projects, all_convs)
+}
+
+/// Returns the IDE-synthesized title from `conversation_summaries.db` for `agy_id`
+/// if present and distinct from the truncated raw preview prompt.
+pub fn lookup_agy_summary_title(gemini_dirs: &[PathBuf], agy_id: &str) -> Option<String> {
+    if !is_safe_segment(agy_id) {
+        return None;
+    }
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let db_path = dir.join(sub).join("conversation_summaries.db");
+            if !db_path.is_file() {
+                continue;
+            }
+            let Ok(conn) = Connection::open_with_flags(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) else {
+                continue;
+            };
+            let Ok((raw_title, raw_preview)) = conn.query_row(
+                "SELECT title, preview FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1",
+                [agy_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0).unwrap_or_default(),
+                        row.get::<_, String>(1).unwrap_or_default(),
+                    ))
+                },
+            ) else {
+                continue;
+            };
+            let trimmed = raw_title.trim();
+            if !trimmed.is_empty() && trimmed != raw_preview.trim() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn stat_pair(path: &Path) -> (u64, u64) {
@@ -1881,14 +1937,122 @@ fn collect_skills_from_root(
     }
 }
 
+fn collect_workflows_from_root(
+    wf_dir: &Path,
+    scope: &str,
+    seen: &mut std::collections::HashSet<String>,
+    out_wfs: &mut Vec<CustomizationWorkflowItem>,
+) {
+    let Ok(entries) = fs::read_dir(wf_dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    files.sort();
+    for p in files {
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !ext.eq_ignore_ascii_case("md") && !ext.eq_ignore_ascii_case("markdown") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let fallback_name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("workflow");
+        let (name, desc) = parse_skill_frontmatter(&raw, fallback_name);
+        if !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let est = estimate_antigravity_tokens(raw.len().min(400));
+        out_wfs.push(CustomizationWorkflowItem {
+            name,
+            description: truncate_chars(&desc, 180),
+            scope: scope.to_string(),
+            path: p.to_string_lossy().to_string(),
+            estimated_tokens: est,
+        });
+    }
+}
+
+fn collect_mcp_servers_from_json(
+    mcp_cfg_path: &Path,
+    source: &str,
+    disabled_mcp: &HashSet<String>,
+    seen: &mut HashSet<String>,
+    out_servers: &mut Vec<McpServerItem>,
+) {
+    let Ok(bytes) = fs::read(mcp_cfg_path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    let Some(map) = val.get("mcpServers").and_then(Value::as_object) else {
+        return;
+    };
+    for (name, obj) in map {
+        if !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let url_opt = obj
+            .get("url")
+            .or_else(|| obj.get("serverUrl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (transport, target, args) = if let Some(u) = url_opt {
+            ("http".to_string(), u.to_string(), Vec::new())
+        } else {
+            let cmd = obj
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let args_vec = obj
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            ("stdio".to_string(), cmd, args_vec)
+        };
+        let explicit_disabled = obj.get("disabled").and_then(Value::as_bool).unwrap_or(false)
+            || disabled_mcp.contains(&name.to_ascii_lowercase());
+        out_servers.push(McpServerItem {
+            name: name.clone(),
+            transport,
+            target,
+            args,
+            enabled: !explicit_disabled,
+            source: source.to_string(),
+            config_path: mcp_cfg_path.to_string_lossy().to_string(),
+        });
+    }
+}
+
 pub fn scan_customizations(
     gemini_dirs: &[PathBuf],
     force_refresh: bool,
 ) -> CustomizationsSnapshot {
+    scan_customizations_with_project(gemini_dirs, None, force_refresh)
+}
+
+pub fn scan_customizations_with_project(
+    gemini_dirs: &[PathBuf],
+    project_root: Option<&Path>,
+    force_refresh: bool,
+) -> CustomizationsSnapshot {
+    let proj_opt = project_root.map(Path::to_path_buf);
     if !force_refresh {
         if let Ok(guard) = customizations_cache().lock() {
-            if let Some((ts, ref cached_dirs, ref snap)) = *guard {
-                if ts.elapsed() < CUSTOMIZATIONS_CACHE_TTL && cached_dirs.as_slice() == gemini_dirs {
+            if let Some((ts, ref cached_dirs, ref cached_proj, ref snap)) = *guard {
+                if ts.elapsed() < CUSTOMIZATIONS_CACHE_TTL
+                    && cached_dirs.as_slice() == gemini_dirs
+                    && *cached_proj == proj_opt
+                {
                     return snap.clone();
                 }
             }
@@ -1899,19 +2063,28 @@ pub fn scan_customizations(
     let mut rules = Vec::new();
     let mut skills = Vec::new();
     let mut plugins = Vec::new();
+    let mut workflows = Vec::new();
+    let mut mcp_servers = Vec::new();
     let mut enabled_plugins = Vec::new();
     let mut disabled_plugins = std::collections::HashSet::<String>::new();
+    let mut disabled_mcp = std::collections::HashSet::<String>::new();
     let mut seen_skills = std::collections::HashSet::<String>::new();
     let mut seen_rules = std::collections::HashSet::<String>::new();
     let mut seen_plugins = std::collections::HashSet::<String>::new();
+    let mut seen_workflows = std::collections::HashSet::<String>::new();
+    let mut seen_mcp_cfg = std::collections::HashSet::<String>::new();
     let mut seen_mcp_servers = std::collections::HashSet::<String>::new();
     let mut mcp_index_blocks = Vec::new();
 
-    // First discover plugin states so MCP index and plugin skills reflect enabled plugins accurately
     for dir in gemini_dirs {
         let cfg_path = dir.join("config").join("config.json");
         if let Ok(bytes) = fs::read(&cfg_path) {
             if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(arr) = val.get("disabledMcpServers").and_then(Value::as_array) {
+                    for item in arr.iter().filter_map(Value::as_str) {
+                        disabled_mcp.insert(item.trim().to_ascii_lowercase());
+                    }
+                }
                 if let Some(plugin_map) = val.get("plugins").and_then(Value::as_object) {
                     for (name, obj) in plugin_map {
                         if !seen_plugins.insert(name.clone()) {
@@ -1968,6 +2141,58 @@ pub fn scan_customizations(
     }
     enabled_plugins.sort_by_key(|a| a.to_ascii_lowercase());
 
+    if let Some(root) = proj_opt.as_deref().filter(|p| p.is_dir()) {
+        for rname in ["AGENTS.md", "GEMINI.md"] {
+            let rp = root.join(rname);
+            if rp.is_file() && seen_rules.insert(format!("ws:{rname}")) {
+                if let Ok(text) = fs::read_to_string(&rp) {
+                    let est = estimate_antigravity_tokens(text.len());
+                    rules_tokens += est;
+                    let preview = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(rname);
+                    rules.push(CustomizationRuleItem {
+                        name: rname.to_string(),
+                        scope: "Workspace".to_string(),
+                        preview: truncate_chars(preview, 180),
+                        estimated_tokens: est,
+                        path: rp.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+        for folder in [".agents", ".agent"] {
+            let rdir = root.join(folder).join("rules");
+            if let Ok(entries) = fs::read_dir(&rdir) {
+                for entry in entries.flatten() {
+                    let rp = entry.path();
+                    if rp.is_file() && rp.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false) {
+                        let fname = entry.file_name().to_string_lossy().to_string();
+                        if seen_rules.insert(format!("ws_rule:{fname}")) {
+                            if let Ok(text) = fs::read_to_string(&rp) {
+                                let est = estimate_antigravity_tokens(text.len());
+                                rules_tokens += est;
+                                let raw_preview = text
+                                    .lines()
+                                    .map(str::trim)
+                                    .find(|l| !l.is_empty())
+                                    .unwrap_or(&fname);
+                                let preview = truncate_chars(raw_preview, 180);
+                                rules.push(CustomizationRuleItem {
+                                    name: fname,
+                                    scope: "Workspace".to_string(),
+                                    preview,
+                                    estimated_tokens: est,
+                                    path: rp.to_string_lossy().to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            collect_skills_from_root(&root.join(folder).join("skills"), "Workspace", &mut seen_skills, &mut skills);
+            collect_workflows_from_root(&root.join(folder).join("workflows"), "Workspace", &mut seen_workflows, &mut workflows);
+        }
+    }
+
     for dir in gemini_dirs {
         let agents_md = dir.join("AGENTS.md");
         if agents_md.is_file() && seen_rules.insert("user_global".to_string()) {
@@ -1984,6 +2209,7 @@ pub fn scan_customizations(
                     scope: "Global".to_string(),
                     preview: truncate_chars(preview, 180),
                     estimated_tokens: est,
+                    path: agents_md.to_string_lossy().to_string(),
                 });
             }
         }
@@ -1994,6 +2220,18 @@ pub fn scan_customizations(
             &mut seen_skills,
             &mut skills,
         );
+        collect_workflows_from_root(
+            &dir.join("config").join("global_workflows"),
+            "Global",
+            &mut seen_workflows,
+            &mut workflows,
+        );
+        collect_workflows_from_root(
+            &dir.join("config").join("workflows"),
+            "Global",
+            &mut seen_workflows,
+            &mut workflows,
+        );
         let builtin_app = dir.join("antigravity").join("builtin").join("skills");
         let builtin_cli = dir.join("antigravity-cli").join("builtin").join("skills");
         if builtin_app.is_dir() {
@@ -2001,12 +2239,26 @@ pub fn scan_customizations(
         } else {
             collect_skills_from_root(&builtin_cli, "Built-in", &mut seen_skills, &mut skills);
         }
+        collect_mcp_servers_from_json(
+            &dir.join("config").join("mcp_config.json"),
+            "Global",
+            &disabled_mcp,
+            &mut seen_mcp_cfg,
+            &mut mcp_servers,
+        );
         for pname in &enabled_plugins {
             collect_skills_from_root(
                 &dir.join("config").join("plugins").join(pname).join("skills"),
                 "Plugin",
                 &mut seen_skills,
                 &mut skills,
+            );
+            collect_mcp_servers_from_json(
+                &dir.join("config").join("plugins").join(pname).join("mcp_config.json"),
+                &format!("Plugin ({pname})"),
+                &disabled_mcp,
+                &mut seen_mcp_cfg,
+                &mut mcp_servers,
             );
         }
 
@@ -2078,6 +2330,8 @@ pub fn scan_customizations(
 
     skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    workflows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    mcp_servers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
     let snap = CustomizationsSnapshot {
         rules_tokens,
@@ -2087,11 +2341,280 @@ pub fn scan_customizations(
         skills,
         rules,
         plugins,
+        workflows,
+        mcp_servers,
+        agents: Vec::new(),
     };
     if let Ok(mut guard) = customizations_cache().lock() {
-        *guard = Some((Instant::now(), gemini_dirs.to_vec(), snap.clone()));
+        *guard = Some((Instant::now(), gemini_dirs.to_vec(), proj_opt, snap.clone()));
     }
     snap
+}
+
+fn validate_skill_slug(raw: &str) -> Result<String, String> {
+    let slug: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else if c.is_whitespace() {
+                '-'
+            } else {
+                '\0'
+            }
+        })
+        .filter(|&c| c != '\0')
+        .collect();
+    if slug.is_empty() || slug == "." || slug == ".." || slug.len() > 64 {
+        return Err(format!("Invalid skill name: {raw}"));
+    }
+    Ok(slug)
+}
+
+fn copy_dir_recursive_safe(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    if depth > 6 {
+        return Err("Skill directory nesting exceeds depth limit".to_string());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Failed creating {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed reading {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+        let p = entry.path();
+        let meta = fs::symlink_metadata(&p)
+            .map_err(|e| format!("Failed stating {}: {e}", p.display()))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_recursive_safe(&p, &target, depth + 1)?;
+        } else if meta.is_file() && meta.len() <= 2 * 1024 * 1024 {
+            fs::copy(&p, &target)
+                .map_err(|e| format!("Failed copying {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn import_user_skill_from_path(gemini_dir: &Path, source: &Path) -> Result<String, String> {
+    let canon_src = fs::canonicalize(source)
+        .map_err(|e| format!("Import source not found ({}): {e}", source.display()))?;
+    let skills_root = gemini_dir.join("config").join("skills");
+    fs::create_dir_all(&skills_root)
+        .map_err(|e| format!("Failed creating skills directory: {e}"))?;
+
+    if canon_src.is_dir() {
+        let skill_md = canon_src.join("SKILL.md");
+        if !skill_md.is_file() {
+            return Err("Selected folder does not contain a SKILL.md file".to_string());
+        }
+        let raw = fs::read_to_string(&skill_md)
+            .map_err(|e| format!("Failed reading SKILL.md: {e}"))?;
+        let fallback = canon_src.file_name().and_then(|n| n.to_str()).unwrap_or("imported-skill");
+        let (parsed_name, _) = parse_skill_frontmatter(&raw, fallback);
+        let slug = validate_skill_slug(&parsed_name)?;
+        let dst = skills_root.join(&slug);
+        copy_dir_recursive_safe(&canon_src, &dst, 0)?;
+        invalidate_customizations_cache();
+        return Ok(slug);
+    }
+
+    let ext = canon_src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext == "md" || ext == "markdown" {
+        let raw = fs::read_to_string(&canon_src)
+            .map_err(|e| format!("Failed reading {}: {e}", canon_src.display()))?;
+        let parent_or_stem = if canon_src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+        {
+            canon_src
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("custom-skill")
+        } else {
+            canon_src
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("custom-skill")
+        };
+        let (parsed_name, _) = parse_skill_frontmatter(&raw, parent_or_stem);
+        let slug = validate_skill_slug(&parsed_name)?;
+        let dst_dir = skills_root.join(&slug);
+        fs::create_dir_all(&dst_dir)
+            .map_err(|e| format!("Failed creating {}: {e}", dst_dir.display()))?;
+        fs::write(dst_dir.join("SKILL.md"), raw.as_bytes())
+            .map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
+        invalidate_customizations_cache();
+        return Ok(slug);
+    }
+
+    if ext != "zip" {
+        return Err("Skill import supports a folder, SKILL.md file, or .zip archive".to_string());
+    }
+
+    let file = File::open(&canon_src)
+        .map_err(|e| format!("Failed opening zip archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Invalid zip archive: {e}"))?;
+    if archive.len() > 100 {
+        return Err("Zip archive exceeds maximum 100-file skill limit".to_string());
+    }
+
+    let mut entries_buf: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    let mut skill_md_idx: Option<usize> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Corrupt zip entry: {e}"))?;
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err("Symlinks inside skill zip archives are rejected".to_string());
+            }
+        }
+        let Some(safe_rel) = entry.enclosed_name() else {
+            return Err("Unsafe path traversal entry inside zip archive rejected".to_string());
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let mut data = Vec::with_capacity((entry.size() as usize).min(2 * 1024 * 1024));
+        let remaining_cap = (10 * 1024 * 1024u64).saturating_sub(total_bytes);
+        entry
+            .by_ref()
+            .take(remaining_cap + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| format!("Failed reading zip entry: {e}"))?;
+        total_bytes = total_bytes.saturating_add(data.len() as u64);
+        if total_bytes > 10 * 1024 * 1024 {
+            return Err("Zip archive exceeds 10 MiB uncompressed limit".to_string());
+        }
+        if safe_rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+            && skill_md_idx.is_none()
+        {
+            skill_md_idx = Some(entries_buf.len());
+        }
+        entries_buf.push((safe_rel, data));
+    }
+
+    let idx = skill_md_idx.ok_or_else(|| "Zip archive does not contain a SKILL.md file".to_string())?;
+    let (ref skill_rel, ref skill_bytes) = entries_buf[idx];
+    let strip_prefix = skill_rel.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+    let raw_skill = String::from_utf8_lossy(skill_bytes);
+    let fallback_slug = strip_prefix
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .or_else(|| canon_src.file_stem().and_then(|n| n.to_str()))
+        .unwrap_or("imported-skill");
+    let (parsed_name, _) = parse_skill_frontmatter(&raw_skill, fallback_slug);
+    let slug = validate_skill_slug(&parsed_name)?;
+    let dst_root = skills_root.join(&slug);
+    fs::create_dir_all(&dst_root)
+        .map_err(|e| format!("Failed creating {}: {e}", dst_root.display()))?;
+
+    for (rel, data) in entries_buf {
+        let final_rel = match &strip_prefix {
+            Some(pref) => match rel.strip_prefix(pref) {
+                Ok(stripped) if !stripped.as_os_str().is_empty() => stripped.to_path_buf(),
+                _ => continue,
+            },
+            None => rel,
+        };
+        let target = dst_root.join(&final_rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating skill subfolder: {e}"))?;
+        }
+        fs::write(&target, &data)
+            .map_err(|e| format!("Failed writing extracted file {}: {e}", target.display()))?;
+    }
+
+    invalidate_customizations_cache();
+    Ok(slug)
+}
+
+pub fn create_user_skill(
+    gemini_dir: &Path,
+    name: &str,
+    description: &str,
+    instructions: &str,
+) -> Result<String, String> {
+    let slug = validate_skill_slug(name)?;
+    let clean_desc = description.trim();
+    if clean_desc.is_empty() {
+        return Err("Skill description cannot be empty".to_string());
+    }
+    let clean_body = if instructions.trim().is_empty() {
+        format!("# {slug}\n\nFollow this skill carefully.")
+    } else {
+        instructions.trim().to_string()
+    };
+    let content = format!(
+        "---\nname: {slug}\ndescription: {clean_desc}\n---\n\n{clean_body}\n"
+    );
+    let dst_dir = gemini_dir.join("config").join("skills").join(&slug);
+    fs::create_dir_all(&dst_dir)
+        .map_err(|e| format!("Failed creating skill folder {}: {e}", dst_dir.display()))?;
+    fs::write(dst_dir.join("SKILL.md"), content.as_bytes())
+        .map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
+    invalidate_customizations_cache();
+    Ok(slug)
+}
+
+pub fn remove_user_skill(gemini_dir: &Path, name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if !is_safe_segment(trimmed) {
+        return Err(format!("Invalid skill name: {name}"));
+    }
+    let skills_root = gemini_dir.join("config").join("skills");
+    let direct = skills_root.join(trimmed);
+    let target = if direct.is_dir() {
+        direct
+    } else {
+        let mut found = None;
+        if let Ok(entries) = fs::read_dir(&skills_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let sm = p.join("SKILL.md");
+                if let Ok(raw) = fs::read_to_string(&sm) {
+                    let fb = entry.file_name().to_string_lossy().to_string();
+                    let (parsed_name, _) = parse_skill_frontmatter(&raw, &fb);
+                    if parsed_name.eq_ignore_ascii_case(trimmed) {
+                        found = Some(p);
+                        break;
+                    }
+                }
+            }
+        }
+        found.ok_or_else(|| format!("User skill not found in ~/.gemini/config/skills: {trimmed}"))?
+    };
+
+    let canon_root = fs::canonicalize(&skills_root)
+        .map_err(|e| format!("Failed resolving skills root: {e}"))?;
+    let canon_target = fs::canonicalize(&target)
+        .map_err(|e| format!("Failed resolving skill path: {e}"))?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        return Err("Refusing to remove outside ~/.gemini/config/skills".to_string());
+    }
+    fs::remove_dir_all(&canon_target)
+        .map_err(|e| format!("Failed removing skill {}: {e}", canon_target.display()))?;
+    invalidate_customizations_cache();
+    Ok(())
 }
 
 fn is_safe_segment(s: &str) -> bool {
@@ -2199,40 +2722,69 @@ pub fn inspect_conversation_overview(
     let mut brain_tasks = Vec::new();
     let mut artifacts = Vec::new();
     if let Some(brain_dir) = locate_newest_brain_dir(gemini_dirs, agy_id) {
-        if let Ok(entries) = fs::read_dir(&brain_dir) {
+        let mut artifact_dirs = vec![
+            (None, brain_dir.clone()),
+            (Some(".tempmediaStorage".to_string()), brain_dir.join(".tempmediaStorage")),
+            (Some("scratch".to_string()), brain_dir.join("scratch")),
+        ];
+        for (prefix, dir_path) in artifact_dirs.drain(..) {
+            let Ok(entries) = fs::read_dir(&dir_path) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let p = entry.path();
                 if !p.is_file() {
                     continue;
                 }
-                let fname = entry.file_name().to_string_lossy().to_string();
-                if fname.starts_with('.') || fname.ends_with(".metadata.json") {
+                let raw_name = entry.file_name().to_string_lossy().to_string();
+                if raw_name.starts_with('.') || raw_name.ends_with(".metadata.json") {
                     continue;
                 }
+                let fname = match &prefix {
+                    Some(pref) => format!("{pref}/{raw_name}"),
+                    None => raw_name.clone(),
+                };
                 let Ok(meta) = fs::metadata(&p) else {
                     continue;
                 };
                 let (_, mut mtime_ms) = file_len_and_mtime_ms(&meta);
                 let mut summary = String::new();
-                let meta_sidecar = brain_dir.join(format!("{fname}.metadata.json"));
-                if let Ok(mbytes) = fs::read(&meta_sidecar) {
-                    if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
-                        if let Some(s) = mval.get("summary").and_then(Value::as_str) {
-                            summary = truncate_chars(s.trim(), 160);
-                        }
-                        if let Some(upd) = mval.get("updatedAt").and_then(Value::as_str) {
-                            if let Some(parsed) = parse_timestamp_ms(upd) {
-                                mtime_ms = parsed;
+                if prefix.is_none() {
+                    let meta_sidecar = brain_dir.join(format!("{raw_name}.metadata.json"));
+                    if let Ok(mbytes) = fs::read(&meta_sidecar) {
+                        if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
+                            if let Some(s) = mval.get("summary").and_then(Value::as_str) {
+                                summary = truncate_chars(s.trim(), 160);
+                            }
+                            if let Some(upd) = mval.get("updatedAt").and_then(Value::as_str) {
+                                if let Some(parsed) = parse_timestamp_ms(upd) {
+                                    mtime_ms = parsed;
+                                }
                             }
                         }
                     }
                 }
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let media_kind = match ext.as_str() {
+                    "md" | "markdown" | "mdx" => "markdown",
+                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" => "image",
+                    "mp4" | "webm" | "mov" | "mkv" | "m4v" => "video",
+                    "mp3" | "wav" | "ogg" | "flac" => "audio",
+                    "pdf" => "pdf",
+                    _ => "text",
+                };
                 artifacts.push(BrainArtifactItem {
-                    title: format_artifact_display_title(&fname),
-                    is_markdown: fname.ends_with(".md") || fname.ends_with(".markdown"),
+                    title: format_artifact_display_title(&raw_name),
+                    is_markdown: media_kind == "markdown",
                     filename: fname,
                     summary,
                     updated_at_ms: mtime_ms,
+                    full_path: p.to_string_lossy().to_string(),
+                    media_kind: media_kind.to_string(),
                 });
             }
         }
@@ -2292,87 +2844,20 @@ pub fn inspect_conversation_overview(
     }
 }
 
-pub fn read_skill_markdown_preview(
-    gemini_dirs: &[PathBuf],
-    skill_name: &str,
-) -> Result<FilePreviewContent, String> {
-    let trimmed = skill_name.trim().trim_start_matches('/');
-    if !is_safe_segment(trimmed) {
-        return Err("Invalid skill name".to_string());
-    }
-    let lookup_lower = trimmed.to_ascii_lowercase();
-    let mut snap = scan_customizations(gemini_dirs, false);
-    let mut matched = snap
-        .skills
-        .into_iter()
-        .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
-    if matched.is_none() {
-        snap = scan_customizations(gemini_dirs, true);
-        matched = snap
-            .skills
-            .into_iter()
-            .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
-    }
-    let item = matched.ok_or_else(|| format!("Skill not found: {trimmed}"))?;
-    let target = PathBuf::from(&item.path);
-    if !target.is_file() {
-        return Err(format!("SKILL.md file not found for {}", item.name));
-    }
-    let size_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-    let file =
-        File::open(&target).map_err(|e| format!("Failed opening {}: {e}", target.display()))?;
+fn read_capped_brain_preview(path: &Path, display_path: &str) -> Result<FilePreviewContent, String> {
+    let file = File::open(path).map_err(|e| format!("Failed opening {display_path}: {e}"))?;
+    let size_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut buf = Vec::with_capacity(MAX_BRAIN_PREVIEW_BYTES.min(size_bytes as usize + 1));
     file.take((MAX_BRAIN_PREVIEW_BYTES + 1) as u64)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed reading {}: {e}", target.display()))?;
-    let truncated = buf.len() > MAX_BRAIN_PREVIEW_BYTES;
-    if truncated {
-        buf.truncate(MAX_BRAIN_PREVIEW_BYTES);
-    }
-    let mut content = String::from_utf8_lossy(&buf).into_owned();
-    if truncated {
-        content.push_str("\n\n... [Preview truncated at 256 KiB] ...");
-    }
-    Ok(FilePreviewContent {
-        path: item.path,
-        content,
-        truncated,
-        size_bytes,
-    })
-}
-
-pub fn read_brain_item_preview(
-    gemini_dirs: &[PathBuf],
-    agy_id: &str,
-    kind: &str,
-    filename: &str,
-) -> Result<FilePreviewContent, String> {
-    if !is_safe_segment(agy_id) || !is_safe_segment(filename) {
-        return Err("Invalid brain identifier or filename".to_string());
-    }
-    let brain_dir = locate_newest_brain_dir(gemini_dirs, agy_id)
-        .ok_or_else(|| format!("Brain directory not found for {agy_id}"))?;
-    let target = match kind {
-        "artifact" => brain_dir.join(filename),
-        "task" => brain_dir.join(".system_generated").join("tasks").join(filename),
-        other => return Err(format!("Unsupported brain item kind: {other}")),
-    };
-    if !target.is_file() {
-        return Err(format!("Item not found: {filename}"));
-    }
-    let size_bytes = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-    let file = File::open(&target).map_err(|e| format!("Failed opening {filename}: {e}"))?;
-    let mut buf = Vec::with_capacity(MAX_BRAIN_PREVIEW_BYTES.min(size_bytes as usize + 1));
-    file.take((MAX_BRAIN_PREVIEW_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed reading {filename}: {e}"))?;
+        .map_err(|e| format!("Failed reading {display_path}: {e}"))?;
     let truncated = buf.len() > MAX_BRAIN_PREVIEW_BYTES;
     if truncated {
         buf.truncate(MAX_BRAIN_PREVIEW_BYTES);
     }
     if buf.iter().take(4096).any(|&b| b == 0) {
         return Ok(FilePreviewContent {
-            path: filename.to_string(),
+            path: display_path.to_string(),
             content: "[Binary file preview omitted]".to_string(),
             truncated: false,
             size_bytes,
@@ -2383,11 +2868,90 @@ pub fn read_brain_item_preview(
         content.push_str("\n\n... [Preview truncated at 256 KiB] ...");
     }
     Ok(FilePreviewContent {
-        path: filename.to_string(),
+        path: display_path.to_string(),
         content,
         truncated,
         size_bytes,
     })
+}
+
+pub fn read_skill_markdown_preview(
+    gemini_dirs: &[PathBuf],
+    skill_name: &str,
+) -> Result<FilePreviewContent, String> {
+    read_skill_markdown_preview_with_project(gemini_dirs, None, skill_name)
+}
+
+pub fn read_skill_markdown_preview_with_project(
+    gemini_dirs: &[PathBuf],
+    project_root: Option<&Path>,
+    skill_name: &str,
+) -> Result<FilePreviewContent, String> {
+    let trimmed = skill_name.trim().trim_start_matches('/');
+    if !is_safe_segment(trimmed) {
+        return Err("Invalid skill name".to_string());
+    }
+    let lookup_lower = trimmed.to_ascii_lowercase();
+    let mut snap = scan_customizations_with_project(gemini_dirs, project_root, false);
+    let mut matched = snap
+        .skills
+        .into_iter()
+        .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
+    if matched.is_none() {
+        snap = scan_customizations_with_project(gemini_dirs, project_root, true);
+        matched = snap
+            .skills
+            .into_iter()
+            .find(|s| s.name.to_ascii_lowercase() == lookup_lower);
+    }
+    let item = matched.ok_or_else(|| format!("Skill not found: {trimmed}"))?;
+    let target = PathBuf::from(&item.path);
+    if !target.is_file() {
+        return Err(format!("SKILL.md file not found for {}", item.name));
+    }
+    read_capped_brain_preview(&target, &item.path)
+}
+
+fn is_safe_brain_artifact_relpath(rel: &str) -> bool {
+    if is_safe_segment(rel) {
+        return true;
+    }
+    if let Some(sub) = rel
+        .strip_prefix("scratch/")
+        .or_else(|| rel.strip_prefix(".tempmediaStorage/"))
+    {
+        return is_safe_segment(sub);
+    }
+    false
+}
+
+pub fn read_brain_item_preview(
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    kind: &str,
+    filename: &str,
+) -> Result<FilePreviewContent, String> {
+    if !is_safe_segment(agy_id)
+        || (kind == "artifact" && !is_safe_brain_artifact_relpath(filename))
+        || (kind != "artifact" && !is_safe_segment(filename))
+    {
+        return Err("Invalid brain identifier or filename".to_string());
+    }
+    let brain_dir = locate_newest_brain_dir(gemini_dirs, agy_id)
+        .ok_or_else(|| format!("Brain directory not found for {agy_id}"))?;
+    let canon_brain = fs::canonicalize(&brain_dir)
+        .map_err(|e| format!("Failed resolving brain directory: {e}"))?;
+    let raw_target = match kind {
+        "artifact" => brain_dir.join(filename),
+        "task" => brain_dir.join(".system_generated").join("tasks").join(filename),
+        other => return Err(format!("Unsupported brain item kind: {other}")),
+    };
+    let canon_target = fs::canonicalize(&raw_target)
+        .map_err(|_| format!("Item not found: {filename}"))?;
+    if !canon_target.starts_with(&canon_brain) || !canon_target.is_file() {
+        return Err(format!("Item escapes brain directory: {filename}"));
+    }
+    read_capped_brain_preview(&canon_target, filename)
 }
 
 #[cfg(test)]
@@ -3043,5 +3607,128 @@ mod tests {
             (total_dur - 25.0).abs() < 0.01,
             "expected imported turn step durations to sum to 25s from transcript timestamps, got {total_dur}"
         );
+    }
+
+    #[test]
+    fn test_skill_import_zip_slip_guard_and_remove_and_brain_media_and_ai_title_sync() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let cfg = gemini.join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        // 1. Safe .zip import
+        let good_zip = dir.path().join("my-skill.zip");
+        {
+            let file = std::fs::File::create(&good_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("my-skill/SKILL.md", opts).unwrap();
+            std::io::Write::write_all(&mut zw, b"---\nname: my-skill\ndescription: Custom imported\n---\nInstructions").unwrap();
+            zw.finish().unwrap();
+        }
+        let imported_name = import_user_skill_from_path(&gemini, &good_zip).unwrap();
+        assert_eq!(imported_name, "my-skill");
+        assert!(cfg.join("skills").join("my-skill").join("SKILL.md").is_file());
+
+        // 2. Zip-Slip attack rejected
+        let evil_zip = dir.path().join("evil.zip");
+        {
+            let file = std::fs::File::create(&evil_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../../escape/SKILL.md", opts).unwrap();
+            std::io::Write::write_all(&mut zw, b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(import_user_skill_from_path(&gemini, &evil_zip).is_err());
+
+        // 3. Remove user skill works while missing fails
+        remove_user_skill(&gemini, "my-skill").unwrap();
+        assert!(!cfg.join("skills").join("my-skill").exists());
+
+        // 4. Brain media in .tempmediaStorage & scratch surfaced in overview
+        let brain = gemini.join("antigravity-cli").join("brain").join("conv-media");
+        std::fs::create_dir_all(brain.join(".tempmediaStorage")).unwrap();
+        std::fs::create_dir_all(brain.join("scratch")).unwrap();
+        std::fs::write(brain.join(".tempmediaStorage").join("shot.png"), b"png").unwrap();
+        std::fs::write(brain.join("scratch").join("demo.webm"), b"webm").unwrap();
+        let ov = inspect_conversation_overview(std::slice::from_ref(&gemini), "conv-media");
+        assert!(ov.artifacts.iter().any(|a| a.media_kind == "image" && a.filename.contains("shot.png")));
+        assert!(ov.artifacts.iter().any(|a| a.media_kind == "video" && a.filename.contains("demo.webm")));
+
+        // 5. AI title adoption updates provisional title but preserves user rename
+        let store = Storage::new(dir.path().join("rg-store")).unwrap();
+        let mut c1 = store.create_conversation(None, "New Conversation", "m", "h", ExecutionMode::RequestReview).unwrap();
+        c1.title = "some typed prompt...".to_string();
+        c1.title_source = "provisional".to_string();
+        c1.agy_conversation_id = Some("agy-t1".to_string());
+        store.update_conversation(c1.clone()).unwrap();
+
+        let mut c2 = store.create_conversation(None, "My Custom Name", "m", "h", ExecutionMode::RequestReview).unwrap();
+        c2.title_source = "user".to_string();
+        c2.agy_conversation_id = Some("agy-t2".to_string());
+        store.update_conversation(c2.clone()).unwrap();
+
+        let imported = vec![
+            ConversationMeta {
+                local_id: "agy-agy-t1".into(),
+                agy_conversation_id: Some("agy-t1".into()),
+                project_id: None,
+                title: "AI Generated Feature Title".into(),
+                pinned: false,
+                created_at_ms: 100,
+                updated_at_ms: 200,
+                model: "m".into(),
+                effort: "h".into(),
+                mode: ExecutionMode::RequestReview,
+                last_usage: None,
+                is_running: false,
+                title_source: "ai".into(),
+                additional_dirs: vec![],
+                agent: None,
+            },
+            ConversationMeta {
+                local_id: "agy-agy-t2".into(),
+                agy_conversation_id: Some("agy-t2".into()),
+                project_id: None,
+                title: "Should Not Clobber User".into(),
+                pinned: false,
+                created_at_ms: 100,
+                updated_at_ms: 200,
+                model: "m".into(),
+                effort: "h".into(),
+                mode: ExecutionMode::RequestReview,
+                last_usage: None,
+                is_running: false,
+                title_source: "ai".into(),
+                additional_dirs: vec![],
+                agent: None,
+            },
+        ];
+        store.merge_imported_state(vec![], imported).unwrap();
+        assert_eq!(store.get_conversation(&c1.local_id).unwrap().unwrap().title, "AI Generated Feature Title");
+        assert_eq!(store.get_conversation(&c2.local_id).unwrap().unwrap().title, "My Custom Name");
+    }
+
+    #[test]
+    fn test_read_brain_item_preview_reads_scratch_and_blocks_symlink_escape() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let brain = gemini.join("antigravity-cli").join("brain").join("conv-brain");
+        std::fs::create_dir_all(brain.join("scratch")).unwrap();
+        let scratch_note = brain.join("scratch").join("notes.md");
+        std::fs::write(&scratch_note, "# Scratch Notes\nOk").unwrap();
+
+        let outside = dir.path().join("outside-secret.txt");
+        std::fs::write(&outside, "top-secret").unwrap();
+
+        let ok = read_brain_item_preview(std::slice::from_ref(&gemini), "conv-brain", "artifact", "scratch/notes.md").unwrap();
+        assert!(ok.content.contains("Scratch Notes"));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, brain.join("leak.md")).unwrap();
+            assert!(read_brain_item_preview(std::slice::from_ref(&gemini), "conv-brain", "artifact", "leak.md").is_err());
+        }
     }
 }

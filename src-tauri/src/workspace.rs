@@ -488,7 +488,13 @@ mod tests {
 
         let sum3 = git_file_action(repo.path(), "discard", Some("a.txt"), None).await.unwrap();
         assert!(sum3.files.is_empty());
-        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "base\n");
+        // Normalize CRLF -> LF because Git for Windows defaults to core.autocrlf = true on checkout
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "base\n"
+        );
 
         std::fs::write(repo.path().join("b.txt"), "hello\n").unwrap();
         git_file_action(repo.path(), "stage-all", None, None).await.unwrap();
@@ -502,7 +508,6 @@ mod tests {
     #[tokio::test]
     async fn test_git_preserves_xy_porcelain_status_and_blocks_symlinks() {
         let repo = tempdir().unwrap();
-        let outside = tempdir().unwrap();
         let run = |args: &[&str]| {
             std::process::Command::new("git")
                 .args(args)
@@ -530,6 +535,7 @@ mod tests {
 
         #[cfg(unix)]
         {
+            let outside = tempdir().unwrap();
             let target_file = outside.path().join("leak.txt");
             std::fs::write(&target_file, "secret").unwrap();
             std::os::unix::fs::symlink(&target_file, repo.path().join("sym.txt")).unwrap();

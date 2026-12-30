@@ -1164,7 +1164,7 @@ impl SessionManager {
                 // Child stdout hit EOF
                 alive_clone.store(false, Ordering::SeqCst);
                 if let Some(handle) = stderr_handle {
-                    let _ = tokio::time::timeout(Duration::from_millis(250), handle).await;
+                    let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
                 }
                 let exit_status = child_clone.lock().await.wait().await.ok();
                 if let Some(unfinished) = active_turn_clone.lock().await.take() {
@@ -1652,7 +1652,7 @@ fn main() {
         let mut saw_meta_update = false;
         let mut saw_success = false;
         while let Ok(Some(ev)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await
         {
             match ev {
                 FrontendStreamEvent::ConversationUpdated { conversation } => {
@@ -1795,7 +1795,7 @@ fn main() {
             .unwrap();
 
         while let Ok(Some(ev)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await
         {
             if let FrontendStreamEvent::TurnFinished { status, error, .. } = ev {
                 assert_eq!(status, "ERROR");

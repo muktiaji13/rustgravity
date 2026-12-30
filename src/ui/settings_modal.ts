@@ -205,9 +205,9 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
       <div class="rg-settings-row">
         <div>
           <div style="font-weight:500">Auto-prewarm CLI session</div>
-          <div style="font-size:11.5px;color:var(--text-muted)">Prepare persistent <code>agy</code> stream processes in advance when opening or switching conversations.</div>
+          <div style="font-size:11.5px;color:var(--text-muted)">Keep a warm <code>agy</code> process in advance when opening conversations (uses ~450–600 MiB RAM while idle; OFF by default).</div>
         </div>
-        ${renderSwitch(s.auto_prewarm !== false, "toggle-auto-prewarm", "", "Auto-prewarm")}
+        ${renderSwitch(s.auto_prewarm === true, "toggle-auto-prewarm", "", "Auto-prewarm")}
       </div>
     </div>
 

@@ -1492,7 +1492,7 @@ export async function mountApp(
             c.local_id === updated.local_id ? updated : c,
           ),
         };
-        void client.prewarmSession?.(convId);
+        maybePrewarmSession(convId);
       }
     } else {
       state = {
@@ -1613,6 +1613,12 @@ export async function mountApp(
     }
   }
 
+  function maybePrewarmSession(convId: string): void {
+    if (state.settings.auto_prewarm === true) {
+      void client.prewarmSession?.(convId);
+    }
+  }
+
   async function selectConversation(convId: string): Promise<void> {
     syncLiveDraftFromDom();
     forceChatScrollBottom = true;
@@ -1636,7 +1642,7 @@ export async function mountApp(
       convId,
     );
     renderFullShell(true);
-    void client.prewarmSession?.(convId);
+    maybePrewarmSession(convId);
     if (!alreadyCached || !state.inFlightByConv[convId]) {
       const updated = await ensureTranscriptLoaded(convId, alreadyCached);
       if (disposed || seq !== selectSeq || state.activeConversationId !== convId) {
@@ -2369,7 +2375,7 @@ export async function mountApp(
         state = { ...state, loadingTranscriptId: null };
         refreshChatAreaOnly();
       }
-      void client.prewarmSession?.(firstConv.local_id);
+      maybePrewarmSession(firstConv.local_id);
     })();
   }
 
@@ -4259,7 +4265,7 @@ export async function mountApp(
         case "toggle-auto-prewarm": {
           await saveAndApplySettings({
             ...state.settings,
-            auto_prewarm: state.settings.auto_prewarm === false,
+            auto_prewarm: state.settings.auto_prewarm !== true,
           });
           refreshSettingsOnly();
           break;

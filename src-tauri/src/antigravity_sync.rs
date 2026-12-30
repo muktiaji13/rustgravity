@@ -11,12 +11,13 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+const FULL_TRANSCRIPT_SCAN_TAIL_BYTES: u64 = 24 * 1024 * 1024;
 const SNAPSHOT_TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BRAIN_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_SNAPSHOT_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
@@ -41,7 +42,7 @@ struct FileTokenRecord {
     entries: Vec<(u64, String, u64, u64, u64)>,
 }
 
-type TranscriptCacheEntry = (u64, u64, Option<Option<usize>>, Vec<TurnRecord>);
+type TranscriptCacheEntry = ((u64, u64), (u64, u64), Option<Option<usize>>, Vec<TurnRecord>);
 
 fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, TranscriptCacheEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, TranscriptCacheEntry>>> = OnceLock::new();
@@ -570,15 +571,17 @@ pub fn poll_ide_live_state(
         let mut tr_stamps = Vec::new();
         for dir in gemini_dirs {
             for sub in ["antigravity", "antigravity-cli"] {
-                let tr = dir
+                let logs_dir = dir
                     .join(sub)
                     .join("brain")
                     .join(agy_id)
                     .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl");
-                let (len, mtime) = stat_pair(&tr);
-                tr_stamps.push((tr, len, mtime));
+                    .join("logs");
+                for fname in ["transcript.jsonl", "transcript_full.jsonl"] {
+                    let tr = logs_dir.join(fname);
+                    let (len, mtime) = stat_pair(&tr);
+                    tr_stamps.push((tr, len, mtime));
+                }
             }
         }
         let mut cache = live_poll_cache()
@@ -848,6 +851,87 @@ fn rollback_parsed_turns_to_step(
     }
 }
 
+fn entry_has_truncated_payload(raw_line: &str, val: &Value) -> bool {
+    if val
+        .get("truncated_fields")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return true;
+    }
+    raw_line.contains("\n<truncated ") || raw_line.contains("\\n<truncated ")
+}
+
+fn collect_full_transcript_entries(
+    full_path: &Path,
+    wanted_steps: &HashSet<usize>,
+) -> HashMap<usize, Value> {
+    let mut out = HashMap::new();
+    if wanted_steps.is_empty() {
+        return out;
+    }
+    let Ok(meta) = fs::metadata(full_path) else {
+        return out;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return out;
+    }
+    let Ok(mut file) = File::open(full_path) else {
+        return out;
+    };
+    let len = meta.len();
+    let mut skip_partial_first = false;
+    if len > FULL_TRANSCRIPT_SCAN_TAIL_BYTES {
+        if file
+            .seek(SeekFrom::End(-(FULL_TRANSCRIPT_SCAN_TAIL_BYTES as i64)))
+            .is_err()
+        {
+            return out;
+        }
+        skip_partial_first = true;
+    }
+
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line_buf = String::new();
+    if skip_partial_first {
+        let _ = reader.read_line(&mut line_buf);
+    }
+
+    loop {
+        line_buf.clear();
+        let Ok(n) = reader.read_line(&mut line_buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line_buf.trim();
+        if trimmed.is_empty()
+            || !trimmed.contains("\"step_index\"")
+            || (!trimmed.contains("USER_EXPLICIT")
+                && !trimmed.contains("USER_INPUT")
+                && !trimmed.contains("PLANNER_RESPONSE"))
+            || trimmed.contains("\"truncated_fields\"")
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(si) = val
+            .get("step_index")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+        else {
+            continue;
+        };
+        if wanted_steps.contains(&si) {
+            out.insert(si, val);
+        }
+    }
+    out
+}
+
 pub fn load_brain_transcript_from_dirs(
     gemini_dirs: &[PathBuf],
     local_id: &str,
@@ -884,6 +968,12 @@ pub fn load_brain_transcript_from_dirs(
     }
 
     let (path, best_dir, best_sub, len, mtime_ms) = best_choice?;
+    let full_path = path.with_file_name("transcript_full.jsonl");
+    let full_stamp = fs::metadata(&full_path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| file_len_and_mtime_ms(&m))
+        .unwrap_or((0, 0));
     let db_path = best_dir
         .join(best_sub)
         .join("conversations")
@@ -891,8 +981,8 @@ pub fn load_brain_transcript_from_dirs(
     let db_max_step = read_db_max_step_idx(&db_path);
 
     if let Ok(cache) = transcript_cache().lock() {
-        if let Some((c_len, c_mtime, c_db_max, turns)) = cache.get(&path) {
-            if *c_len == len && *c_mtime == mtime_ms && *c_db_max == db_max_step {
+        if let Some((c_compact, c_full, c_db_max, turns)) = cache.get(&path) {
+            if *c_compact == (len, mtime_ms) && *c_full == full_stamp && *c_db_max == db_max_step {
                 return Some(Transcript {
                     local_id: local_id.to_string(),
                     turns: turns.clone(),
@@ -903,7 +993,7 @@ pub fn load_brain_transcript_from_dirs(
 
     if best_sub == "antigravity-cli" && (len == 0 || db_max_step == Some(None)) {
         if let Ok(mut cache) = transcript_cache().lock() {
-            cache.insert(path, (len, mtime_ms, db_max_step, Vec::new()));
+            cache.insert(path, ((len, mtime_ms), full_stamp, db_max_step, Vec::new()));
         }
         return Some(Transcript {
             local_id: local_id.to_string(),
@@ -913,9 +1003,8 @@ pub fn load_brain_transcript_from_dirs(
 
     let content = read_tail_window_string(&path, len)?;
 
-    let mut parsed_turns: Vec<ParsedTurn> = Vec::new();
-    let mut turn_seq: usize = 0;
-
+    let mut raw_entries: Vec<(Option<usize>, Value, bool)> = Vec::new();
+    let mut wanted_full_steps: HashSet<usize> = HashSet::new();
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -930,12 +1019,38 @@ pub fn load_brain_transcript_from_dirs(
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        let source = val.get("source").and_then(Value::as_str).unwrap_or("");
-        let step_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         let step_idx = val
             .get("step_index")
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok());
+        let needs_hydration = entry_has_truncated_payload(trimmed, &val);
+        if needs_hydration {
+            if let Some(si) = step_idx {
+                wanted_full_steps.insert(si);
+            }
+        }
+        raw_entries.push((step_idx, val, needs_hydration));
+    }
+
+    let full_entries = if !wanted_full_steps.is_empty() && full_stamp.0 > 0 {
+        collect_full_transcript_entries(&full_path, &wanted_full_steps)
+    } else {
+        HashMap::new()
+    };
+
+    let mut parsed_turns: Vec<ParsedTurn> = Vec::new();
+    let mut turn_seq: usize = 0;
+
+    for (step_idx, compact_val, needs_hydration) in raw_entries {
+        let val = if needs_hydration {
+            step_idx
+                .and_then(|si| full_entries.get(&si))
+                .unwrap_or(&compact_val)
+        } else {
+            &compact_val
+        };
+        let source = val.get("source").and_then(Value::as_str).unwrap_or("");
+        let step_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         let created_ms = val
             .get("created_at")
             .and_then(Value::as_str)
@@ -1143,7 +1258,10 @@ pub fn load_brain_transcript_from_dirs(
     }
 
     if let Ok(mut cache) = transcript_cache().lock() {
-        cache.insert(path, (len, mtime_ms, db_max_step, turns.clone()));
+        cache.insert(
+            path,
+            ((len, mtime_ms), full_stamp, db_max_step, turns.clone()),
+        );
     }
 
     Some(Transcript {
@@ -1217,16 +1335,18 @@ fn seed_lightweight_brain_snapshot(src_brain: &Path, dst_brain: &Path, force: bo
             }
         }
     }
-    let src_tr = src_brain
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
-    let dst_tr = dst_brain
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
-    if src_tr.is_file() && (force || !dst_tr.exists()) {
-        let _ = copy_tail_file_aligned(&src_tr, &dst_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES);
+    for fname in ["transcript.jsonl", "transcript_full.jsonl"] {
+        let src_tr = src_brain
+            .join(".system_generated")
+            .join("logs")
+            .join(fname);
+        let dst_tr = dst_brain
+            .join(".system_generated")
+            .join("logs")
+            .join(fname);
+        if src_tr.is_file() && (force || !dst_tr.exists()) {
+            let _ = copy_tail_file_aligned(&src_tr, &dst_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES);
+        }
     }
 }
 
@@ -1472,42 +1592,13 @@ fn find_rollback_step_idx(
     None
 }
 
-fn rewrite_trimmed_cli_transcript(
-    cli_root: &Path,
-    gemini_dirs: &[PathBuf],
-    agy_id: &str,
-    rollback_idx: i64,
-) -> Result<(), String> {
-    let cli_tr = cli_root
-        .join("brain")
-        .join(agy_id)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
-
-    if !cli_tr.is_file() {
-        for dir in gemini_dirs {
-            let ide_tr = dir
-                .join("antigravity")
-                .join("brain")
-                .join(agy_id)
-                .join(".system_generated")
-                .join("logs")
-                .join("transcript.jsonl");
-            if ide_tr.is_file() {
-                copy_tail_file_aligned(&ide_tr, &cli_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES)?;
-                break;
-            }
-        }
-    }
-
-    if !cli_tr.is_file() {
+fn trim_jsonl_file_from_step(path: &Path, rollback_idx: i64) -> Result<(), String> {
+    if !path.is_file() {
         return Ok(());
     }
-
-    let meta = fs::metadata(&cli_tr)
-        .map_err(|e| format!("Failed reading metadata for {}: {e}", cli_tr.display()))?;
-    let Some(content) = read_tail_window_string(&cli_tr, meta.len()) else {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Failed reading metadata for {}: {e}", path.display()))?;
+    let Some(content) = read_tail_window_string(path, meta.len()) else {
         return Ok(());
     };
     let mut kept_lines: Vec<&str> = Vec::new();
@@ -1530,13 +1621,46 @@ fn rewrite_trimmed_cli_transcript(
         out_text.push('\n');
     }
 
-    let tmp = cli_tr.with_extension("jsonl.tmp");
+    let tmp = path.with_extension("jsonl.tmp");
     fs::write(&tmp, out_text.as_bytes())
         .map_err(|e| format!("Failed writing trimmed CLI transcript: {e}"))?;
-    fs::rename(&tmp, &cli_tr).map_err(|e| {
+    fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed activating trimmed CLI transcript: {e}")
     })
+}
+
+fn rewrite_trimmed_cli_transcript(
+    cli_root: &Path,
+    gemini_dirs: &[PathBuf],
+    agy_id: &str,
+    rollback_idx: i64,
+) -> Result<(), String> {
+    let logs_dir = cli_root
+        .join("brain")
+        .join(agy_id)
+        .join(".system_generated")
+        .join("logs");
+    let cli_tr = logs_dir.join("transcript.jsonl");
+
+    if !cli_tr.is_file() {
+        for dir in gemini_dirs {
+            let ide_tr = dir
+                .join("antigravity")
+                .join("brain")
+                .join(agy_id)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if ide_tr.is_file() {
+                copy_tail_file_aligned(&ide_tr, &cli_tr, SNAPSHOT_TRANSCRIPT_TAIL_BYTES)?;
+                break;
+            }
+        }
+    }
+
+    trim_jsonl_file_from_step(&cli_tr, rollback_idx)?;
+    trim_jsonl_file_from_step(&logs_dir.join("transcript_full.jsonl"), rollback_idx)
 }
 
 /// Rolls back an Antigravity CLI conversation snapshot to before the step index of
@@ -3730,5 +3854,53 @@ mod tests {
             std::os::unix::fs::symlink(&outside, brain.join("leak.md")).unwrap();
             assert!(read_brain_item_preview(std::slice::from_ref(&gemini), "conv-brain", "artifact", "leak.md").is_err());
         }
+    }
+
+    #[test]
+    fn test_load_brain_transcript_hydrates_truncated_entries_from_transcript_full() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let logs = gemini
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-trunc")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let full_reply = "Lihat [main.c](file:///mnt/hdd/home/mukti/Projects/MuktOS/apps/mutara/main.c) di v0.5.1 — lengkap tanpa kepotong!";
+        let compact_reply = "Lihat [main.c](file:///mnt/hdd/home/mukti/Projects/Mut\n<truncated 4368 bytes>\ndi v0.5.1 — lengkap tanpa kepotong!";
+
+        let user_line = r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-30T10:00:00Z","content":"cek mutara"}"#;
+        let compact_model = serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-30T10:00:05Z",
+            "content": compact_reply,
+            "truncated_fields": ["content"]
+        })
+        .to_string();
+        let full_model = serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-30T10:00:05Z",
+            "content": full_reply
+        })
+        .to_string();
+
+        std::fs::write(logs.join("transcript.jsonl"), format!("{user_line}\n{compact_model}\n")).unwrap();
+        std::fs::write(logs.join("transcript_full.jsonl"), format!("{user_line}\n{full_model}\n")).unwrap();
+
+        let tr = load_brain_transcript_from_dirs(std::slice::from_ref(&gemini), "local-trunc", "conv-trunc").unwrap();
+        assert_eq!(tr.turns.len(), 1);
+        let resp = tr.turns[0]
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::AgentResponse)
+            .expect("agent response must exist");
+        assert!(!resp.text.contains("<truncated "), "must hydrate from transcript_full.jsonl");
+        assert!(resp.text.contains("file:///mnt/hdd/home/mukti/Projects/MuktOS/apps/mutara/main.c"));
     }
 }

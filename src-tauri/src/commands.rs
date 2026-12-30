@@ -140,6 +140,9 @@ pub async fn save_app_settings(
 ) -> Result<AppSettings, String> {
     ctx.storage.save_settings(&settings)?;
     ctx.sleep_inhibitor.apply(settings.prevent_sleep).await;
+    if !settings.auto_prewarm {
+        ctx.sessions.reap_all_idle().await;
+    }
     ctx.storage.load_settings()
 }
 
@@ -237,6 +240,42 @@ pub async fn delete_conversation_cmd(
     ctx.storage.delete_conversation(&local_id)
 }
 
+fn turn_response_char_len(turn: &crate::models::TurnRecord) -> usize {
+    turn.steps
+        .iter()
+        .filter(|s| matches!(s.kind, crate::models::StepKind::AgentResponse))
+        .map(|s| s.text.len())
+        .sum()
+}
+
+fn turn_contains_truncation_marker(turn: &crate::models::TurnRecord) -> bool {
+    turn.steps.iter().any(|s| {
+        s.text.contains("\n<truncated ")
+            || s.text.contains("<truncated ") && s.text.contains(" bytes>")
+    })
+}
+
+fn should_prefer_local_turn(
+    local: &crate::models::TurnRecord,
+    imported: &crate::models::TurnRecord,
+    is_active: bool,
+) -> bool {
+    if is_active {
+        return true;
+    }
+    let local_truncated = turn_contains_truncation_marker(local);
+    let imported_truncated = turn_contains_truncation_marker(imported);
+    if imported_truncated && !local_truncated {
+        return true;
+    }
+    let local_resp_len = turn_response_char_len(local);
+    let imported_resp_len = turn_response_char_len(imported);
+    if local_resp_len > imported_resp_len {
+        return true;
+    }
+    local.steps.len() > imported.steps.len() && local_resp_len >= imported_resp_len
+}
+
 async fn assemble_conversation_transcript(
     ctx: &AppContext,
     local_id: &str,
@@ -278,7 +317,7 @@ async fn assemble_conversation_transcript(
                         bt.user_text.trim() == lt_prompt
                             && bt.created_at_ms.abs_diff(lt.created_at_ms) <= 90_000
                     }) {
-                        if is_active || lt.steps.len() > existing.steps.len() {
+                        if should_prefer_local_turn(&lt, existing, is_active) {
                             existing.turn_id = lt.turn_id;
                             existing.steps = lt.steps;
                             existing.usage = lt.usage;
@@ -1051,4 +1090,54 @@ fn resolve_project_root(storage: &Storage, project_id: Option<&str>) -> Result<P
         return Ok(PathBuf::from(proj.path));
     }
     Ok(dirs::home_dir().unwrap_or_else(|| storage.root_dir().to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_prefer_local_turn;
+    use crate::models::{StepKind, StepRecord, StepStatus, TurnRecord};
+
+    fn make_turn(resp_text: &str, tool_count: usize) -> TurnRecord {
+        let mut steps = Vec::new();
+        for i in 0..tool_count {
+            steps.push(StepRecord {
+                step_index: i + 1,
+                kind: StepKind::Tool,
+                status: StepStatus::Done,
+                text: String::new(),
+                tool_name: Some("read_file".into()),
+                tool_params_json: None,
+                tool_output: None,
+                error_message: None,
+                duration_seconds: None,
+            });
+        }
+        steps.push(StepRecord {
+            step_index: tool_count + 1,
+            kind: StepKind::AgentResponse,
+            status: StepStatus::Done,
+            text: resp_text.to_string(),
+            tool_name: None,
+            tool_params_json: None,
+            tool_output: None,
+            error_message: None,
+            duration_seconds: None,
+        });
+        TurnRecord {
+            turn_id: "t1".into(),
+            user_text: "prompt".into(),
+            created_at_ms: 1000,
+            steps,
+            usage: None,
+            denied_actions: vec![],
+        }
+    }
+
+    #[test]
+    fn test_should_prefer_local_turn_preserves_full_text_over_truncated_import() {
+        let full_local = make_turn("Full [APK](file:///dist/app.apk) response without cut", 1);
+        let trunc_import = make_turn("Full [APK](file\n<truncated 4083 bytes>\ncut", 5);
+        assert!(should_prefer_local_turn(&full_local, &trunc_import, false));
+        assert!(!should_prefer_local_turn(&trunc_import, &full_local, false));
+    }
 }

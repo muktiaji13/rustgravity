@@ -18,8 +18,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_IDLE_SESSIONS: usize = 2;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_IDLE_SESSIONS: usize = 1;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
 const STALL_WARN_SECS: u64 = 45;
 const STALL_FLAG_SECS: u64 = 60;
@@ -433,6 +433,40 @@ impl SessionManager {
             guard.drain().map(|(_, wp)| wp).collect()
         };
         for wp in drained {
+            Self::terminate_warm(
+                wp,
+                true,
+                &self.sink,
+                &self.storage,
+                Some(&self.current_turn_ids),
+            )
+            .await;
+        }
+    }
+
+    /// Terminates any warm `agy` processes that have no turn in flight to free RAM immediately.
+    pub async fn reap_all_idle(&self) {
+        let mut to_reap = Vec::new();
+        {
+            let mut guard = self.sessions.lock().await;
+            let idle_ids: Vec<String> = guard
+                .iter()
+                .filter_map(|(cid, wp)| {
+                    let is_idle = wp
+                        .active_turn
+                        .try_lock()
+                        .map(|g| g.is_none())
+                        .unwrap_or(false);
+                    is_idle.then(|| cid.clone())
+                })
+                .collect();
+            for cid in idle_ids {
+                if let Some(wp) = guard.remove(&cid) {
+                    to_reap.push(wp);
+                }
+            }
+        }
+        for wp in to_reap {
             Self::terminate_warm(
                 wp,
                 true,
@@ -2053,5 +2087,59 @@ fn main() {
         apply_ai_title(&store, &sink, &conv.local_id, "Should Ignore AI Title".into());
         let final_meta = store.get_conversation(&conv.local_id).unwrap().unwrap();
         assert_eq!(final_meta.title, "My Custom Name");
+    }
+
+    #[tokio::test]
+    async fn test_evicts_excess_idle_and_reap_all_idle_preserves_busy_turn() {
+        let dir = tempdir().unwrap();
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_idle_cap",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    if line.contains("BUSY_HANG") {
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"thinking\",\"thought_delta\":\"working\"}}}}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    } else {
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"ok\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-idle\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}}}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(script.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let c1 = store.create_conversation(None, "Idle 1", "m", "l", ExecutionMode::Turbo).unwrap();
+        let c2 = store.create_conversation(None, "Idle 2", "m", "l", ExecutionMode::Turbo).unwrap();
+        let c3 = store.create_conversation(None, "Busy 3", "m", "l", ExecutionMode::Turbo).unwrap();
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(store, Arc::new(move |e| { let _ = tx.send(e); }));
+
+        mgr.prewarm(c1.local_id.clone()).await.unwrap();
+        assert!(mgr.active_pid(&c1.local_id).await.is_some());
+
+        // With MAX_IDLE_SESSIONS = 1, prewarming a 2nd idle session evicts c1 immediately
+        mgr.prewarm(c2.local_id.clone()).await.unwrap();
+        assert!(mgr.active_pid(&c1.local_id).await.is_none());
+        assert!(mgr.active_pid(&c2.local_id).await.is_some());
+
+        // Start busy turn in c3, then reap_all_idle must drop c2 while keeping c3 alive
+        mgr.send_turn(c3.local_id.clone(), "BUSY_HANG".into(), None).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        mgr.reap_all_idle().await;
+        assert!(mgr.active_pid(&c2.local_id).await.is_none());
+        assert!(mgr.active_pid(&c3.local_id).await.is_some());
+
+        mgr.shutdown_all().await;
     }
 }

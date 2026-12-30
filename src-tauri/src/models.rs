@@ -109,7 +109,7 @@ impl Default for AppSettings {
             sandbox_enabled: false,
             remote_control_on_session: false,
             prevent_sleep: false,
-            auto_prewarm: true,
+            auto_prewarm: false,
             interface_layout: InterfaceLayout::SoftwareEngineering,
             queue_mode: QueueMode::Queue,
             send_key: SendKey::Enter,

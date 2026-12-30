@@ -120,7 +120,7 @@ export function createInitialState(): AppState {
       sandbox_enabled: false,
       remote_control_on_session: false,
       prevent_sleep: false,
-      auto_prewarm: true,
+      auto_prewarm: false,
       interface_layout: "software-engineering",
       queue_mode: "queue",
       send_key: "enter",

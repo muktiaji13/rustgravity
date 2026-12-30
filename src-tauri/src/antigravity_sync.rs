@@ -2693,15 +2693,16 @@ mod tests {
         assert!(!ch.excluded);
         assert!(ch.estimated_tokens < 200, "body size must not inflate manifest tokens: {}", ch.estimated_tokens);
         assert_eq!(ch.description, "Clean structural refactors.");
+        let expected_suffix = Path::new("code-humanizer").join("SKILL.md");
         assert!(
-            ch.path.ends_with("code-humanizer/SKILL.md"),
+            Path::new(&ch.path).ends_with(&expected_suffix),
             "expected SKILL.md path on CustomizationSkillItem, got {:?}",
             ch.path
         );
         let skill_doc =
             read_skill_markdown_preview(std::slice::from_ref(&gemini), "code-humanizer")
                 .expect("should read discovered SKILL.md preview");
-        assert!(skill_doc.path.ends_with("code-humanizer/SKILL.md"));
+        assert!(Path::new(&skill_doc.path).ends_with(&expected_suffix));
         assert!(skill_doc.content.contains("name: code-humanizer"));
         assert!(skill_doc.content.contains("Detailed body line."));
         assert!(read_skill_markdown_preview(std::slice::from_ref(&gemini), "../secret").is_err());

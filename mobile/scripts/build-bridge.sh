@@ -6,12 +6,17 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CRATE_DIR="${ROOT_DIR}/daemon/termux-agy-bridge"
 OUT_DIR="${ROOT_DIR}/app/src/main/assets/bin/arm64-v8a"
 
-NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-/home/mukti/.android-sdk/ndk/26.1.10909125}}"
+NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${HOME}/.android-sdk/ndk/26.1.10909125}}"
 LLVM_BIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 CLANG_BIN="${LLVM_BIN}/aarch64-linux-android24-clang"
 REMAP_FLAGS="--remap-path-prefix=${ROOT_DIR}=/src --remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${HOME}/.rustup=/rustup --remap-path-prefix=${HOME}=/home/builder"
 
-if [[ -x "${CLANG_BIN}" ]]; then
+HAS_ANDROID_TARGET=0
+if rustup target list --installed 2>/dev/null | grep -qx "aarch64-linux-android"; then
+  HAS_ANDROID_TARGET=1
+fi
+
+if [[ -x "${CLANG_BIN}" && "${HAS_ANDROID_TARGET}" == "1" ]]; then
   echo "==> Building termux-agy-bridge (aarch64-linux-android via NDK)..."
   TARGET="aarch64-linux-android"
   (

@@ -70,6 +70,7 @@ cargo test --manifest-path daemon/termux-agy-bridge/Cargo.toml
 ### 2. Android Unit Tests & APKs
 
 ```bash
+# Ensure JDK 17 is active on PATH / JAVA_HOME (for example: export JAVA_HOME="$HOME/.jdks/jdk-17")
 ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
 ```
 

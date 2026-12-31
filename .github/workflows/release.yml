@@ -105,10 +105,10 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Setup Rust stable toolchain (ARM64 musl)
+      - name: Setup Rust stable toolchain (ARM64 Android & musl)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl
+          targets: aarch64-linux-android,aarch64-unknown-linux-musl
 
       - name: Cache mobile bridge Rust artifacts
         uses: Swatinem/rust-cache@v2

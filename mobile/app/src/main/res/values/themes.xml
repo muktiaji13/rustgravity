@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.RustGravityMobile" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050608</item>
+        <item name="android:statusBarColor">#0B0C0F</item>
+        <item name="android:navigationBarColor">#050608</item>
+    </style>
+</resources>

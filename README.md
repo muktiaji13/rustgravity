@@ -4,17 +4,17 @@
 
 <h1>RustGravity</h1>
 
-<p><strong>Native Rust + Tauri v2 desktop architecture and source repository for Google Antigravity CLI (<code>agy</code>).</strong></p>
+<p><strong>Native Rust + Tauri v2 desktop client (Linux &amp; Windows) and Kotlin + Termux Rust bridge mobile app (Android) for Google Antigravity CLI (<code>agy</code>).</strong></p>
 
-<p>Built around an asynchronous Rust <code>stream-json</code> session supervisor, OS WebView rendering, and a dependency-light Vanilla TypeScript UI for Linux and Windows.</p>
+<p>Built around an asynchronous Rust <code>stream-json</code> / ACP session supervisor, OS WebView rendering on Desktop, and a Jetpack Compose companion backed by an embedded ARM64 Rust daemon inside Termux on Android.</p>
 
 [![Latest Release](https://img.shields.io/github/v/release/muktiaji13/rustgravity?style=flat-square&color=3b82f6&label=release)](https://github.com/muktiaji13/rustgravity/releases/latest)
 [![CI & Build](https://img.shields.io/github/actions/workflow/status/muktiaji13/rustgravity/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/muktiaji13/rustgravity/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-22c55e?style=flat-square)](LICENSE)
-[![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-8b5cf6?style=flat-square)](#download--install)
+[![Platform: Linux | Windows | Android](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20Android-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.0**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**Footprint**](#runtime--memory-footprint) · [**Architecture**](#system-architecture) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
+[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.1**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**What's New**](#whats-new-in-v031) · [**Footprint**](#runtime--memory-footprint) · [**Android Mobile**](mobile/README.md) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
 
 <br/>
 
@@ -22,26 +22,39 @@
 
 </div>
 
-> **Attribution & Scope Notice:** This repository contains only the graphical desktop client (**RustGravity**, authored by Mukti under `GPL-3.0-or-later`). The AI agent runtime, models, Google OAuth credentials, quota system, and Remote Control daemon belong entirely to **Google Antigravity (`agy` CLI)**. RustGravity is an independent third-party frontend and is not affiliated with or endorsed by Google.
+> **Attribution & Scope Notice:** This repository contains both the Desktop client (**RustGravity**, Rust + Tauri v2) and the Android companion (**RustGravity Mobile**, Kotlin + Jetpack Compose + `termux-agy-bridge` under [`mobile/`](mobile/)), authored by Mukti under `GPL-3.0-or-later`. The AI agent runtime, models, Google OAuth credentials, quota system, and Remote Control daemon belong entirely to **Google Antigravity (`agy` CLI)**. RustGravity is an independent third-party frontend and is not affiliated with or endorsed by Google.
+
+---
+
+## What's New in `v0.3.1`
+
+- **Unified Cross-Platform Monorepo (Linux + Windows + Android):** Merged [`mobile/`](mobile/) directly into `muktiaji13/rustgravity` so Desktop packages and `RustGravityMobile-v0.3.1-release.apk` ship together in every release.
+- **Desktop Transcript Full-Hydration & Zero-Idle `agy` Defaults:**
+  - Streaming hydration from `transcript_full.jsonl` eliminates truncated long assistant messages (`<truncated ... bytes>`) when browsing or reloading conversations.
+  - `auto_prewarm` now defaults to `false` (`0.0 MiB` `agy` child memory until you send a message), with max `1` warm idle session and a **`90s` idle auto-reaper** (plus instant reap when toggling Pre-warm off in Settings).
+- **Android Mobile (`mobile/`) Upgrades:**
+  - **100+ Skill Manifest Support:** Rules are separated from the 20K Skill/MCP manifest token budget (`estimate_skill_manifest_tokens`), letting 100+ skills register without cutting off early.
+  - **Fixed Embedded Fonts (`Inter` + `JetBrains Mono`):** APK bundles fixed sans & mono font resources so custom Android system fonts never distort UI text or code blocks.
+  - **Rules & MCP Servers + Built-in Guide:** Create/edit/remove Antigravity Rules, inspect/manage MCP Servers (`mcp.json`), and read the Indonesian in-app guide from Settings.
 
 ---
 
 ## Runtime & Memory Footprint
 
-For a visual feature tour, see [rustgravity.mukutist.my.id](https://rustgravity.mukutist.my.id/). Below is the engineering comparison and real `/proc/<pid>/smaps_rollup` measurement of **`RustGravity v0.3.0`** on Linux (`Intel Celeron N4020 @ 1.10GHz`, `8 GB RAM`, `WebKitGTK 4.1`):
+For a visual feature tour, see [rustgravity.mukutist.my.id](https://rustgravity.mukutist.my.id/). Below is the engineering comparison and real `/proc/<pid>/smaps_rollup` measurement captured on **`RustGravity v0.3.0`** on Linux (`Intel Celeron N4020 @ 1.10GHz`, `8 GB RAM`, `WebKitGTK 4.1`); in **`v0.3.1`**, `auto_prewarm` defaults to `false` so idle `agy` child memory stays at `0 MiB` until a turn starts, and warm sessions reap after `90s` idle:
 
-| Layer / Metric | Antigravity Desktop (Electron) | RustGravity v0.3.0 (Rust + Tauri v2) |
+| Layer / Metric | Antigravity Desktop (Electron) | RustGravity (Rust + Tauri v2, `v0.3.0` baseline) |
 | --- | --- | --- |
 | **Process Model** | Bundled Chromium + Node workers | Single Rust binary + OS WebView + on-demand `agy` child |
 | **Rust Core Process (`rustgravity`)** | N/A | **`65.9–88.1 MiB PSS`** (`93.3–152.9 MiB RSS`) |
 | **Full Desktop UI Shell (+ WebKitGTK)** | `> 1,000 MB (> 1 GB)` typical idle | **`~238.1 MiB PSS`** (`~402.4 MiB RSS`, ~4x+ lower) |
 | **Right Side Panel Delta** | Heavy bundled editor panes | **~0–2 MiB delta** (`237.7 MiB PSS` Viewer open) |
-| **Active `agy` Child Session (×1)** | Persistent Electron backend workers | `+412.2 MiB PSS` while warm/active (auto-reaped after 5m idle) |
+| **Active `agy` Child Session (×1)** | Persistent Electron backend workers | `+412.2 MiB PSS` while active (`0 MiB` idle default in `v0.3.1`; reaped after `90s` idle) |
 | **Idle CPU / Timers** | Background renderer timers | `~0%` idle background polling timers; event-driven IPC |
-| **On-Disk / Installer Footprint** | `524 MB` `/opt/antigravity` (`~100–250 MB` pkg) | **`4.89 MiB` `.deb`** / **`6.30 MiB` `.tar.gz`** (`17.1 MiB` ELF binary) |
-| **UI Stack** | Full Electron / React bundle | Zero-framework Vanilla TypeScript (`marked` + `dompurify` + `uqr`) |
+| **On-Disk / Installer Footprint** | `524 MB` `/opt/antigravity` (`~100–250 MB` pkg) | **`4.89 MiB` `.deb`** / **`6.30 MiB` `.tar.gz`** (`17.1 MiB` ELF) · **`~6 MiB` `.apk`** |
+| **UI Stack** | Full Electron / React bundle | Vanilla TypeScript (Desktop) · Jetpack Compose + ARM64 Rust Bridge (Android) |
 
-### Verified `v0.3.0` Linux RAM Table (`/proc/<pid>/smaps_rollup`)
+### Verified `v0.3.0` Linux RAM Baseline (`/proc/<pid>/smaps_rollup`)
 
 | Scenario (Intel Celeron N4020, 8 GB RAM) | UI Shell PSS | UI Shell RSS | `agy` Child PSS | Combined Total PSS (RSS) |
 | --- | --- | --- | --- | --- |
@@ -108,6 +121,11 @@ RustGravity/
 │       ├── qr.ts              # Zero-dependency SVG QR generator backed by uqr
 │       ├── theme_audio.ts     # CSS variable presets, contrast/font runtime application, WebAudio chime
 │       └── icons.ts           # Monochrome SVG icon set
+├── mobile/                    # RustGravity Mobile (Android Kotlin/Compose + Termux Rust bridge)
+│   ├── app/src/main/java/     # Compose UI, ViewModel, fixed Inter+JetBrainsMono Typography & WebSocket client
+│   ├── daemon/termux-agy-bridge/ # Static ARM64 Rust ACP multiplexer, Rules/MCP API & Skill importer
+│   ├── scripts/build-bridge.sh # Builds ARM64 NDK / static musl bridge binary into APK assets
+│   └── README.md              # Full Android + Termux installation & pairing guide
 ├── scripts/
 │   ├── env-hdd.sh             # Routes Cargo target & npm build temp dirs to external HDD when present
 │   ├── install-local.sh       # Builds release binary and installs locally
@@ -119,38 +137,43 @@ RustGravity/
 
 ## Download & Install
 
-Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.0`**):
+Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.1`**):
 
 | Platform | Format | Package | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.0_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.deb) | ~4.9 MiB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.0_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.AppImage) | ~85 MB (CI) |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.0-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/rustgravity-0.3.0-linux-x86_64.tar.gz) | ~6.3 MiB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.0_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64-setup.exe) | ~4.0 MB (CI) |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.0_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64_en-US.msi) | ~5.6 MB (CI) |
-| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.1_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb) | ~4.9 MiB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.1_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage) | ~85 MB (CI) |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.1-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz) | ~6.3 MiB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.1_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe) | ~4.0 MB (CI) |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.1_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi) | ~5.6 MB (CI) |
+| **Android 8.0+ (ARM64 + Termux)** | `.apk` | [`RustGravityMobile-v0.3.1-release.apk`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk) | ~6 MiB (CI) |
+| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/SHA256SUMS.txt) | < 1 KB |
 
 ### Prerequisites
 
 1. **Install and authenticate Google Antigravity CLI (`agy`):**
    - Linux / macOS: `curl -fsSL https://antigravity.google/cli/install.sh | bash && agy`
    - Windows (PowerShell): `irm https://antigravity.google/cli/install.ps1 | iex`
+   - Android (Termux): Install official **Termux** from [F-Droid](https://f-droid.org/packages/com.termux/) or [GitHub Releases](https://github.com/termux/termux-app/releases/latest) (not Google Play Store), then follow the full step-by-step Termux setup (`termux-setup-storage`, `pkg update && pkg upgrade -y`, `glibc`, `qemu-user-aarch64` check, and `wallentx/antigravity-cli-termux`) in [`mobile/README.md`](mobile/README.md).
 2. **Runtime libraries:**
    - **Ubuntu 24.04 / Debian 13+:** `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `librsvg2-2`
    - **Arch Linux:** `webkit2gtk-4.1`, `gtk3`, `librsvg`
    - **Windows 10 / 11:** Microsoft Edge WebView2 Runtime
+   - **Android:** Android 8.0+ (`minSdk 26`, ARM64 `arm64-v8a`) + Termux from F-Droid / GitHub
 
 ### Quick Install
 
 ```bash
 # Ubuntu / Debian
-sudo apt install ./RustGravity_0.3.0_amd64.deb
+sudo apt install ./RustGravity_0.3.1_amd64.deb
 rustgravity
 
 # AppImage
-chmod +x RustGravity_0.3.0_amd64.AppImage
-./RustGravity_0.3.0_amd64.AppImage
+chmod +x RustGravity_0.3.1_amd64.AppImage
+./RustGravity_0.3.1_amd64.AppImage
 ```
+
+> **Android Quick Start:** Install `RustGravityMobile-v0.3.1-release.apk`, set up `agy` inside F-Droid/GitHub Termux per [`mobile/README.md`](mobile/README.md), then tap **Copy & Open Termux** inside RustGravity Mobile to pair locally over `127.0.0.1`.
 
 ---
 
@@ -170,7 +193,12 @@ npm install
 # Run Rust backend unit & async session tests (requires webkit2gtk-4.1 dev headers on Linux)
 ./scripts/env-hdd.sh cargo test --manifest-path src-tauri/Cargo.toml
 
-# Build & install release binary locally
+# Run Android bridge tests & build APK (see mobile/README.md)
+cargo test --manifest-path mobile/daemon/termux-agy-bridge/Cargo.toml
+./mobile/scripts/build-bridge.sh
+(cd mobile && ./gradlew --no-daemon testDebugUnitTest assembleRelease)
+
+# Build & install desktop release binary locally
 ./scripts/install-local.sh
 ```
 

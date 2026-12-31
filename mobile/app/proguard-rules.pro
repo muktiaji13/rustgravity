@@ -1,0 +1,3 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.mukutist.termuxagy.model.** { *; }
+-dontwarn kotlinx.serialization.**

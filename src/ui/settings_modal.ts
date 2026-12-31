@@ -362,7 +362,7 @@ function renderApplicationTab(state: AppState, aux: SettingsAuxOutput): string {
           <div style="font-size:11.5px;color:var(--text-muted)">RustGravity desktop shell + Google Antigravity CLI</div>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
-          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.3.0</span>
+          <span style="font-family:var(--font-mono);color:var(--text-secondary)">0.3.1</span>
           <button type="button" class="rg-btn-secondary" data-settings-tab="about">About</button>
         </div>
       </div>
@@ -1169,7 +1169,7 @@ function renderAboutTab(): string {
     <h2 style="margin:0 0 6px;font-size:18px">About RustGravity</h2>
     <div class="rg-settings-group" style="padding:14px 16px">
       <div style="font-weight:600;font-size:14px;margin-bottom:6px">
-        RustGravity v0.3.0 - Unofficial Desktop UI for Google Antigravity CLI
+        RustGravity v0.3.1 - Unofficial Desktop UI for Google Antigravity CLI
       </div>
       <p style="margin:6px 0;color:var(--text-secondary)">
         Created by <strong>Mukti</strong> (<code>GPL-3.0-or-later</code>) as a lightweight Tauri v2 desktop frontend designed for Linux (Ubuntu / Debian) and Windows.

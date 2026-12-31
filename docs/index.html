@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RustGravity: Lightweight Rust UI Frontend for Google Antigravity CLI (agy)</title>
-  <meta name="description" content="RustGravity is an open-source Rust + Tauri v2 desktop UI frontend powered by Google Antigravity CLI (agy) for Linux and Windows. Lightweight Rust core (~66-88 MiB PSS / ~238 MiB UI shell w/ WebKitGTK), ~0% idle CPU, streaming Markdown, /usage analytics, and Right Side Panel." />
-  <meta name="keywords" content="RustGravity, Antigravity CLI, agy, Rust UI, Tauri v2, desktop client, AI coding agent, Linux, Windows, WebKitGTK, WebView2" />
+  <meta name="description" content="RustGravity is an open-source Rust + Tauri v2 desktop UI (Linux, Windows) and Kotlin + Termux Rust bridge mobile app (Android) powered by Google Antigravity CLI (agy)." />
+  <meta name="keywords" content="RustGravity, Antigravity CLI, agy, Rust UI, Tauri v2, Android, Termux, desktop client, AI coding agent, Linux, Windows, WebKitGTK, WebView2" />
   <meta name="author" content="Mukti" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="googlebot" content="index, follow" />
@@ -14,13 +14,13 @@
 
   <meta property="og:type" content="website" />
   <meta property="og:title" content="RustGravity: Rust UI for Google Antigravity CLI (agy)" />
-  <meta property="og:description" content="Lightweight cross-platform Rust + Tauri v2 desktop frontend for Google Antigravity CLI (agy) (~66-88 MiB Rust core PSS, ~238 MiB UI shell w/ WebKitGTK) and zero-framework TypeScript UI." />
+  <meta property="og:description" content="Lightweight cross-platform Rust + Tauri v2 desktop frontend &amp; Android Termux companion for Google Antigravity CLI (agy) (~66-88 MiB Rust core PSS, ~238 MiB UI shell w/ WebKitGTK)." />
   <meta property="og:url" content="https://rustgravity.mukutist.my.id/" />
   <meta property="og:image" content="https://rustgravity.mukutist.my.id/images/rustgravity-ui.png" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="RustGravity: Lightweight Rust UI for Antigravity CLI (agy)" />
-  <meta name="twitter:description" content="Open-source Rust + Tauri v2 desktop client powered by Google Antigravity CLI (agy) for Linux and Windows." />
+  <meta name="twitter:description" content="Open-source Rust + Tauri v2 desktop client &amp; Android Termux companion powered by Google Antigravity CLI (agy) for Linux, Windows &amp; Android." />
   <meta name="twitter:image" content="https://rustgravity.mukutist.my.id/images/rustgravity-ui.png" />
 
   <script type="application/ld+json">
@@ -28,10 +28,10 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "RustGravity",
-    "operatingSystem": "Linux, Windows",
+    "operatingSystem": "Linux, Windows, Android",
     "applicationCategory": "DeveloperApplication",
-    "softwareVersion": "0.3.0",
-    "dateModified": "2026-12-30",
+    "softwareVersion": "0.3.1",
+    "dateModified": "2026-12-31",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "url": "https://rustgravity.mukutist.my.id/",
     "downloadUrl": "https://github.com/muktiaji13/rustgravity/releases/latest",
@@ -259,14 +259,14 @@
   <main class="container">
     <section class="hero" style="border-top: none;">
       <img class="hero-logo" src="images/icon.png" alt="RustGravity logo" width="76" height="76" />
-      <div class="badge">v0.3.0 Released · Linux &amp; Windows · GPL-3.0</div>
+      <div class="badge">v0.3.1 Released · Linux, Windows &amp; Android · GPL-3.0</div>
       <h1>RustGravity: Lightweight Rust UI for Google Antigravity CLI (<code>agy</code>)</h1>
       <p class="subtitle">
-        A fast, open-source <strong>Rust + Tauri v2</strong> desktop frontend powered by the official
-        <strong>Antigravity CLI (<code>agy</code>)</strong> backend, delivering Universal Right Side Panel (Markdown, Code, Images, Video &amp; Child WebView), concurrent Multi-Task sessions, Stall Detection, Interactive Git Diffs, Skills &amp; MCP management, and built-in CLI Updater at ~238 MiB UI shell PSS (~66–88 MiB Rust core).
+        A fast, open-source <strong>Rust + Tauri v2</strong> desktop frontend &amp; <strong>Kotlin + Termux Rust bridge</strong> Android companion powered by the official
+        <strong>Antigravity CLI (<code>agy</code>)</strong> backend — with full <code>transcript_full.jsonl</code> hydration, 0 MiB idle <code>agy</code> defaults (90s auto-reap), Universal Right Side Panel, concurrent Multi-Task sessions, Interactive Git Diffs, 100+ Skills, Rules &amp; MCP management.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.3.0</a>
+        <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.3.1</a>
         <a class="btn btn-secondary" href="https://github.com/muktiaji13/rustgravity">View Source on GitHub</a>
       </div>
       <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
@@ -288,20 +288,20 @@
         </div>
         <div class="ram-bar-row">
           <div class="ram-bar-meta">
-            <span><strong>RustGravity v0.3.0 (Rust + WebKitGTK UI Shell)</strong></span>
-            <span>~238 MiB PSS idle UI (~66–88 MiB Rust core; ~4x+ lower)</span>
+            <span><strong>RustGravity (Rust + WebKitGTK UI Shell, v0.3.0 baseline)</strong></span>
+            <span>~238 MiB PSS idle UI (~66–88 MiB Rust core; 0 MiB <code>agy</code> default idle in v0.3.1)</span>
           </div>
           <div class="ram-bar-track"><div class="ram-bar-fill is-light"></div></div>
         </div>
       </div>
       <table>
         <thead>
-          <tr><th>Metric</th><th>Antigravity Desktop (Electron)</th><th>RustGravity v0.3.0 (Rust + Tauri v2)</th></tr>
+          <tr><th>Metric</th><th>Antigravity Desktop (Electron)</th><th>RustGravity (Rust + Tauri v2)</th></tr>
         </thead>
         <tbody>
           <tr><td><strong>Desktop UI Shell RAM (PSS)</strong></td><td><code>&gt; 1,000 MB (&gt; 1 GB)</code> typical idle</td><td><code>~238.1 MiB PSS</code> (<code>402.4 MiB RSS</code>; Rust core <code>65.9–88.1 MiB PSS</code>)</td></tr>
           <tr><td><strong>Right Side Panel Viewer Delta</strong></td><td>Heavy editor panes</td><td><code>~0–2 MiB</code> delta (<code>237.7 MiB PSS</code> w/ Viewer open)</td></tr>
-          <tr><td><strong>Warm <code>agy</code> Child (Auto-Reap 5m)</strong></td><td>Persistent Electron workers</td><td><code>+412.2 MiB PSS</code> while warm; drops to <code>0 MiB</code> after 5m idle</td></tr>
+          <tr><td><strong>Active <code>agy</code> Child (Auto-Reap 90s)</strong></td><td>Persistent Electron workers</td><td><code>+412.2 MiB PSS</code> when active; <code>0 MiB</code> idle default in <code>v0.3.1</code></td></tr>
           <tr><td><strong>Idle Background CPU</strong></td><td>Periodic background activity</td><td><code>~0%</code> (0 idle polling timers)</td></tr>
           <tr><td><strong>Rendering Engine</strong></td><td>Bundled Chromium</td><td>OS Native WebView (WebKitGTK 4.1 / Edge WebView2)</td></tr>
           <tr><td><strong>On-Disk / Installer Size</strong></td><td><code>524 MB</code> app dir (<code>~100–250 MB</code> pkg)</td><td><code>4.89 MiB</code> (<code>.deb</code>) / <code>6.30 MiB</code> (<code>.tar.gz</code>) / <code>17.1 MiB</code> ELF</td></tr>
@@ -319,8 +319,8 @@
           <p>Runs on WebKitGTK 4.1 (Linux) and Edge WebView2 (Windows 10/11) with a zero-framework Vanilla TypeScript UI: ~66–88 MiB PSS Rust core and ~238 MiB PSS combined UI shell.</p>
         </article>
         <article class="card">
-          <h3>Warm Multi-Turn <code>agy</code> Engine</h3>
-          <p>Keeps one warm <code>agy --input-format stream-json</code> session active with a 5-minute idle auto-reaper and <code>rAF</code>-batched streaming output.</p>
+          <h3>Warm &amp; Clean <code>agy</code> Engine</h3>
+          <p><code>v0.3.1</code> hydrates full <code>transcript_full.jsonl</code> replies without truncation, keeps <code>auto_prewarm</code> off by default (<code>0 MiB</code> idle), and reaps finished sessions after 90s.</p>
         </article>
         <article class="card">
           <h3>Auto-Sync Projects &amp; History</h3>
@@ -343,25 +343,30 @@
           <p>Color-coded <code>+</code>/<code>-</code>/<code>@@</code> diffs with per-file Stage, Unstage, Discard, and Commit, plus <code>Ctrl+P</code> Quick Open, <code>Ctrl+F</code> Chat Find, Export Markdown, and Fork Conversation.</p>
         </article>
         <article class="card">
-          <h3>Skills, MCP, Plugins &amp; Updates</h3>
-          <p>Import skills (folder, <code>.zip</code>, <code>SKILL.md</code>), manage MCP servers, validate/install plugins, attach pasted images &amp; <code>--add-dir</code> folders, and update <code>agy</code> inside Settings.</p>
+          <h3>Skills, Rules, MCP &amp; Updates</h3>
+          <p>Import skills (folder, <code>.zip</code>, <code>SKILL.md</code>), manage Rules &amp; MCP servers, validate/install plugins, attach images, and update <code>agy</code> inside Settings.</p>
+        </article>
+        <article class="card">
+          <h3>Android Termux Companion</h3>
+          <p>Native Kotlin + Compose mobile UI with fixed <code>Inter</code> &amp; <code>JetBrains Mono</code> fonts, 100+ skill manifest budget, Rules/MCP editor, and loopback Rust ACP daemon inside Termux.</p>
         </article>
       </div>
     </section>
 
     <section id="download">
-      <h2>Download RustGravity v0.3.0</h2>
-      <p class="lead">Installers are built automatically via GitHub Actions for Linux (x86_64) and Windows (x64). Checksums are included in every release.</p>
+      <h2>Download RustGravity v0.3.1</h2>
+      <p class="lead">Installers &amp; Android APK are built automatically via GitHub Actions for Linux (x86_64), Windows (x64), and Android (ARM64 + Termux).</p>
       <table>
         <thead>
           <tr><th>Platform</th><th>Format</th><th>Asset</th><th>Size</th></tr>
         </thead>
         <tbody>
-          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.deb">RustGravity_0.3.0_amd64.deb</a></td><td>~4.9 MiB</td></tr>
-          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_amd64.AppImage">RustGravity_0.3.0_amd64.AppImage</a></td><td>~85 MB (CI)</td></tr>
-          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/rustgravity-0.3.0-linux-x86_64.tar.gz">rustgravity-0.3.0-linux-x86_64.tar.gz</a></td><td>~6.3 MiB</td></tr>
-          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64-setup.exe">RustGravity_0.3.0_x64-setup.exe</a></td><td>~4.0 MB (CI)</td></tr>
-          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.0/RustGravity_0.3.0_x64_en-US.msi">RustGravity_0.3.0_x64_en-US.msi</a></td><td>~5.6 MB (CI)</td></tr>
+          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb">RustGravity_0.3.1_amd64.deb</a></td><td>~4.9 MiB</td></tr>
+          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage">RustGravity_0.3.1_amd64.AppImage</a></td><td>~85 MB (CI)</td></tr>
+          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz">rustgravity-0.3.1-linux-x86_64.tar.gz</a></td><td>~6.3 MiB</td></tr>
+          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe">RustGravity_0.3.1_x64-setup.exe</a></td><td>~4.0 MB (CI)</td></tr>
+          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi">RustGravity_0.3.1_x64_en-US.msi</a></td><td>~5.6 MB (CI)</td></tr>
+          <tr><td>Android 8.0+ (ARM64 + Termux)</td><td><code>.apk</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk">RustGravityMobile-v0.3.1-release.apk</a></td><td>~6 MiB (CI)</td></tr>
         </tbody>
       </table>
     </section>

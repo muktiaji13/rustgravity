@@ -8,3 +8,13 @@ src-tauri/gen/
 .DS_Store
 
 .worktrees/
+
+# Android companion app (mobile/)
+mobile/.gradle/
+mobile/local.properties
+mobile/build/
+mobile/app/build/
+mobile/daemon/termux-agy-bridge/target/
+mobile/dist/*.apk
+mobile/*.keystore
+mobile/*.jks

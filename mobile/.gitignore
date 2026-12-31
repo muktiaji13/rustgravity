@@ -1,0 +1,14 @@
+.worktrees/
+.superpowers/
+.gradle/
+build/
+**/build/
+target/
+**/target/
+local.properties
+*.iml
+.idea/
+*.keystore
+*.jks
+dist/*.apk
+!dist/.gitkeep

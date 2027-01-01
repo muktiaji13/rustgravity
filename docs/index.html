@@ -236,6 +236,48 @@
       font-size: 13px;
       text-align: center;
     }
+    .mobile-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 20px;
+      margin-top: 22px;
+    }
+    .phone-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .phone-frame {
+      border-radius: 22px;
+      border: 2px solid #2b3242;
+      overflow: hidden;
+      background: #050608;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    }
+    .phone-frame img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .phone-caption h3 {
+      margin: 0 0 4px;
+      font-size: 15px;
+    }
+    .phone-caption p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .step-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 20px;
+    }
   </style>
 </head>
 <body>
@@ -246,10 +288,11 @@
         <span>RustGravity</span>
       </a>
       <nav class="nav-links">
+        <a href="#mobile">Android UI</a>
         <a href="#comparison">RAM</a>
         <a href="#features">Features</a>
         <a href="#download">Download</a>
-        <a href="#build">Build</a>
+        <a href="#build">Setup</a>
         <a href="#faq">FAQ</a>
         <a href="https://github.com/muktiaji13/rustgravity">GitHub</a>
       </nav>
@@ -272,6 +315,42 @@
       <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
       <div class="notice" style="text-align:left;">
         <strong>Unofficial Community Client:</strong> Only the graphical frontend shell (RustGravity) is authored by Mukti (GPL-3.0-or-later). The AI agent harness, models, authentication, quota, and Remote Control service belong entirely to Google Antigravity (<code>agy</code> CLI).
+      </div>
+    </section>
+
+    <section id="mobile">
+      <h2>Android Companion Showcase (RustGravity Mobile)</h2>
+      <p class="lead">
+        Native Kotlin + Jetpack Compose mobile client running directly over loopback <code>127.0.0.1</code> to the embedded ARM64 <code>termux-agy-bridge</code> daemon inside Termux — keeping Desktop parity (Skills, Rules, MCP, Quota, Queue &amp; Undo) with your own Google Antigravity account.
+      </p>
+      <div class="mobile-gallery">
+        <article class="phone-card">
+          <div class="phone-frame">
+            <img src="images/rustgravity-mobile-chat.png" alt="RustGravity Mobile Chat UI showing blue /skill pills, expanded Worked tools, code card, Queue, and Composer" />
+          </div>
+          <div class="phone-caption">
+            <h3>Chat, Unified Worked &amp; Queue</h3>
+            <p>Blue clickable <code>/skill</code> pills, collapsible <code>Worked</code> thought &amp; tool cards, Queue editor, Undo, and fixed <code>Inter</code> + <code>JetBrains Mono</code> typography.</p>
+          </div>
+        </article>
+        <article class="phone-card">
+          <div class="phone-frame">
+            <img src="images/rustgravity-mobile-skills.png" alt="RustGravity Mobile Settings showing 100+ Skills token budget, Rules editor, MCP Servers, and Indonesian Guide" />
+          </div>
+          <div class="phone-caption">
+            <h3>100+ Skills, Rules &amp; MCP</h3>
+            <p>Separated 20K manifest budget supporting 100+ skills, inline Rules CRUD (<code>GEMINI.md</code>), MCP config inspector, and ZIP/GitHub importer.</p>
+          </div>
+        </article>
+        <article class="phone-card">
+          <div class="phone-frame">
+            <img src="images/rustgravity-mobile-quota.png" alt="RustGravity Mobile Quota &amp; Bridge screen with agy usage bars and local ~/.gemini token analytics" />
+          </div>
+          <div class="phone-caption">
+            <h3>Termux Bridge &amp; Quota Analytics</h3>
+            <p>Live <code>127.0.0.1:49220</code> bridge monitor, real-time <code>agy usage</code> weekly &amp; 5-hour quota bars, and local 24h/all-time token breakdown.</p>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -361,25 +440,44 @@
           <tr><th>Platform</th><th>Format</th><th>Asset</th><th>Size</th></tr>
         </thead>
         <tbody>
-          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb">RustGravity_0.3.1_amd64.deb</a></td><td>~4.9 MiB</td></tr>
-          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage">RustGravity_0.3.1_amd64.AppImage</a></td><td>~85 MB (CI)</td></tr>
-          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz">rustgravity-0.3.1-linux-x86_64.tar.gz</a></td><td>~6.3 MiB</td></tr>
-          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe">RustGravity_0.3.1_x64-setup.exe</a></td><td>~4.0 MB (CI)</td></tr>
-          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi">RustGravity_0.3.1_x64_en-US.msi</a></td><td>~5.6 MB (CI)</td></tr>
-          <tr><td>Android 8.0+ (ARM64 + Termux)</td><td><code>.apk</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk">RustGravityMobile-v0.3.1-release.apk</a></td><td>~6 MiB (CI)</td></tr>
+          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb">RustGravity_0.3.1_amd64.deb</a></td><td>6.58 MiB</td></tr>
+          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage">RustGravity_0.3.1_amd64.AppImage</a></td><td>81.1 MiB</td></tr>
+          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz">rustgravity-0.3.1-linux-x86_64.tar.gz</a></td><td>6.33 MiB</td></tr>
+          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe">RustGravity_0.3.1_x64-setup.exe</a></td><td>4.00 MiB</td></tr>
+          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi">RustGravity_0.3.1_x64_en-US.msi</a></td><td>5.78 MiB</td></tr>
+          <tr><td>Android 8.0+ (ARM64 + Termux)</td><td><code>.apk</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk">RustGravityMobile-v0.3.1-release.apk</a></td><td>3.32 MiB</td></tr>
+          <tr><td>Checksums</td><td>SHA-256</td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/SHA256SUMS.txt">SHA256SUMS.txt</a></td><td>596 B</td></tr>
         </tbody>
       </table>
     </section>
 
     <section id="build">
-      <h2>Quick Start &amp; Build from Source</h2>
+      <h2>Quick Start: Android Termux &amp; Build from Source</h2>
       <p class="lead">Make sure the official Google Antigravity CLI (<code>agy</code>) is installed and authenticated first.</p>
-      <pre><code>git clone https://github.com/muktiaji13/rustgravity.git
+      <div class="step-list">
+        <article class="card">
+          <h3>Android (Termux F-Droid / GitHub)</h3>
+          <p>Install <strong>Termux</strong> from <a href="https://f-droid.org/packages/com.termux/">F-Droid</a> or <a href="https://github.com/termux/termux-app/releases/latest">GitHub Releases</a> (never Google Play Store), then run inside Termux (answer <code>Y</code> to prompts):</p>
+          <pre><code>termux-setup-storage
+pkg update &amp;&amp; pkg upgrade -y
+pkg install -y curl tar coreutils glibc-repo ca-certificates resolv-conf git unzip
+pkg install -y glibc
+grep -q atomics /proc/cpuinfo || pkg install -y qemu-user-aarch64
+curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash
+agy login</code></pre>
+          <p>Or install the APK, tap <strong>Full Guide</strong> &rarr; copy <strong>1-Klik Full Bootstrap</strong> (or tap <strong>Copy &amp; Open Termux</strong> once <code>agy</code> is installed).</p>
+        </article>
+        <article class="card">
+          <h3>Desktop Build from Source (Linux / Windows)</h3>
+          <pre><code>git clone https://github.com/muktiaji13/rustgravity.git
 cd rustgravity
 npm install
 ./scripts/env-hdd.sh npm test -- --run
 ./scripts/env-hdd.sh cargo test --manifest-path src-tauri/Cargo.toml
 ./scripts/install-local.sh</code></pre>
+          <p>Android companion builds via <code>./mobile/scripts/build-bridge.sh</code> and <code>./gradlew testDebugUnitTest assembleRelease</code> inside <code>mobile/</code>.</p>
+        </article>
+      </div>
     </section>
 
     <section id="faq">

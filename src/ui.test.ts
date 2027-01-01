@@ -3687,8 +3687,8 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       server_running: true,
       server_version: "1.6.1",
       server_needs_restart: false,
-      rustgravity_current: "0.3.1",
-      rustgravity_latest: "0.3.1",
+      rustgravity_current: "0.3.2",
+      rustgravity_latest: "0.3.2",
       rustgravity_update_available: false,
       rustgravity_release_url: null,
       install_hint: "",
@@ -3962,6 +3962,49 @@ describe("RustGravity Antigravity 2.0 UI", () => {
         "user-global-skill",
         "proj-1",
       );
+
+      // 4. Autonomous timer wakeup turn renders subtle wakeup pill without fake Undo buttons
+      emit({
+        type: "turn_started",
+        local_id: "conv-1",
+        turn_id: "t-timer-wake",
+        pid: 77,
+        user_text: "⏱ Check GitHub Actions status",
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-timer-wake",
+        delta: "Workflow passed!",
+        step: {
+          step_index: 1,
+          kind: "agent-response",
+          status: "done",
+          text: "Workflow passed!",
+          tool_name: null,
+          tool_params_json: null,
+          tool_output: null,
+          error_message: null,
+          duration_seconds: 0.4,
+        },
+      });
+      emit({
+        type: "turn_finished",
+        local_id: "conv-1",
+        turn_id: "t-timer-wake",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+      const wakeupTurn = root.querySelector<HTMLElement>(
+        "article.rg-turn[data-turn-id='t-timer-wake']",
+      )!;
+      expect(wakeupTurn).not.toBeNull();
+      expect(wakeupTurn.querySelector(".rg-wakeup-pill")?.textContent).toContain(
+        "Check GitHub Actions status",
+      );
+      expect(wakeupTurn.querySelector("[data-action='undo-turn']")).toBeNull();
     } finally {
       unmount();
       root.remove();

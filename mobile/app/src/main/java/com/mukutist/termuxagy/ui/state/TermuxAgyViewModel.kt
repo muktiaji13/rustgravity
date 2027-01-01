@@ -338,6 +338,9 @@ class TermuxAgyViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshUsageAndModels() {
         viewModelScope.launch {
+            runCatching { bridgeClient.fetchStatus() }.onSuccess { st ->
+                _uiState.update { it.copy(bridgeStatus = st) }
+            }
             runCatching { bridgeClient.fetchModels() }.onSuccess { cat ->
                 _uiState.update {
                     it.copy(modelsCatalog = cat, modelFamilies = groupModelCatalog(cat))
@@ -345,6 +348,117 @@ class TermuxAgyViewModel(application: Application) : AndroidViewModel(applicatio
             }
             refreshUsageAndHistory()
         }
+    }
+
+    fun refreshAccountStatus() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(accountActionBusy = true, accountActionError = null, accountActionMessage = null)
+            }
+            runCatching { bridgeClient.refreshAccountStatus() }
+                .onSuccess { st ->
+                    _uiState.update {
+                        it.copy(
+                            bridgeStatus = st,
+                            accountActionBusy = false,
+                            accountActionMessage = if (st.authenticated) "Account refreshed." else "No active Google account detected."
+                        )
+                    }
+                    refreshUsageAndHistory()
+                }
+                .onFailure { e ->
+                    _uiState.update {
+                        it.copy(accountActionBusy = false, accountActionError = e.message ?: "Failed refreshing account")
+                    }
+                }
+        }
+    }
+
+    fun logoutAccount() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    accountActionBusy = true,
+                    accountActionError = null,
+                    accountActionMessage = null,
+                    accountLoginUrl = null
+                )
+            }
+            runCatching { bridgeClient.logoutAccount() }
+                .onSuccess { st ->
+                    _uiState.update {
+                        it.copy(
+                            bridgeStatus = st,
+                            accountActionBusy = false,
+                            accountActionMessage = "Signed out of Google Antigravity CLI."
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _uiState.update {
+                        it.copy(accountActionBusy = false, accountActionError = e.message ?: "Failed signing out")
+                    }
+                }
+        }
+    }
+
+    fun startAccountLogin() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    accountActionBusy = true,
+                    accountActionError = null,
+                    accountActionMessage = null,
+                    accountLoginUrl = null
+                )
+            }
+            runCatching { bridgeClient.startAccountLogin() }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            accountActionBusy = false,
+                            accountLoginUrl = res.url,
+                            accountActionMessage = "Open the login URL, complete Google Sign-In, then paste the code below."
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _uiState.update {
+                        it.copy(accountActionBusy = false, accountActionError = e.message ?: "Failed starting login")
+                    }
+                }
+        }
+    }
+
+    fun completeAccountLogin(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(accountActionBusy = true, accountActionError = null, accountActionMessage = null)
+            }
+            runCatching { bridgeClient.completeAccountLogin(clean) }
+                .onSuccess { st ->
+                    _uiState.update {
+                        it.copy(
+                            bridgeStatus = st,
+                            accountActionBusy = false,
+                            accountLoginUrl = null,
+                            accountActionMessage = "Signed in as ${st.accountEmail ?: st.accountName ?: "Google Account"}."
+                        )
+                    }
+                    refreshUsageAndModels()
+                }
+                .onFailure { e ->
+                    _uiState.update {
+                        it.copy(accountActionBusy = false, accountActionError = e.message ?: "Sign-in verification failed")
+                    }
+                }
+        }
+    }
+
+    fun clearAccountBanner() {
+        _uiState.update { it.copy(accountActionError = null, accountActionMessage = null) }
     }
 
     private fun refreshUsageAndHistory() {
@@ -1142,6 +1256,6 @@ class TermuxAgyViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     companion object {
-        private const val MIN_BRIDGE_VERSION = "0.3.1"
+        private const val MIN_BRIDGE_VERSION = "0.3.2"
     }
 }

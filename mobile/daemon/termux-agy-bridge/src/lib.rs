@@ -1,3 +1,4 @@
+pub mod account;
 pub mod acp;
 pub mod auth;
 pub mod cli_parsers;

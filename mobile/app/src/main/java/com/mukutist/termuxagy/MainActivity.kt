@@ -495,6 +495,11 @@ fun TermuxAgyRootScreen(viewModel: TermuxAgyViewModel) {
             onWakeBridge = { viewModel.wakeBridge() },
             onOpenTermux = { viewModel.openTermuxApp() },
             onOpenSetupGuide = { showSetupGuideOnly = true },
+            onRefreshAccount = { viewModel.refreshAccountStatus() },
+            onStartAccountLogin = { viewModel.startAccountLogin() },
+            onCompleteAccountLogin = { viewModel.completeAccountLogin(it) },
+            onLogoutAccount = { viewModel.logoutAccount() },
+            onClearAccountBanner = { viewModel.clearAccountBanner() },
             onRefreshUsage = { viewModel.refreshUsageAndModels() },
             onRefreshCustomizations = { viewModel.refreshCustomizations() },
             onPickSkillDocument = {

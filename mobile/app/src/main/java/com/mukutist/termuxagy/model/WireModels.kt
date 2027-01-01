@@ -52,7 +52,17 @@ data class BridgeStatusDto(
     @SerialName("auth_tier") val authTier: String? = null,
     @SerialName("acp_ready") val acpReady: Boolean = false,
     @SerialName("home_dir") val homeDir: String = "/data/data/com.termux/files/home",
-    @SerialName("active_sessions") val activeSessions: List<ActiveSessionSummary> = emptyList()
+    @SerialName("active_sessions") val activeSessions: List<ActiveSessionSummary> = emptyList(),
+    val authenticated: Boolean = false,
+    @SerialName("account_email") val accountEmail: String? = null,
+    @SerialName("account_name") val accountName: String? = null,
+    @SerialName("avatar_base64") val avatarBase64: String? = null,
+    @SerialName("plan_label") val planLabel: String? = null
+)
+
+@Serializable
+data class BridgeLoginStartDto(
+    val url: String = ""
 )
 
 @Serializable

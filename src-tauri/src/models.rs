@@ -289,6 +289,8 @@ pub enum FrontendStreamEvent {
         local_id: String,
         turn_id: String,
         pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_text: Option<String>,
     },
     SessionBound {
         local_id: String,

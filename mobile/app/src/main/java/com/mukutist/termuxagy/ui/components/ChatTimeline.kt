@@ -22,9 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -392,43 +395,49 @@ private fun UserBubble(
             }
 
             if (segments.any { it.skillName != null }) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    segments.forEach { seg ->
-                        val sName = seg.skillName
-                        if (sName != null) {
-                            Text(
-                                text = seg.text,
-                                color = RgPalette.AccentBlue,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = RgMonoFont,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(RgPalette.AccentBlueSubtle)
-                                    .border(1.dp, RgPalette.AccentBlue.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                                    .clickable { onClickSkillPill(sName) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        } else if (seg.text.isNotBlank()) {
-                            Text(
-                                text = seg.text.trim(),
-                                color = RgPalette.TextPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
+                SelectionContainer {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        segments.forEach { seg ->
+                            val sName = seg.skillName
+                            if (sName != null) {
+                                DisableSelection {
+                                    Text(
+                                        text = seg.text,
+                                        color = RgPalette.AccentBlue,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = RgMonoFont,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(RgPalette.AccentBlueSubtle)
+                                            .border(1.dp, RgPalette.AccentBlue.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                            .clickable { onClickSkillPill(sName) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (seg.text.isNotBlank()) {
+                                Text(
+                                    text = seg.text.trim(),
+                                    color = RgPalette.TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
+                                )
+                            }
                         }
                     }
                 }
             } else {
-                Text(
-                    text = item.text,
-                    color = RgPalette.TextPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp
-                )
+                SelectionContainer {
+                    Text(
+                        text = item.text,
+                        color = RgPalette.TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
             }
 
             Row(
@@ -496,11 +505,12 @@ private fun WorkedGroupCard(
             .clip(RoundedCornerShape(12.dp))
             .background(RgPalette.BgElevated)
             .border(1.dp, RgPalette.BorderCard, RoundedCornerShape(12.dp))
-            .clickable { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -536,18 +546,20 @@ private fun WorkedGroupCard(
                 group.entries.forEach { entry ->
                     when (entry) {
                         is WorkedEntry.Thought -> {
-                            Text(
-                                text = entry.text,
-                                color = RgPalette.TextMuted,
-                                fontSize = 11.5.sp,
-                                fontStyle = FontStyle.Italic,
-                                lineHeight = 16.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(RgPalette.BgCanvas)
-                                    .padding(8.dp)
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = entry.text,
+                                    color = RgPalette.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(RgPalette.BgCanvas)
+                                        .padding(8.dp)
+                                )
+                            }
                         }
                         is WorkedEntry.Tool -> {
                             ToolActivityRow(entry.item)
@@ -575,13 +587,14 @@ private fun ToolActivityRow(item: TimelineItem.ToolStepItem) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(RgPalette.BgCanvas)
-            .clickable { detailOpen = !detailOpen }
             .padding(horizontal = 8.dp, vertical = 7.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { detailOpen = !detailOpen }
         ) {
             Icon(kindIcon, contentDescription = null, tint = RgPalette.TextCode, modifier = Modifier.size(14.dp))
             Text(
@@ -605,16 +618,18 @@ private fun ToolActivityRow(item: TimelineItem.ToolStepItem) {
             }
         }
         AnimatedVisibility(visible = detailOpen) {
-            Column(
-                modifier = Modifier.padding(top = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (!item.rawInput.isNullOrBlank()) {
-                    FencedCodeCard(language = "args", code = item.rawInput)
-                }
-                val outText = item.rawOutput ?: item.content
-                if (!outText.isNullOrBlank()) {
-                    FencedCodeCard(language = "output", code = outText)
+            SelectionContainer {
+                Column(
+                    modifier = Modifier.padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (!item.rawInput.isNullOrBlank()) {
+                        FencedCodeCard(language = "args", code = item.rawInput)
+                    }
+                    val outText = item.rawOutput ?: item.content
+                    if (!outText.isNullOrBlank()) {
+                        FencedCodeCard(language = "output", code = outText)
+                    }
                 }
             }
         }
@@ -623,6 +638,15 @@ private fun ToolActivityRow(item: TimelineItem.ToolStepItem) {
 
 @Composable
 private fun AssistantResponseCard(item: TimelineItem.AssistantMessage) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(item.stableId) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -637,19 +661,48 @@ private fun AssistantResponseCard(item: TimelineItem.AssistantMessage) {
             )
         }
 
-        if (!item.isStreaming && (item.inputTokens != null || item.outputTokens != null || item.elapsedMs != null)) {
+        if (!item.isStreaming && item.text.isNotBlank()) {
             val meta = listOfNotNull(
                 item.inputTokens?.let { "in: $it" },
                 item.outputTokens?.let { "out: $it" },
                 item.elapsedMs?.takeIf { it >= 1000L }?.let { formatDurationSecs(it / 1000L) }
             ).joinToString(" · ")
-            if (meta.isNotEmpty()) {
-                Text(
-                    text = meta,
-                    color = RgPalette.TextMuted,
-                    fontSize = 10.5.sp,
-                    fontFamily = RgMonoFont
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(item.text))
+                            copied = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy response",
+                        tint = if (copied) RgPalette.AccentGreen else RgPalette.TextMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        color = if (copied) RgPalette.AccentGreen else RgPalette.TextMuted,
+                        fontSize = 10.5.sp
+                    )
+                }
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        color = RgPalette.TextMuted,
+                        fontSize = 10.5.sp,
+                        fontFamily = RgMonoFont
+                    )
+                }
             }
         }
     }
@@ -675,27 +728,33 @@ private fun PermissionCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Shield,
-                contentDescription = null,
-                tint = if (resolved) RgPalette.TextMuted else RgPalette.AccentAmber,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = item.title,
-                color = RgPalette.TextPrimary,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DisableSelection {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = if (resolved) RgPalette.TextMuted else RgPalette.AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = item.title,
+                        color = RgPalette.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
 
-        val cmdPreview = item.command ?: item.description
-        if (cmdPreview.isNotBlank()) {
-            FencedCodeCard(language = item.toolName ?: "review", code = cmdPreview)
+                val cmdPreview = item.command ?: item.description
+                if (cmdPreview.isNotBlank()) {
+                    FencedCodeCard(language = item.toolName ?: "review", code = cmdPreview)
+                }
+            }
         }
 
         if (resolved) {

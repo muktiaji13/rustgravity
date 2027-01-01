@@ -3376,3 +3376,22 @@ select.rg-input-field {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.rg-wakeup-row {
+  display: flex;
+  justify-content: flex-start;
+  margin-bottom: 8px;
+}
+
+.rg-wakeup-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  color: var(--text-code);
+  font-size: 11.5px;
+  font-weight: 500;
+}

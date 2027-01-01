@@ -57,6 +57,11 @@ struct SkillPreviewQuery {
 }
 
 #[derive(Deserialize)]
+struct AccountLoginCompleteBody {
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct SkillImportBody {
     filename: String,
     content_base64: String,
@@ -191,6 +196,10 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(handle_health))
         .route("/api/status", get(handle_status))
+        .route("/api/account/refresh", post(handle_account_refresh))
+        .route("/api/account/logout", post(handle_account_logout))
+        .route("/api/account/login/start", post(handle_account_login_start))
+        .route("/api/account/login/complete", post(handle_account_login_complete))
         .route("/api/models", get(handle_models))
         .route("/api/usage", get(handle_usage))
         .route("/api/fs/list", get(handle_fs_list))
@@ -664,6 +673,62 @@ async fn handle_mcp_manage(
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "mcp_manage_failed", "message": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_account_refresh(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized();
+    }
+    Json(state.supervisor.refresh_account_snapshot().await).into_response()
+}
+
+async fn handle_account_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized();
+    }
+    match state.supervisor.logout_account().await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "account_logout_failed", "message": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_account_login_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized();
+    }
+    match state.supervisor.start_account_login().await {
+        Ok(url) => Json(json!({ "url": url })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "account_login_start_failed", "message": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_account_login_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AccountLoginCompleteBody>,
+) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized();
+    }
+    match state.supervisor.complete_account_login(&body.code).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "account_login_complete_failed", "message": e })),
         )
             .into_response(),
     }

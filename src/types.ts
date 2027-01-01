@@ -359,6 +359,7 @@ export type FrontendStreamEvent =
       local_id: string;
       turn_id: string;
       pid: number;
+      user_text?: string | null;
     }
   | {
       type: "session_bound";

@@ -773,8 +773,14 @@ export function renderTurn(
     ? ""
     : `<span>${escapeHtml(formatRelativeAge(turn.created_at_ms))}${escapeHtml(tokensInfo)}</span>`;
 
-  return `
-    <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
+  const isWakeupTurn = turn.user_text.startsWith("⏱ ");
+  const headerHtml = isWakeupTurn
+    ? `
+      <div class="rg-wakeup-row">
+        <span class="rg-wakeup-pill">${escapeHtml(turn.user_text)}</span>
+      </div>
+    `
+    : `
       <div class="rg-user-msg-row">
         <button
           type="button"
@@ -787,13 +793,11 @@ export function renderTurn(
         >${ICONS.undo}<span>Undo</span></button>
         <div class="rg-user-msg">${renderUserPromptWithPillsHtml(turn.user_text, state.customizations, ICONS.skillBadge)}</div>
       </div>
-      <div class="rg-assistant-block">
-        ${checklistHtml}
-        ${blocksHtml}
-        ${liveProgressHtml}
-        ${permissionCardHtml}
-        <div class="rg-turn-footer">
-          ${copyBtnHtml}
+    `;
+
+  const undoFooterBtnHtml = isWakeupTurn
+    ? ""
+    : `
           <button
             type="button"
             class="rg-mini-btn rg-undo-turn-btn"
@@ -804,6 +808,19 @@ export function renderTurn(
             data-user-text="${escapeHtml(turn.user_text)}"
             title="Undo sent prompt and edit in composer"
           >${ICONS.undo}<span>Undo</span></button>
+    `;
+
+  return `
+    <article class="rg-turn" data-turn-id="${escapeHtml(turn.turn_id)}">
+      ${headerHtml}
+      <div class="rg-assistant-block">
+        ${checklistHtml}
+        ${blocksHtml}
+        ${liveProgressHtml}
+        ${permissionCardHtml}
+        <div class="rg-turn-footer">
+          ${copyBtnHtml}
+          ${undoFooterBtnHtml}
           ${metaSpanHtml}
         </div>
       </div>

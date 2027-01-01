@@ -16,6 +16,9 @@ Native Kotlin + Jetpack Compose mobile client (**RustGravity**) for Google Antig
 
 ## Features
 
+- **Google Account Parity & Selectable Text (`v0.3.2`):**
+  - Settings **`Account`** tab + top **`Bridge & App`** summary card + Drawer account footer displaying Google OAuth avatar, display name, email, plan tier (`Refresh`, `Sign Out`, and in-app `Sign In` via `agy login --no-browser`).
+  - Long-press text selection (`SelectionContainer`) across AI replies, code blocks, user messages, Worked thoughts, tool inputs/outputs, and permission cards, plus a direct `Copy` button on assistant replies.
 - **Full Antigravity Skills, Rules, MCP & Easy Mobile Installer (`v0.3.1`):**
   - Autocomplete `/` anywhere in prompts across installed Skills (`~/.gemini/config/skills`, builtin, workspace `.gemini/skills`/`.agents/skills`) and ACP commands with scope badges.
   - **100+ Skill Manifest Capacity (`v0.3.1`):** Keeps Rules separate from the Skill/MCP manifest token budget (`20K` budget via `estimate_skill_manifest_tokens`), so 100+ installed skills register cleanly inside Antigravity CLI without premature truncation.
@@ -53,7 +56,8 @@ Native Kotlin + Jetpack Compose mobile client (**RustGravity**) for Google Antig
 5. **Login Akun Google Antigravity:**
    - Jika setelah instalasi CLI `agy` langsung terbuka, selesaikan login Google di browser lalu ketik `/exit` (atau `Ctrl+C`), atau jalankan `agy login`.
 6. **Hubungkan ke Aplikasi RustGravity Mobile:**
-   - Buka **RustGravity** di Android, ketuk **Copy & Open Termux**, lalu tempel perintah pairing (`curl -fsSL "http://127.0.0.1:49219/install.sh?s=..." | sh`) ke Termux sekali saja.
+   - **Catatan penting:** Tombol biru utama **Copy & Open Termux** menyalin perintah pairing bridge lokal (`http://127.0.0.1:49219/install.sh?s=...`), yang membutuhkan `agy` sudah terpasang di Termux terlebih dahulu.
+   - Jika belum menjalankan langkah 1–5 di atas, ketuk **Full Guide** di aplikasi lalu salin kotak **1-Klik Full Bootstrap** (sudah menggabungkan paket `glibc`, `qemu-user-aarch64` check, install `agy`, dan pairing bridge) lalu tempel ke Termux sekali saja.
    - Disarankan atur izin baterai **Termux** & **RustGravity** ke **Unrestricted / Tidak dibatasi** di Pengaturan Android agar proses background tidak dimatikan sistem.
 
 ## Build & Verification

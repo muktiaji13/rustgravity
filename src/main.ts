@@ -1972,7 +1972,7 @@ export async function mountApp(
         } else {
           turns.push({
             turn_id: ev.turn_id,
-            user_text: "(Continued turn)",
+            user_text: ev.user_text || "(Continued turn)",
             created_at_ms: Date.now(),
             steps: [],
             usage: null,

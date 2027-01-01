@@ -30,8 +30,8 @@
     "name": "RustGravity",
     "operatingSystem": "Linux, Windows, Android",
     "applicationCategory": "DeveloperApplication",
-    "softwareVersion": "0.3.1",
-    "dateModified": "2026-12-31",
+    "softwareVersion": "0.3.2",
+    "dateModified": "2027-01-01",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "url": "https://rustgravity.mukutist.my.id/",
     "downloadUrl": "https://github.com/muktiaji13/rustgravity/releases/latest",
@@ -238,8 +238,8 @@
     }
     .mobile-gallery {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-      gap: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
       margin-top: 22px;
     }
     .phone-card {
@@ -302,14 +302,14 @@
   <main class="container">
     <section class="hero" style="border-top: none;">
       <img class="hero-logo" src="images/icon.png" alt="RustGravity logo" width="76" height="76" />
-      <div class="badge">v0.3.1 Released · Linux, Windows &amp; Android · GPL-3.0</div>
+      <div class="badge">v0.3.2 Released · Linux, Windows &amp; Android · GPL-3.0</div>
       <h1>RustGravity: Lightweight Rust UI for Google Antigravity CLI (<code>agy</code>)</h1>
       <p class="subtitle">
         A fast, open-source <strong>Rust + Tauri v2</strong> desktop frontend &amp; <strong>Kotlin + Termux Rust bridge</strong> Android companion powered by the official
-        <strong>Antigravity CLI (<code>agy</code>)</strong> backend — with full <code>transcript_full.jsonl</code> hydration, 0 MiB idle <code>agy</code> defaults (90s auto-reap), Universal Right Side Panel, concurrent Multi-Task sessions, Interactive Git Diffs, 100+ Skills, Rules &amp; MCP management.
+        <strong>Antigravity CLI (<code>agy</code>)</strong> backend — with scheduled Timer &amp; background task wakeup support, full <code>transcript_full.jsonl</code> hydration, 0 MiB idle <code>agy</code> defaults, Account Profile parity, long-press copyable chat, 100+ Skills, Rules &amp; MCP management.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.3.1</a>
+        <a class="btn btn-primary" href="https://github.com/muktiaji13/rustgravity/releases/latest">Download v0.3.2</a>
         <a class="btn btn-secondary" href="https://github.com/muktiaji13/rustgravity">View Source on GitHub</a>
       </div>
       <img class="hero-shot" src="images/rustgravity-ui.png" alt="RustGravity custom Rust UI desktop client powered by Google Antigravity CLI (agy)" />
@@ -326,11 +326,20 @@
       <div class="mobile-gallery">
         <article class="phone-card">
           <div class="phone-frame">
-            <img src="images/rustgravity-mobile-chat.png" alt="RustGravity Mobile Chat UI showing blue /skill pills, expanded Worked tools, code card, Queue, and Composer" />
+            <img src="images/rustgravity-mobile-chat.png" alt="RustGravity Mobile Chat UI showing blue /skill pills, expanded Worked tools, long-press selection, Reply Copy button, Queue, and Composer" />
           </div>
           <div class="phone-caption">
-            <h3>Chat, Unified Worked &amp; Queue</h3>
-            <p>Blue clickable <code>/skill</code> pills, collapsible <code>Worked</code> thought &amp; tool cards, Queue editor, Undo, and fixed <code>Inter</code> + <code>JetBrains Mono</code> typography.</p>
+            <h3>Chat, Selectable Copy &amp; Worked</h3>
+            <p>Long-press text selection across Markdown/code/tool outputs, Reply Copy, clickable blue <code>/skill</code> pills, Queue, Undo, and fixed <code>Inter</code> fonts.</p>
+          </div>
+        </article>
+        <article class="phone-card">
+          <div class="phone-frame">
+            <img src="images/rustgravity-mobile-account.png" alt="RustGravity Mobile Settings Account tab showing Google OAuth avatar, email, plan tier, Refresh, Sign In and Sign Out" />
+          </div>
+          <div class="phone-caption">
+            <h3>Google Account Parity</h3>
+            <p>Dedicated Settings <strong>Account</strong> tab &amp; Drawer badge displaying Google OAuth avatar, name, email, plan tier, Refresh, Sign In &amp; Sign Out.</p>
           </div>
         </article>
         <article class="phone-card">
@@ -410,8 +419,8 @@
           <p>Grouped model picker with cascading <strong>Thinking effort</strong> submenu, <code>@</code> workspace autocomplete, slash commands, and 4 permission modes.</p>
         </article>
         <article class="card">
-          <h3>Multi-Task &amp; Stall Recovery</h3>
-          <p>Runs concurrent <code>agy</code> sessions across multiple conversations simultaneously, kills entire process trees cleanly on Stop, flags 60s silent stalls, and generates AI titles automatically.</p>
+          <h3>Multi-Task, Timer &amp; Stall Recovery</h3>
+          <p>Runs concurrent sessions, holds active <code>schedule</code> timers &amp; background tasks past 90s idle reaping, streams autonomous timer wakeups cleanly, and flags 60s stalls.</p>
         </article>
         <article class="card">
           <h3>Universal Right Panel &amp; WebView</h3>
@@ -427,26 +436,26 @@
         </article>
         <article class="card">
           <h3>Android Termux Companion</h3>
-          <p>Native Kotlin + Compose mobile UI with fixed <code>Inter</code> &amp; <code>JetBrains Mono</code> fonts, 100+ skill manifest budget, Rules/MCP editor, and loopback Rust ACP daemon inside Termux.</p>
+          <p>Native Kotlin + Compose mobile UI with fixed <code>Inter</code> &amp; <code>JetBrains Mono</code> fonts, Google Account Settings card, long-press copyable chat, 100+ skills, and Rules/MCP editor.</p>
         </article>
       </div>
     </section>
 
     <section id="download">
-      <h2>Download RustGravity v0.3.1</h2>
+      <h2>Download RustGravity v0.3.2</h2>
       <p class="lead">Installers &amp; Android APK are built automatically via GitHub Actions for Linux (x86_64), Windows (x64), and Android (ARM64 + Termux).</p>
       <table>
         <thead>
           <tr><th>Platform</th><th>Format</th><th>Asset</th><th>Size</th></tr>
         </thead>
         <tbody>
-          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb">RustGravity_0.3.1_amd64.deb</a></td><td>6.58 MiB</td></tr>
-          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage">RustGravity_0.3.1_amd64.AppImage</a></td><td>81.1 MiB</td></tr>
-          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz">rustgravity-0.3.1-linux-x86_64.tar.gz</a></td><td>6.33 MiB</td></tr>
-          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe">RustGravity_0.3.1_x64-setup.exe</a></td><td>4.00 MiB</td></tr>
-          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi">RustGravity_0.3.1_x64_en-US.msi</a></td><td>5.78 MiB</td></tr>
-          <tr><td>Android 8.0+ (ARM64 + Termux)</td><td><code>.apk</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk">RustGravityMobile-v0.3.1-release.apk</a></td><td>3.32 MiB</td></tr>
-          <tr><td>Checksums</td><td>SHA-256</td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/SHA256SUMS.txt">SHA256SUMS.txt</a></td><td>596 B</td></tr>
+          <tr><td>Linux (Ubuntu / Debian)</td><td><code>.deb</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_amd64.deb">RustGravity_0.3.2_amd64.deb</a></td><td>~6.6 MiB</td></tr>
+          <tr><td>Linux (Universal)</td><td><code>.AppImage</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_amd64.AppImage">RustGravity_0.3.2_amd64.AppImage</a></td><td>~81 MiB</td></tr>
+          <tr><td>Linux (Portable)</td><td><code>.tar.gz</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/rustgravity-0.3.2-linux-x86_64.tar.gz">rustgravity-0.3.2-linux-x86_64.tar.gz</a></td><td>~6.3 MiB</td></tr>
+          <tr><td>Windows 10 / 11</td><td>NSIS <code>.exe</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_x64-setup.exe">RustGravity_0.3.2_x64-setup.exe</a></td><td>~4.0 MiB</td></tr>
+          <tr><td>Windows 10 / 11</td><td><code>.msi</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_x64_en-US.msi">RustGravity_0.3.2_x64_en-US.msi</a></td><td>~5.8 MiB</td></tr>
+          <tr><td>Android 8.0+ (ARM64 + Termux)</td><td><code>.apk</code></td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravityMobile-v0.3.2-release.apk">RustGravityMobile-v0.3.2-release.apk</a></td><td>3.4 MiB</td></tr>
+          <tr><td>Checksums</td><td>SHA-256</td><td><a href="https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/SHA256SUMS.txt">SHA256SUMS.txt</a></td><td>&lt; 1 KB</td></tr>
         </tbody>
       </table>
     </section>

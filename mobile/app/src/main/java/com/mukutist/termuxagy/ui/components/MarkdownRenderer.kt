@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -124,62 +126,66 @@ fun MarkdownContent(
     isStreaming: Boolean = false
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEachIndexed { idx, block ->
-            val tail = if (isStreaming && idx == blocks.lastIndex) " ▍" else ""
-            when (block) {
-                is MarkdownBlock.Heading -> {
-                    val fontSize = when (block.level) {
-                        1 -> 18.sp
-                        2 -> 16.sp
-                        else -> 14.5.sp
-                    }
-                    Text(
-                        text = buildInlineMarkdown(block.text + tail),
-                        color = RgPalette.TextPrimary,
-                        fontSize = fontSize,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = (fontSize.value + 6).sp
-                    )
-                }
-
-                is MarkdownBlock.Paragraph -> {
-                    Text(
-                        text = buildInlineMarkdown(block.text + tail),
-                        color = RgPalette.TextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp
-                    )
-                }
-
-                is MarkdownBlock.Bullet -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    SelectionContainer {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            blocks.forEachIndexed { idx, block ->
+                val tail = if (isStreaming && idx == blocks.lastIndex) " ▍" else ""
+                when (block) {
+                    is MarkdownBlock.Heading -> {
+                        val fontSize = when (block.level) {
+                            1 -> 18.sp
+                            2 -> 16.sp
+                            else -> 14.5.sp
+                        }
                         Text(
-                            text = "•",
-                            color = RgPalette.AccentBlue,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            text = buildInlineMarkdown(block.text + tail),
+                            color = RgPalette.TextPrimary,
+                            fontSize = fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = (fontSize.value + 6).sp
                         )
+                    }
+
+                    is MarkdownBlock.Paragraph -> {
                         Text(
                             text = buildInlineMarkdown(block.text + tail),
                             color = RgPalette.TextPrimary,
                             fontSize = 14.sp,
-                            lineHeight = 20.sp
+                            lineHeight = 21.sp
                         )
                     }
-                }
 
-                is MarkdownBlock.CodeBlock -> {
-                    FencedCodeCard(language = block.language, code = block.code)
+                    is MarkdownBlock.Bullet -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DisableSelection {
+                                Text(
+                                    text = "•",
+                                    color = RgPalette.AccentBlue,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = buildInlineMarkdown(block.text + tail),
+                                color = RgPalette.TextPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp
+                            )
+                        }
+                    }
+
+                    is MarkdownBlock.CodeBlock -> {
+                        FencedCodeCard(language = block.language, code = block.code)
+                    }
                 }
             }
-        }
-        if (blocks.isEmpty() && isStreaming) {
-            Text(
-                text = "▍",
-                color = RgPalette.AccentBlue,
-                fontSize = 14.sp
-            )
+            if (blocks.isEmpty() && isStreaming) {
+                Text(
+                    text = "▍",
+                    color = RgPalette.AccentBlue,
+                    fontSize = 14.sp
+                )
+            }
         }
     }
 }
@@ -203,33 +209,35 @@ fun FencedCodeCard(language: String, code: String) {
             .background(RgPalette.BgCode)
             .border(1.dp, RgPalette.BorderCard, RoundedCornerShape(10.dp))
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(RgPalette.BgCodeHeader)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = language.ifBlank { "code" },
-                color = RgPalette.TextMuted,
-                fontSize = 11.sp,
-                fontFamily = RgMonoFont
-            )
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(code))
-                    copied = true
-                },
-                modifier = Modifier.size(26.dp)
+        DisableSelection {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(RgPalette.BgCodeHeader)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy code",
-                    tint = if (copied) RgPalette.AccentGreen else RgPalette.TextMuted,
-                    modifier = Modifier.size(14.dp)
+                Text(
+                    text = language.ifBlank { "code" },
+                    color = RgPalette.TextMuted,
+                    fontSize = 11.sp,
+                    fontFamily = RgMonoFont
                 )
+                IconButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(code))
+                        copied = true
+                    },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy code",
+                        tint = if (copied) RgPalette.AccentGreen else RgPalette.TextMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
         Text(

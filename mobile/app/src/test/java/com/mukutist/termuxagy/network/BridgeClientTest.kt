@@ -168,4 +168,52 @@ class BridgeClientTest {
         assertTrue(r3.body.readUtf8().contains("context7"))
         client.close()
     }
+
+    @Test
+    fun `account endpoints decode email name avatar plan and login url cleanly`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":"Google AI Ultra","acp_ready":true,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":"iVBORw0KGgo=","plan_label":"Google AI Ultra"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":false,"account_email":null,"account_name":null,"avatar_base64":null,"plan_label":null}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"url":"https://accounts.google.com/o/oauth2/auth?state=xyz"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":null,"plan_label":"Google Antigravity (Google OAuth)"}"""
+            )
+        )
+
+        val client = BridgeClient(server.url("/").toString().trimEnd('/')) { "tok-acc" }
+        val refreshed = client.refreshAccountStatus()
+        assertTrue(refreshed.authenticated)
+        assertEquals("mukti.dev@gmail.com", refreshed.accountEmail)
+        assertEquals("Mukti Aji", refreshed.accountName)
+        assertEquals("iVBORw0KGgo=", refreshed.avatarBase64)
+        assertEquals("Google AI Ultra", refreshed.planLabel)
+        assertEquals("/api/account/refresh", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+
+        val loggedOut = client.logoutAccount()
+        assertTrue(!loggedOut.authenticated)
+        assertEquals("/api/account/logout", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+
+        val loginStart = client.startAccountLogin()
+        assertTrue(loginStart.url.startsWith("https://accounts.google.com/"))
+        assertEquals("/api/account/login/start", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+
+        val completed = client.completeAccountLogin("4/test-auth-code")
+        assertTrue(completed.authenticated)
+        val completeReq = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/api/account/login/complete", completeReq.path)
+        assertTrue(completeReq.body.readUtf8().contains("4/test-auth-code"))
+        client.close()
+    }
 }

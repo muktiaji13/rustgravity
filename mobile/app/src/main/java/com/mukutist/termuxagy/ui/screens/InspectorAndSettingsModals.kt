@@ -1,5 +1,10 @@
 package com.mukutist.termuxagy.ui.screens
 
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,10 +22,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -58,11 +66,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -267,16 +279,18 @@ fun SkillPreviewBottomSheet(
                 }
 
                 if (preview.description.isNotBlank()) {
-                    Text(
-                        text = preview.description,
-                        color = RgPalette.TextSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(RgPalette.BgCanvas)
-                            .padding(8.dp)
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = preview.description,
+                            color = RgPalette.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(RgPalette.BgCanvas)
+                                .padding(8.dp)
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = RgPalette.BorderSubtle)
@@ -287,13 +301,15 @@ fun SkillPreviewBottomSheet(
                         .verticalScroll(rememberScrollState())
                 ) {
                     if (rawMode) {
-                        Text(
-                            text = preview.content,
-                            color = RgPalette.TextCode,
-                            fontFamily = RgMonoFont,
-                            fontSize = 11.5.sp,
-                            lineHeight = 17.sp
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = preview.content,
+                                color = RgPalette.TextCode,
+                                fontFamily = RgMonoFont,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
                     } else {
                         MarkdownContent(markdown = preview.content, modifier = Modifier.fillMaxWidth())
                     }
@@ -303,8 +319,53 @@ fun SkillPreviewBottomSheet(
     }
 }
 
+@Composable
+fun AccountAvatarBadge(
+    displayName: String,
+    avatarBase64: String?,
+    size: Dp = 36.dp
+) {
+    val bitmap = remember(avatarBase64) {
+        avatarBase64?.takeIf { it.isNotBlank() }?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G"
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .border(1.dp, RgPalette.BorderCard, CircleShape)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(RgPalette.AccentBlueSubtle)
+                .border(1.dp, RgPalette.AccentBlue.copy(alpha = 0.45f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initial,
+                color = RgPalette.AccentBlue,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.42f).sp
+            )
+        }
+    }
+}
+
 private enum class SettingsTab(val label: String) {
     GENERAL("Bridge & App"),
+    ACCOUNT("Account"),
     SKILLS("Skills, Rules & MCP"),
     QUOTA("Quota & Usage")
 }
@@ -315,6 +376,11 @@ fun SettingsAndQuotaDialog(
     onWakeBridge: () -> Unit,
     onOpenTermux: () -> Unit,
     onOpenSetupGuide: () -> Unit,
+    onRefreshAccount: () -> Unit,
+    onStartAccountLogin: () -> Unit,
+    onCompleteAccountLogin: (String) -> Unit,
+    onLogoutAccount: () -> Unit,
+    onClearAccountBanner: () -> Unit,
     onRefreshUsage: () -> Unit,
     onRefreshCustomizations: () -> Unit,
     onPickSkillDocument: () -> Unit,
@@ -336,7 +402,9 @@ fun SettingsAndQuotaDialog(
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var activeTab by remember { mutableStateOf(SettingsTab.GENERAL) }
+    var accountCodeDraft by remember { mutableStateOf("") }
     var skillSearch by remember { mutableStateOf("") }
     var pathInput by remember { mutableStateOf("/sdcard/Download/") }
     var urlInput by remember { mutableStateOf("") }
@@ -417,6 +485,48 @@ fun SettingsAndQuotaDialog(
                 ) {
                     when (activeTab) {
                         SettingsTab.GENERAL -> {
+                            val st = state.bridgeStatus
+                            val acctEmail = st?.accountEmail?.takeIf { it.isNotBlank() }
+                            val isAuthed = st?.authenticated == true || !st?.authTier.isNullOrBlank() || acctEmail != null
+                            val acctName = st?.accountName?.takeIf { it.isNotBlank() }
+                                ?: acctEmail?.substringBefore('@')
+                                ?: if (isAuthed) "Google Account" else "Not signed in"
+                            val planText = st?.planLabel?.takeIf { it.isNotBlank() }
+                                ?: st?.authTier?.takeIf { it.isNotBlank() }
+                                ?: if (isAuthed) "Google Antigravity (OAuth)" else "Sign in required"
+
+                            Text("Account", color = RgPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RgPalette.BgCanvas)
+                                    .border(1.dp, RgPalette.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable { activeTab = SettingsTab.ACCOUNT }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AccountAvatarBadge(displayName = acctName, avatarBase64 = st?.avatarBase64, size = 38.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(acctName, color = RgPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = acctEmail ?: if (isAuthed) planText else "Tap to sign in via agy",
+                                        color = RgPalette.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(planText, color = if (isAuthed) RgPalette.AccentGreen else RgPalette.AccentAmber, fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { activeTab = SettingsTab.ACCOUNT },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Manage", fontSize = 11.5.sp)
+                                }
+                            }
+
                             Text("Termux Bridge", color = RgPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Column(
                                 modifier = Modifier
@@ -427,7 +537,6 @@ fun SettingsAndQuotaDialog(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val st = state.bridgeStatus
                                 Text(
                                     text = "Status: ${state.connectionStage} · bridge v${st?.bridgeVersion.orEmpty().ifBlank { "?" }} · agy ${st?.agyVersion.orEmpty().ifBlank { "?" }}",
                                     color = RgPalette.TextSecondary,
@@ -495,10 +604,229 @@ fun SettingsAndQuotaDialog(
                             HorizontalDivider(color = RgPalette.BorderSubtle)
                             Text("About", color = RgPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(
-                                text = "RustGravity Mobile v0.3.1 · Local Termux ACP Bridge + Google Antigravity OAuth",
+                                text = "RustGravity Mobile v0.3.2 · Local Termux ACP Bridge + Google Antigravity OAuth",
                                 color = RgPalette.TextMuted,
                                 fontSize = 12.sp
                             )
+                        }
+
+                        SettingsTab.ACCOUNT -> {
+                            val st = state.bridgeStatus
+                            val acctEmail = st?.accountEmail?.takeIf { it.isNotBlank() }
+                            val isAuthed = st?.authenticated == true || !st?.authTier.isNullOrBlank() || acctEmail != null
+                            val acctName = st?.accountName?.takeIf { it.isNotBlank() }
+                                ?: acctEmail?.substringBefore('@')
+                                ?: if (isAuthed) "Google Account" else "Not signed in"
+                            val planText = st?.planLabel?.takeIf { it.isNotBlank() }
+                                ?: st?.authTier?.takeIf { it.isNotBlank() }
+                                ?: if (isAuthed) "Google Antigravity (Google OAuth)" else "Not signed in"
+
+                            if (!state.accountActionError.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x28EF4444))
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(state.accountActionError, color = RgPalette.AccentRed, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = onClearAccountBanner, modifier = Modifier.size(20.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = RgPalette.AccentRed, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                            if (!state.accountActionMessage.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x2222C55E))
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(state.accountActionMessage, color = RgPalette.AccentGreen, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = onClearAccountBanner, modifier = Modifier.size(20.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = null, tint = RgPalette.AccentGreen, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+
+                            Text("Account", color = RgPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                text = "Google OAuth profile & agy CLI credentials running inside Termux.",
+                                color = RgPalette.TextMuted,
+                                fontSize = 12.sp
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RgPalette.BgCanvas)
+                                    .border(1.dp, RgPalette.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Your plan: $planText", color = RgPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            text = if (isAuthed) "Authenticated via official agy CLI credentials." else "Sign in to access Antigravity models.",
+                                            color = RgPalette.TextMuted,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onRefreshAccount,
+                                        enabled = !state.accountActionBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        if (state.accountActionBusy) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = RgPalette.AccentBlue)
+                                        } else {
+                                            Text("Refresh", fontSize = 11.5.sp)
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = RgPalette.BorderSubtle)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        AccountAvatarBadge(displayName = acctName, avatarBase64 = st?.avatarBase64, size = 42.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(acctName, color = RgPalette.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = acctEmail ?: if (isAuthed) "Signed in (email not exposed by CLI)" else "Not signed in",
+                                                color = RgPalette.TextSecondary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    if (isAuthed) {
+                                        OutlinedButton(
+                                            onClick = onLogoutAccount,
+                                            enabled = !state.accountActionBusy,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Sign Out", fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = onStartAccountLogin,
+                                            enabled = !state.accountActionBusy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = RgPalette.AccentBlue, contentColor = Color.White),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(if (state.accountActionBusy) "Starting..." else "Sign In", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+
+                                val loginUrl = state.accountLoginUrl
+                                if (!isAuthed && !loginUrl.isNullOrBlank()) {
+                                    HorizontalDivider(color = RgPalette.BorderSubtle)
+                                    SelectionContainer {
+                                        Text(
+                                            text = loginUrl,
+                                            color = RgPalette.TextCode,
+                                            fontFamily = RgMonoFont,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(RgPalette.BgCode)
+                                                .padding(8.dp)
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { clipboard.setText(AnnotatedString(loginUrl)) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text("Copy Link", fontSize = 11.5.sp)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = RgPalette.AccentBlue, contentColor = Color.White),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text("Open Browser", fontSize = 11.5.sp)
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StyledInputField(
+                                            value = accountCodeDraft,
+                                            onValueChange = { accountCodeDraft = it },
+                                            placeholder = "Paste authorization code or URL...",
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                onCompleteAccountLogin(accountCodeDraft)
+                                                accountCodeDraft = ""
+                                            },
+                                            enabled = !state.accountActionBusy && accountCodeDraft.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = RgPalette.AccentBlue, contentColor = Color.White)
+                                        ) {
+                                            Text("Verify", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString("agy login"))
+                                        onOpenTermux()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.size(4.dp))
+                                    Text("Login via Termux", fontSize = 11.5.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        activeTab = SettingsTab.QUOTA
+                                        onRefreshUsage()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Quota & Usage →", fontSize = 11.5.sp)
+                                }
+                            }
                         }
 
                         SettingsTab.SKILLS -> {

@@ -14,7 +14,7 @@
 [![Platform: Linux | Windows | Android](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20Android-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.1**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**What's New**](#whats-new-in-v031) · [**Footprint**](#runtime--memory-footprint) · [**Android Mobile**](mobile/README.md) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
+[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.2**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**What's New**](#whats-new-in-v032) · [**Footprint**](#runtime--memory-footprint) · [**Android Mobile**](mobile/README.md) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
 
 <br/>
 
@@ -26,16 +26,15 @@
 
 ---
 
-## What's New in `v0.3.1`
+## What's New in `v0.3.2`
 
-- **Unified Cross-Platform Monorepo (Linux + Windows + Android):** Merged [`mobile/`](mobile/) directly into `muktiaji13/rustgravity` so Desktop packages and `RustGravityMobile-v0.3.1-release.apk` ship together in every release.
-- **Desktop Transcript Full-Hydration & Zero-Idle `agy` Defaults:**
-  - Streaming hydration from `transcript_full.jsonl` eliminates truncated long assistant messages (`<truncated ... bytes>`) when browsing or reloading conversations.
-  - `auto_prewarm` now defaults to `false` (`0.0 MiB` `agy` child memory until you send a message), with max `1` warm idle session and a **`90s` idle auto-reaper** (plus instant reap when toggling Pre-warm off in Settings).
-- **Android Mobile (`mobile/`) Upgrades:**
-  - **100+ Skill Manifest Support:** Rules are separated from the 20K Skill/MCP manifest token budget (`estimate_skill_manifest_tokens`), letting 100+ skills register without cutting off early.
-  - **Fixed Embedded Fonts (`Inter` + `JetBrains Mono`):** APK bundles fixed sans & mono font resources so custom Android system fonts never distort UI text or code blocks.
-  - **Rules & MCP Servers + Built-in Guide:** Create/edit/remove Antigravity Rules, inspect/manage MCP Servers (`mcp.json`), and read the Indonesian in-app guide from Settings.
+- **Desktop Timer, Cron & Background Task Support (`session.rs`, `ui/chat.ts`):**
+  - Detects pending `schedule` timers (`DurationSeconds` / `CronExpression`), background `run_command` tasks, `invoke_subagent`, and `run_workflow` inside warm `agy` processes so the `90s` idle reaper and `MAX_IDLE_SESSIONS` eviction do not kill running timers or background tasks mid-wait.
+  - Promotes autonomous timer/background wakeups (`<SYSTEM_MESSAGE>` / delayed `step_update` & `result`) into clean live chat turns (`⏱ Scheduled / background wakeup`) instead of dropping stdout events while `active_turn` is idle.
+- **Android Mobile (`mobile/`) Account Parity & Long-Press Copy (`v0.3.2`):**
+  - **Account Profile in Settings & Drawer:** Displays your Google Antigravity avatar, display name, email, and plan tier right in Settings (`Account` tab + `Bridge & App` card) and Drawer footer, with `Refresh`, `Sign Out`, and `Sign In` (`agy login --no-browser`).
+  - **Selectable & Copyable Chat Text:** Wraps Markdown replies, code blocks, user prompts, Worked thoughts, tool inputs/outputs, and permission cards in `SelectionContainer` for native Android long-press highlighting, plus a direct `Copy` button on assistant replies.
+- **v0.3.1 Foundation Retained:** Unified Linux + Windows + Android monorepo, `transcript_full.jsonl` hydration, `auto_prewarm: false` (`0 MiB` idle default), fixed `Inter` + `JetBrains Mono` mobile fonts, 100+ Skill manifest budget, Rules CRUD & MCP inspector.
 
 ---
 
@@ -137,17 +136,17 @@ RustGravity/
 
 ## Download & Install
 
-Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.1`**):
+Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.2`**):
 
 | Platform | Format | Package | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.1_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.deb) | ~4.9 MiB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.1_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_amd64.AppImage) | ~85 MB (CI) |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.1-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/rustgravity-0.3.1-linux-x86_64.tar.gz) | ~6.3 MiB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.1_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64-setup.exe) | ~4.0 MB (CI) |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.1_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravity_0.3.1_x64_en-US.msi) | ~5.6 MB (CI) |
-| **Android 8.0+ (ARM64 + Termux)** | `.apk` | [`RustGravityMobile-v0.3.1-release.apk`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/RustGravityMobile-v0.3.1-release.apk) | ~6 MiB (CI) |
-| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.1/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.2_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_amd64.deb) | ~6.6 MiB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.2_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_amd64.AppImage) | ~81 MiB |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.2-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/rustgravity-0.3.2-linux-x86_64.tar.gz) | ~6.3 MiB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.2_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_x64-setup.exe) | ~4.0 MiB |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.2_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravity_0.3.2_x64_en-US.msi) | ~5.8 MiB |
+| **Android 8.0+ (ARM64 + Termux)** | `.apk` | [`RustGravityMobile-v0.3.2-release.apk`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/RustGravityMobile-v0.3.2-release.apk) | 3.4 MiB |
+| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.2/SHA256SUMS.txt) | < 1 KB |
 
 ### Prerequisites
 
@@ -165,15 +164,15 @@ Prebuilt cross-platform packages are published under [GitHub Releases](https://g
 
 ```bash
 # Ubuntu / Debian
-sudo apt install ./RustGravity_0.3.1_amd64.deb
+sudo apt install ./RustGravity_0.3.2_amd64.deb
 rustgravity
 
 # AppImage
-chmod +x RustGravity_0.3.1_amd64.AppImage
-./RustGravity_0.3.1_amd64.AppImage
+chmod +x RustGravity_0.3.2_amd64.AppImage
+./RustGravity_0.3.2_amd64.AppImage
 ```
 
-> **Android Quick Start:** Install `RustGravityMobile-v0.3.1-release.apk`, set up `agy` inside F-Droid/GitHub Termux per [`mobile/README.md`](mobile/README.md), then tap **Copy & Open Termux** inside RustGravity Mobile to pair locally over `127.0.0.1`.
+> **Android Quick Start:** Install `RustGravityMobile-v0.3.2-release.apk`, set up `agy` inside F-Droid/GitHub Termux per [`mobile/README.md`](mobile/README.md) (or copy **1-Klik Full Bootstrap** inside the app's Full Guide), then tap **Copy & Open Termux** inside RustGravity Mobile to pair locally over `127.0.0.1`.
 
 ---
 

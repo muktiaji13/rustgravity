@@ -299,6 +299,13 @@ fun DrawerContent(
         }
 
         HorizontalDivider(color = RgPalette.BorderSubtle)
+        val st = state.bridgeStatus
+        val acctName = st?.accountName?.takeIf { it.isNotBlank() }
+            ?: st?.accountEmail?.takeIf { it.isNotBlank() }?.substringBefore('@')
+            ?: "Settings & Account"
+        val acctSub = st?.accountEmail?.takeIf { it.isNotBlank() }
+            ?: st?.authTier
+            ?: "Account, bridge & analytics"
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -309,26 +316,45 @@ fun DrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Settings, contentDescription = null, tint = RgPalette.TextSecondary, modifier = Modifier.size(18.dp))
-                Column {
-                    Text("Settings & Quota", color = RgPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AccountAvatarBadge(displayName = acctName, avatarBase64 = st?.avatarBase64, size = 32.dp)
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = state.bridgeStatus?.authTier ?: "Bridge config & analytics",
+                        text = acctName,
+                        color = RgPalette.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = acctSub,
                         color = RgPalette.TextMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            if (quotaPct != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(RgPalette.BgPill)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text("$quotaPct%", color = RgPalette.AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (quotaPct != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(RgPalette.BgPill)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text("$quotaPct%", color = RgPalette.AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                Icon(Icons.Rounded.Settings, contentDescription = null, tint = RgPalette.TextSecondary, modifier = Modifier.size(17.dp))
             }
         }
     }

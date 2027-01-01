@@ -2,6 +2,7 @@ package com.mukutist.termuxagy.network
 
 import com.mukutist.termuxagy.model.BridgeHealthDto
 import com.mukutist.termuxagy.model.BridgeJson
+import com.mukutist.termuxagy.model.BridgeLoginStartDto
 import com.mukutist.termuxagy.model.BridgeStatusDto
 import com.mukutist.termuxagy.model.CustomizationsSnapshotDto
 import com.mukutist.termuxagy.model.FsListDto
@@ -99,6 +100,20 @@ class BridgeClient(
 
     suspend fun fetchStatus(): BridgeStatusDto =
         decodeRest("/api/status", BridgeStatusDto.serializer())
+
+    suspend fun refreshAccountStatus(): BridgeStatusDto =
+        postJson("$baseUrl/api/account/refresh", "{}", BridgeStatusDto.serializer())
+
+    suspend fun logoutAccount(): BridgeStatusDto =
+        postJson("$baseUrl/api/account/logout", "{}", BridgeStatusDto.serializer())
+
+    suspend fun startAccountLogin(): BridgeLoginStartDto =
+        postJson("$baseUrl/api/account/login/start", "{}", BridgeLoginStartDto.serializer())
+
+    suspend fun completeAccountLogin(code: String): BridgeStatusDto {
+        val payload = buildJsonObject { put("code", code) }.toString()
+        return postJson("$baseUrl/api/account/login/complete", payload, BridgeStatusDto.serializer())
+    }
 
     suspend fun fetchModels(): ModelsCatalogDto =
         decodeRest("/api/models", ModelsCatalogDto.serializer())

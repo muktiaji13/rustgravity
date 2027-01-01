@@ -1,3 +1,7 @@
+use crate::account::{
+    cache_needs_refresh, clear_profile_cache, collect_local_account_snapshot,
+    default_profile_cache_path, refresh_profile_cache, AccountSnapshot, AgyBridgeLoginManager,
+};
 use crate::cli_parsers::{
     build_catalog_from_acp_or_cli, compute_local_token_analytics, discover_gemini_dirs, now_ms,
     parse_models_output, parse_usage_output, ModelsCatalog, QuotaSnapshot, TokenAnalyticsSnapshot,
@@ -44,6 +48,8 @@ pub struct StatusSnapshot {
     pub acp_ready: bool,
     pub home_dir: String,
     pub active_sessions: Vec<StatusSessionSummary>,
+    #[serde(flatten)]
+    pub account: AccountSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +95,8 @@ struct SupervisorInner {
     cached_models_raw: RwLock<Option<String>>,
     cached_agy_version: RwLock<String>,
     auth_tier: RwLock<Option<String>>,
+    profile_refresh_inflight: AtomicBool,
+    login_mgr: AgyBridgeLoginManager,
 }
 
 #[derive(Clone)]
@@ -123,6 +131,8 @@ impl AcpSupervisor {
                 cached_models_raw: RwLock::new(None),
                 cached_agy_version: RwLock::new(String::new()),
                 auth_tier: RwLock::new(None),
+                profile_refresh_inflight: AtomicBool::new(false),
+                login_mgr: AgyBridgeLoginManager::new(),
             }),
         };
 
@@ -1452,14 +1462,59 @@ impl AcpSupervisor {
             })
             .collect();
 
+        let auth_tier = self.inner.auth_tier.read().await.clone();
+        let account = collect_local_account_snapshot(auth_tier.as_deref());
+        if account.authenticated
+            && cache_needs_refresh(account.account_email.as_deref())
+            && !self.inner.profile_refresh_inflight.swap(true, Ordering::SeqCst)
+        {
+            let inner = self.inner.clone();
+            tokio::spawn(async move {
+                let _ = refresh_profile_cache().await;
+                inner
+                    .profile_refresh_inflight
+                    .store(false, Ordering::SeqCst);
+            });
+        }
+
         StatusSnapshot {
             agy_version: self.inner.cached_agy_version.read().await.clone(),
             bridge_version: env!("CARGO_PKG_VERSION").to_string(),
-            auth_tier: self.inner.auth_tier.read().await.clone(),
+            auth_tier,
             acp_ready: self.current_alive_proc().await.is_some(),
             home_dir: std::env::var("HOME").unwrap_or_else(|_| "/data/data/com.termux/files/home".into()),
             active_sessions,
+            account,
         }
+    }
+
+    pub async fn refresh_account_snapshot(&self) -> StatusSnapshot {
+        let _ = refresh_profile_cache().await;
+        self.status_snapshot().await
+    }
+
+    pub async fn logout_account(&self) -> Result<StatusSnapshot, String> {
+        self.inner.login_mgr.cancel().await;
+        let _ = self.run_agy_short(&["logout"], 15).await?;
+        clear_profile_cache(&default_profile_cache_path());
+        *self.inner.auth_tier.write().await = None;
+        if let Some(proc) = self.inner.proc_slot.read().await.clone() {
+            self.abort_proc(&proc).await;
+        }
+        Ok(self.status_snapshot().await)
+    }
+
+    pub async fn start_account_login(&self) -> Result<String, String> {
+        self.inner.login_mgr.start_no_browser(&self.inner.agy_bin).await
+    }
+
+    pub async fn complete_account_login(&self, code: &str) -> Result<StatusSnapshot, String> {
+        self.inner.login_mgr.complete_no_browser(code).await?;
+        if let Some(proc) = self.inner.proc_slot.read().await.clone() {
+            self.abort_proc(&proc).await;
+        }
+        let _ = refresh_profile_cache().await;
+        Ok(self.status_snapshot().await)
     }
 
     pub async fn models_snapshot(&self) -> ModelsCatalog {

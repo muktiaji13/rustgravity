@@ -7,7 +7,7 @@ use crate::protocol::{
     build_session_args_with_context, format_user_turn_ndjson, parse_agy_line, ParsedAgyEvent,
 };
 use crate::storage::{now_ms, Storage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,39 @@ struct SessionKey {
     agent: Option<String>,
 }
 
+#[derive(Default)]
+struct BackgroundHoldState {
+    active_task_ids: HashSet<String>,
+    hold_until: Option<Instant>,
+    timer_expected_fire_at: Option<Instant>,
+    scheduled_in_current_turn: bool,
+    has_cron: bool,
+}
+
+impl BackgroundHoldState {
+    fn is_holding(&self) -> bool {
+        self.has_cron
+            || !self.active_task_ids.is_empty()
+            || self.hold_until.map(|u| Instant::now() < u).unwrap_or(false)
+    }
+
+    fn extend_hold(&mut self, duration: Duration) {
+        let candidate = Instant::now() + duration;
+        self.hold_until = Some(match self.hold_until {
+            Some(existing) if existing > candidate => existing,
+            _ => candidate,
+        });
+    }
+
+    fn clear(&mut self) {
+        self.active_task_ids.clear();
+        self.hold_until = None;
+        self.timer_expected_fire_at = None;
+        self.scheduled_in_current_turn = false;
+        self.has_cron = false;
+    }
+}
+
 struct InFlightTurn {
     turn_id: String,
     steps: Vec<StepRecord>,
@@ -54,6 +87,16 @@ struct WarmProcess {
     last_activity: Arc<StdMutex<Instant>>,
     cancelled: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    bg_hold: Arc<StdMutex<BackgroundHoldState>>,
+}
+
+impl WarmProcess {
+    fn is_holding_background(&self) -> bool {
+        self.bg_hold
+            .lock()
+            .map(|bg| bg.is_holding())
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +185,237 @@ fn kill_process_tree(pid: u32) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+fn is_autonomous_wakeup_input(text: Option<&str>) -> bool {
+    let Some(raw) = text else {
+        return false;
+    };
+    raw.contains("<SYSTEM_MESSAGE>")
+        || raw.contains("[Message] timestamp=")
+        || raw.contains("timer fired")
+        || raw.contains("cron trigger")
+        || raw.contains("Background task")
+}
+
+fn format_autonomous_wakeup_label(text: Option<&str>) -> String {
+    let Some(raw) = text else {
+        return "⏱ Scheduled / background wakeup".to_string();
+    };
+    if let Some(pos) = raw.find("content=") {
+        let snippet = raw[pos + "content=".len()..]
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim();
+        let clean: String = snippet
+            .replace("<SYSTEM_MESSAGE>", "")
+            .replace("</SYSTEM_MESSAGE>", "")
+            .trim()
+            .chars()
+            .take(88)
+            .collect();
+        if !clean.is_empty() {
+            return format!("⏱ {clean}");
+        }
+    }
+    "⏱ Scheduled / background wakeup".to_string()
+}
+
+fn extract_task_id_marker(text: &str) -> Option<String> {
+    let marker = "task id:";
+    let lower = text.to_ascii_lowercase();
+    let pos = lower.find(marker)?;
+    let rest = &text[pos + marker.len()..];
+    let tok = rest
+        .trim_start()
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')'))
+        .next()
+        .unwrap_or("")
+        .trim();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok.to_string())
+    }
+}
+
+fn extract_sender_task_id(text: &str) -> Option<String> {
+    let pos = text.find("sender=")?;
+    let rest = &text[pos + "sender=".len()..];
+    let tok = rest
+        .split(|c: char| c.is_whitespace() || matches!(c, ']' | '>'))
+        .next()
+        .unwrap_or("")
+        .trim();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok.to_string())
+    }
+}
+
+fn update_bg_hold_on_step(
+    bg_hold: &StdMutex<BackgroundHoldState>,
+    step_type: &str,
+    tool_name: Option<&str>,
+    tool_params_json: Option<&str>,
+    tool_output: Option<&str>,
+    text_delta: Option<&str>,
+) {
+    let Ok(mut bg) = bg_hold.lock() else {
+        return;
+    };
+
+    if step_type == "user_input" {
+        if let Some(txt) = text_delta {
+            if let Some(sender) = extract_sender_task_id(txt) {
+                let short = sender.rsplit('/').next().unwrap_or(&sender).to_string();
+                bg.active_task_ids
+                    .retain(|tid| tid != &sender && tid.rsplit('/').next() != Some(short.as_str()));
+                if bg.has_cron {
+                    bg.extend_hold(Duration::from_secs(7200));
+                }
+            }
+        }
+        return;
+    }
+
+    let lower_tool = tool_name.unwrap_or("").to_ascii_lowercase();
+    if lower_tool == "schedule" {
+        bg.scheduled_in_current_turn = true;
+        let params_val = tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let dur_secs = params_val
+            .as_ref()
+            .and_then(|v| v.get("DurationSeconds"))
+            .and_then(|v| v.as_u64());
+        let has_cron = params_val
+            .as_ref()
+            .and_then(|v| v.get("CronExpression"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if has_cron {
+            bg.has_cron = true;
+            bg.extend_hold(Duration::from_secs(7200));
+        } else if let Some(secs) = dur_secs {
+            let clamped = secs.clamp(1, 86_400);
+            let now = Instant::now();
+            let fire_at = now + Duration::from_secs(clamped);
+            bg.timer_expected_fire_at = Some(match bg.timer_expected_fire_at {
+                Some(prev) if prev > fire_at => prev,
+                _ => fire_at,
+            });
+            bg.extend_hold(Duration::from_secs(clamped.saturating_add(180).max(300)));
+        } else {
+            bg.extend_hold(Duration::from_secs(600));
+        }
+    } else if matches!(lower_tool.as_str(), "invoke_subagent" | "run_workflow") {
+        bg.scheduled_in_current_turn = true;
+        bg.extend_hold(Duration::from_secs(900));
+    } else if lower_tool == "manage_task" {
+        if let Some(params_val) =
+            tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        {
+            let action = params_val
+                .get("Action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if action == "kill" {
+                if let Some(tid_kill) = params_val.get("TaskId").and_then(|v| v.as_str()) {
+                    let short = tid_kill.rsplit('/').next().unwrap_or(tid_kill).to_string();
+                    bg.active_task_ids.retain(|tid| {
+                        tid != tid_kill && tid.rsplit('/').next() != Some(short.as_str())
+                    });
+                }
+                if bg.active_task_ids.is_empty() && !bg.has_cron {
+                    bg.hold_until = None;
+                    bg.timer_expected_fire_at = None;
+                }
+            }
+        }
+    } else if lower_tool == "manage_subagents" {
+        if let Some(params_val) =
+            tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        {
+            if params_val.get("Action").and_then(|v| v.as_str()) == Some("kill_all") {
+                bg.active_task_ids.clear();
+            }
+        }
+    }
+
+    for source in [tool_output, text_delta].into_iter().flatten() {
+        if source.to_ascii_lowercase().contains("background task with task id:") {
+            if let Some(tid) = extract_task_id_marker(source) {
+                bg.active_task_ids.insert(tid);
+                bg.scheduled_in_current_turn = true;
+                bg.extend_hold(Duration::from_secs(900));
+            }
+        }
+    }
+}
+
+fn finalize_bg_hold_on_result(bg_hold: &StdMutex<BackgroundHoldState>) {
+    let Ok(mut bg) = bg_hold.lock() else {
+        return;
+    };
+    let scheduled_here = std::mem::replace(&mut bg.scheduled_in_current_turn, false);
+    if scheduled_here || bg.has_cron || !bg.active_task_ids.is_empty() {
+        return;
+    }
+    let timer_due = bg
+        .timer_expected_fire_at
+        .map(|fire_at| Instant::now() >= fire_at)
+        .unwrap_or(true);
+    if timer_due {
+        bg.hold_until = None;
+        bg.timer_expected_fire_at = None;
+    }
+}
+
+fn start_autonomous_turn(
+    storage: &Storage,
+    sink: &EventSink,
+    local_id: &str,
+    pid: u32,
+    current_turn_ids: &StdMutex<HashMap<String, String>>,
+    user_label: String,
+) -> InFlightTurn {
+    let turn_id = Uuid::new_v4().to_string();
+    let ts = now_ms();
+    if let Ok(mut tids) = current_turn_ids.lock() {
+        tids.insert(local_id.to_string(), turn_id.clone());
+    }
+    if let Ok(mut tr) = storage.load_transcript(local_id) {
+        tr.turns.push(TurnRecord {
+            turn_id: turn_id.clone(),
+            user_text: user_label.clone(),
+            created_at_ms: ts,
+            steps: Vec::new(),
+            usage: None,
+            denied_actions: Vec::new(),
+        });
+        let _ = storage.save_transcript(&tr);
+    }
+    if let Ok(Some(mut meta)) = storage.get_conversation(local_id) {
+        meta.is_running = true;
+        meta.updated_at_ms = ts;
+        if let Ok(updated) = storage.update_conversation(meta) {
+            sink(FrontendStreamEvent::ConversationUpdated {
+                conversation: updated,
+            });
+        }
+    }
+    sink(FrontendStreamEvent::TurnStarted {
+        local_id: local_id.to_string(),
+        turn_id: turn_id.clone(),
+        pid,
+        user_text: Some(user_label),
+    });
+    InFlightTurn {
+        turn_id,
+        steps: Vec::new(),
     }
 }
 
@@ -457,7 +731,7 @@ impl SessionManager {
                         .try_lock()
                         .map(|g| g.is_none())
                         .unwrap_or(false);
-                    is_idle.then(|| cid.clone())
+                    (is_idle && !wp.is_holding_background()).then(|| cid.clone())
                 })
                 .collect();
             for cid in idle_ids {
@@ -485,6 +759,9 @@ impl SessionManager {
         storage: &Storage,
         current_turn_ids: Option<&StdMutex<HashMap<String, String>>>,
     ) {
+        if let Ok(mut bg) = wp.bg_hold.lock() {
+            bg.clear();
+        }
         if mark_cancelled {
             wp.cancelled.store(true, Ordering::SeqCst);
         }
@@ -524,7 +801,7 @@ impl SessionManager {
                     .try_lock()
                     .map(|g| g.is_none())
                     .unwrap_or(false);
-                if is_idle {
+                if is_idle && !wp.is_holding_background() {
                     let ts = wp
                         .last_activity
                         .lock()
@@ -823,6 +1100,7 @@ impl SessionManager {
             local_id: local_id.clone(),
             turn_id: turn_id.clone(),
             pid,
+            user_text: None,
         });
 
         let payload = format_user_turn_ndjson(&prompt);
@@ -915,6 +1193,9 @@ impl SessionManager {
         let last_activity = Arc::new(StdMutex::new(Instant::now()));
         let cancelled = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
+        let bg_hold = Arc::new(StdMutex::new(BackgroundHoldState::default()));
+        let bg_hold_out = bg_hold.clone();
+        let bg_hold_watch = bg_hold.clone();
         let current_tids_out = self.current_turn_ids.clone();
         let current_tids_watch = self.current_turn_ids.clone();
         let conv_lock_watch = self.conv_lock(&key.local_id);
@@ -987,10 +1268,42 @@ impl SessionManager {
                             duration_seconds,
                             ..
                         } => {
+                            update_bg_hold_on_step(
+                                &bg_hold_out,
+                                &step_type,
+                                tool_name.as_deref(),
+                                tool_params_json.as_deref(),
+                                tool_output.as_deref(),
+                                text_delta.as_deref(),
+                            );
+                            let mut turn_guard = active_turn_clone.lock().await;
                             if step_type == "user_input" {
+                                if turn_guard.is_none()
+                                    && is_autonomous_wakeup_input(text_delta.as_deref())
+                                {
+                                    let label =
+                                        format_autonomous_wakeup_label(text_delta.as_deref());
+                                    *turn_guard = Some(start_autonomous_turn(
+                                        &storage,
+                                        &sink,
+                                        &local_id,
+                                        pid,
+                                        &current_tids_out,
+                                        label,
+                                    ));
+                                }
                                 continue;
                             }
-                            let mut turn_guard = active_turn_clone.lock().await;
+                            if turn_guard.is_none() {
+                                *turn_guard = Some(start_autonomous_turn(
+                                    &storage,
+                                    &sink,
+                                    &local_id,
+                                    pid,
+                                    &current_tids_out,
+                                    "⏱ Scheduled / background wakeup".to_string(),
+                                ));
+                            }
                             let Some(in_flight) = turn_guard.as_mut() else {
                                 continue;
                             };
@@ -1100,7 +1413,18 @@ impl SessionManager {
                             denied_actions,
                             ..
                         } => {
-                            let finished = active_turn_clone.lock().await.take();
+                            finalize_bg_hold_on_result(&bg_hold_out);
+                            let mut finished = active_turn_clone.lock().await.take();
+                            if finished.is_none() && !response.trim().is_empty() {
+                                finished = Some(start_autonomous_turn(
+                                    &storage,
+                                    &sink,
+                                    &local_id,
+                                    pid,
+                                    &current_tids_out,
+                                    "⏱ Scheduled / background wakeup".to_string(),
+                                ));
+                            }
                             if let Some(mut turn_state) = finished {
                                 for s in &mut turn_state.steps {
                                     if s.status == StepStatus::Active {
@@ -1319,7 +1643,11 @@ impl SessionManager {
                         .lock()
                         .map(|t| t.elapsed())
                         .unwrap_or(Duration::ZERO);
-                    if elapsed >= IDLE_TIMEOUT {
+                    let holding_bg = bg_hold_watch
+                        .lock()
+                        .map(|bg| bg.is_holding())
+                        .unwrap_or(false);
+                    if !holding_bg && elapsed >= IDLE_TIMEOUT {
                         let Ok(_conv_busy) = conv_lock_watch.try_lock() else {
                             continue;
                         };
@@ -1361,6 +1689,7 @@ impl SessionManager {
             last_activity,
             cancelled,
             alive,
+            bg_hold,
         })
     }
 }
@@ -2139,6 +2468,125 @@ fn main() {
         mgr.reap_all_idle().await;
         assert!(mgr.active_pid(&c2.local_id).await.is_none());
         assert!(mgr.active_pid(&c3.local_id).await.is_some());
+
+        mgr.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn test_schedule_hold_survives_eviction_and_reap_and_handles_autonomous_wakeup() {
+        let dir = tempdir().unwrap();
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_timer_wakeup",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    if line.contains("SCHEDULE_WAIT") {
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"schedule\",\"tool_info\":{{\"name\":\"schedule\",\"parameters\":{{\"DurationSeconds\":180,\"Prompt\":\"Check CI\"}},\"output\":\"Tool is running as a background task with task id: conv/task-77\"}}}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Waiting on 3m timer.\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-t1\",\"status\":\"SUCCESS\",\"response\":\"Waiting on 3m timer.\"}}}}").unwrap();
+        out.flush().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(220));
+
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":3,\"state\":\"DONE\",\"step_type\":\"user_input\",\"text_delta\":\"[Message] timestamp=2027-01-01T12:00:00Z sender=conv/task-77 priority=HIGH content=Check CI\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":4,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Timer fired: all checks passed.\"}}}}").unwrap();
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-t1\",\"status\":\"SUCCESS\",\"response\":\"Timer fired: all checks passed.\"}}}}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    } else {
+        writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-other\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}}}").unwrap();
+        out.flush().unwrap();
+    }
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(script.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let c_timer = store
+            .create_conversation(None, "Timer Conv", "m", "l", ExecutionMode::Turbo)
+            .unwrap();
+        let c_other = store
+            .create_conversation(None, "Other Conv", "m", "l", ExecutionMode::Turbo)
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store.clone(),
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.send_turn(c_timer.local_id.clone(), "SCHEDULE_WAIT".into(), None)
+            .await
+            .unwrap();
+
+        // Wait for Turn 1 completion
+        let mut turn1_done = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            if matches!(ev, FrontendStreamEvent::TurnFinished { ref local_id, .. } if local_id == &c_timer.local_id)
+            {
+                turn1_done = true;
+                break;
+            }
+        }
+        assert!(turn1_done, "initial schedule turn must finish");
+
+        // Switch to another idle session & trigger reap_all_idle; c_timer MUST stay alive!
+        mgr.prewarm(c_other.local_id.clone()).await.unwrap();
+        mgr.reap_all_idle().await;
+        assert!(
+            mgr.active_pid(&c_timer.local_id).await.is_some(),
+            "conversation with active schedule/background task must survive eviction and reap_all_idle"
+        );
+
+        // Wait for autonomous timer wakeup turn to stream & finish
+        let mut saw_wakeup_start = false;
+        let mut saw_wakeup_text = false;
+        let mut saw_wakeup_done = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+                match ev {
+                    FrontendStreamEvent::TurnStarted {
+                        ref local_id,
+                        ref user_text,
+                        ..
+                    } if local_id == &c_timer.local_id && user_text.is_some() => {
+                        saw_wakeup_start = true;
+                    }
+                    FrontendStreamEvent::StepDelta {
+                        ref local_id,
+                        ref step,
+                        ..
+                    } if local_id == &c_timer.local_id
+                        && step.text.contains("Timer fired: all checks passed.") =>
+                    {
+                        saw_wakeup_text = true;
+                    }
+                    FrontendStreamEvent::TurnFinished { ref local_id, .. }
+                        if local_id == &c_timer.local_id =>
+                    {
+                        saw_wakeup_done = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_wakeup_start, "autonomous timer wakeup must emit TurnStarted");
+        assert!(saw_wakeup_text, "autonomous timer wakeup must stream assistant response");
+        assert!(saw_wakeup_done, "autonomous timer wakeup must emit TurnFinished");
+
+        let tr = store.load_transcript(&c_timer.local_id).unwrap();
+        assert_eq!(tr.turns.len(), 2, "transcript must contain both original and timer wakeup turns");
+        assert!(tr.turns[1].user_text.starts_with("⏱ "));
 
         mgr.shutdown_all().await;
     }

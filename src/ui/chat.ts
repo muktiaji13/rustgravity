@@ -1,6 +1,11 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { renderUserPromptWithPillsHtml } from "../slash_tokens";
-import { type AppState, DEFAULT_CHAT_PAGE_SIZE, formatRelativeAge } from "../state";
+import {
+  type AppState,
+  DEFAULT_CHAT_PAGE_SIZE,
+  type PendingUndoConfirm,
+  formatRelativeAge,
+} from "../state";
 import type { StepRecord, Transcript, TurnRecord } from "../types";
 import { renderFileTypeIconHtml } from "./file_icons";
 import { ICONS } from "./icons";
@@ -983,15 +988,24 @@ export function renderTurn(
     `
     : `
       <div class="rg-user-msg-row">
-        <button
-          type="button"
-          class="rg-mini-btn rg-user-undo-btn"
-          data-action="undo-turn"
-          data-conv-id="${escapeHtml(convId)}"
-          data-turn-id="${escapeHtml(turn.turn_id)}"
-          data-user-text="${escapeHtml(turn.user_text)}"
-          title="Undo sent message and edit in composer"
-        >${ICONS.undo}<span>Undo</span></button>
+        <div class="rg-user-msg-actions">
+          <button
+            type="button"
+            class="rg-mini-btn rg-user-copy-btn"
+            data-action="copy-turn"
+            data-turn-text="${escapeHtml(turn.user_text)}"
+            title="Copy message"
+          >${ICONS.copy}<span>Copy</span></button>
+          <button
+            type="button"
+            class="rg-mini-btn rg-user-undo-btn"
+            data-action="undo-turn"
+            data-conv-id="${escapeHtml(convId)}"
+            data-turn-id="${escapeHtml(turn.turn_id)}"
+            data-user-text="${escapeHtml(turn.user_text)}"
+            title="Undo sent message and edit in composer"
+          >${ICONS.undo}<span>Undo</span></button>
+        </div>
         <div class="rg-user-msg">${renderUserPromptWithPillsHtml(turn.user_text, state.customizations, ICONS.skillBadge)}</div>
       </div>
     `;
@@ -1380,4 +1394,36 @@ export function hasMoreOlderTurnsForConv(
   if (tr.has_more_older) return true;
   const win = state.visibleTurnWindowByConv[convId] || DEFAULT_CHAT_PAGE_SIZE;
   return tr.turns.length > win;
+}
+
+export function renderUndoConfirmModalHtml(
+  pending: PendingUndoConfirm | null,
+): string {
+  if (!pending) {
+    return "";
+  }
+  const compact = pending.userText.trim().replace(/\s+/g, " ");
+  const preview =
+    compact.length > 140 ? `${compact.slice(0, 140)}...` : compact;
+  const impactText =
+    pending.followingTurnsCount > 0
+      ? `This will restore this prompt into the composer and permanently remove ${pending.followingTurnsCount} subsequent ${pending.followingTurnsCount === 1 ? "turn" : "turns"} after it.`
+      : "This will undo this turn and restore your prompt into the composer for editing.";
+
+  return `
+    <div class="rg-modal-backdrop rg-confirm-backdrop" data-action="cancel-undo-turn">
+      <div class="rg-confirm-modal" role="dialog" aria-modal="true" aria-label="Confirm Undo Turn">
+        <div class="rg-confirm-head">
+          <span class="rg-confirm-icon">${ICONS.undo}</span>
+          <h3 class="rg-confirm-title">Undo sent turn?</h3>
+        </div>
+        <p class="rg-confirm-desc">${escapeHtml(impactText)}</p>
+        ${preview ? `<div class="rg-confirm-preview">${escapeHtml(preview)}</div>` : ""}
+        <div class="rg-confirm-actions">
+          <button type="button" class="rg-btn-secondary" id="undo-confirm-cancel-btn" data-action="cancel-undo-turn">Cancel</button>
+          <button type="button" class="rg-btn-danger" id="undo-confirm-submit-btn" data-action="confirm-undo-turn">Undo Turn</button>
+        </div>
+      </div>
+    </div>
+  `;
 }

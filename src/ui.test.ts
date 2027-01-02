@@ -1280,11 +1280,15 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       root.querySelector(".rg-conv-item[data-conv-id='conv-1'] .rg-conv-age"),
     ).not.toBeNull();
 
-    // Click Undo on the sent turn -> restores prompt back into composer input for editing
+    // Click Undo on the sent turn -> opens confirmation dialog before executing undo
     const undoBtn = root.querySelector<HTMLButtonElement>(
       "[data-action='undo-turn'][data-turn-id='turn-live-1']",
     )!;
     undoBtn.click();
+    expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).not.toBeNull();
+    expect(client.undoConversationTurn).not.toHaveBeenCalled();
+
+    root.querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!.click();
     await Promise.resolve();
     await Promise.resolve();
 
@@ -1398,11 +1402,14 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Sent prompt exposes Undo directly on user message row while Copy/tokens stay hidden
+      // Sent prompt exposes Undo + Copy on hover while AI footer Copy/tokens stay hidden
       expect(
         root.querySelector(".rg-user-msg-row [data-action='undo-turn'][data-turn-id='turn-act-1']"),
       ).not.toBeNull();
-      expect(root.querySelector("[data-action='copy-turn']")).toBeNull();
+      expect(
+        root.querySelector(".rg-user-msg-row [data-action='copy-turn']"),
+      ).not.toBeNull();
+      expect(root.querySelector(".rg-turn-footer [data-action='copy-turn']")).toBeNull();
       expect(root.querySelector("#live-turn-elapsed")?.textContent).toBe("0s");
 
       vi.advanceTimersByTime(3000);
@@ -1708,6 +1715,9 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       root
         .querySelector<HTMLButtonElement>("[data-action='undo-turn']")!
         .click();
+      root
+        .querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!
+        .click();
       await Promise.resolve();
       await Promise.resolve();
 
@@ -1867,11 +1877,14 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       conv2Inp.value = "In-progress draft conv-2";
       conv2Inp.dispatchEvent(new Event("input", { bubbles: true }));
 
-      // Trigger async Undo on conv-2
+      // Trigger async Undo on conv-2 (confirm dialog -> confirm)
       root
         .querySelector<HTMLButtonElement>(
           "[data-action='undo-turn'][data-turn-id='turn-2-1']",
         )!
+        .click();
+      root
+        .querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!
         .click();
       await Promise.resolve();
 
@@ -2063,6 +2076,9 @@ describe("RustGravity Antigravity 2.0 UI", () => {
 
       root
         .querySelector<HTMLButtonElement>("[data-action='undo-turn']")!
+        .click();
+      root
+        .querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!
         .click();
       await Promise.resolve();
       await Promise.resolve();
@@ -2823,7 +2839,8 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       );
       expect(root.textContent).not.toContain("Used update_steps");
       expect(root.textContent).not.toContain("Used update_focus");
-      expect(root.querySelector("[data-action='copy-turn']")).toBeNull();
+      expect(root.querySelector(".rg-turn-footer [data-action='copy-turn']")).toBeNull();
+      expect(root.querySelector(".rg-user-msg-row [data-action='copy-turn']")).not.toBeNull();
 
       // Live elapsed timer ticks for externally active IDE turns too!
       const beforeElapsed = root.querySelector("#live-turn-elapsed")?.textContent;
@@ -4310,6 +4327,119 @@ describe("RustGravity Antigravity 2.0 UI", () => {
     } finally {
       unmount();
       root.remove();
+    }
+  });
+
+  it("exposes Copy on user chat hover and confirms Undo via centered dialog before rolling back", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+    });
+    const { client } = createMockClient();
+    client.getConversationTranscriptPage = vi.fn().mockResolvedValue({
+      local_id: "conv-1",
+      turns: [
+        {
+          turn_id: "t-1",
+          user_text: "Prompt pertama saya",
+          created_at_ms: 1000,
+          steps: [
+            {
+              step_index: 1,
+              kind: "agent-response",
+              status: "done",
+              text: "Jawaban satu",
+              tool_name: null,
+              tool_params_json: null,
+              error_message: null,
+              duration_seconds: 0.3,
+            },
+          ],
+          usage: null,
+          denied_actions: [],
+        },
+        {
+          turn_id: "t-2",
+          user_text: "Prompt kedua saya",
+          created_at_ms: 2000,
+          steps: [
+            {
+              step_index: 1,
+              kind: "agent-response",
+              status: "done",
+              text: "Jawaban dua",
+              tool_name: null,
+              tool_params_json: null,
+              error_message: null,
+              duration_seconds: 0.2,
+            },
+          ],
+          usage: null,
+          denied_actions: [],
+        },
+      ],
+      has_more_older: false,
+      total_turns: 2,
+      oldest_loaded_index: 0,
+    });
+    client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: { local_id: "conv-1", turns: [] },
+      restored_prompt: "Prompt pertama saya",
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const userCopyBtn = root.querySelector<HTMLButtonElement>(
+        ".rg-turn[data-turn-id='t-1'] .rg-user-msg-row [data-action='copy-turn']",
+      )!;
+      expect(userCopyBtn).not.toBeNull();
+      userCopyBtn.click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledWith("Prompt pertama saya");
+      expect(userCopyBtn.textContent).toContain("Copied");
+
+      // Clicking Undo on t-1 opens confirmation dialog showing downstream impact & does NOT call undo yet
+      const userUndoBtn = root.querySelector<HTMLButtonElement>(
+        ".rg-turn[data-turn-id='t-1'] .rg-user-msg-row [data-action='undo-turn']",
+      )!;
+      userUndoBtn.click();
+
+      const dialog = root.querySelector<HTMLElement>("#undo-confirm-modal-slot .rg-confirm-modal")!;
+      expect(dialog).not.toBeNull();
+      expect(dialog.textContent).toContain("1");
+      expect(dialog.textContent).toContain("Prompt pertama saya");
+      expect(client.undoConversationTurn).not.toHaveBeenCalled();
+
+      // Cancel keeps transcript intact
+      root.querySelector<HTMLButtonElement>("[data-action='cancel-undo-turn']")!.click();
+      expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).toBeNull();
+      expect(root.querySelectorAll(".rg-turn").length).toBe(2);
+      expect(client.undoConversationTurn).not.toHaveBeenCalled();
+
+      // Escape dismisses dialog too
+      userUndoBtn.click();
+      expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).not.toBeNull();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).toBeNull();
+      expect(client.undoConversationTurn).not.toHaveBeenCalled();
+
+      // Confirm executes undo
+      userUndoBtn.click();
+      root.querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.undoConversationTurn).toHaveBeenCalledWith("conv-1", "t-1", "Prompt pertama saya");
+      expect(root.querySelector<HTMLTextAreaElement>("#composer-input")?.value).toBe("Prompt pertama saya");
+    } finally {
+      unmount();
+      root.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

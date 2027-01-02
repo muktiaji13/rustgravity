@@ -54,6 +54,13 @@ export interface SelectedSkillDocState {
   rawMode: boolean;
 }
 
+export interface PendingUndoConfirm {
+  convId: string;
+  turnId: string;
+  userText: string;
+  followingTurnsCount: number;
+}
+
 export interface AppState {
   settings: AppSettings;
   projects: Project[];
@@ -109,6 +116,7 @@ export interface AppState {
   viewerHistoryIdx: number;
   webPreview: WebPreviewUiState | null;
   quickOpen: QuickOpenModalState;
+  pendingUndoConfirm: PendingUndoConfirm | null;
   chatSearch: ChatSearchState;
   antigravityUpdate: AntigravityUpdateStatus | null;
   overviewByConv: Record<string, ConversationOverview>;
@@ -213,6 +221,7 @@ export function createInitialState(): AppState {
     viewerHistoryIdx: -1,
     webPreview: null,
     quickOpen: { open: false, query: "", selectedIndex: 0, files: [] },
+    pendingUndoConfirm: null,
     chatSearch: { open: false, query: "", matchIndices: [], activeMatch: 0 },
     antigravityUpdate: null,
     overviewByConv: {},
@@ -513,6 +522,10 @@ export function clearConvUnread(state: AppState, convId: string): AppState {
 export function cleanupConvUiState(state: AppState, convId: string): AppState {
   return {
     ...state,
+    pendingUndoConfirm:
+      state.pendingUndoConfirm?.convId === convId
+        ? null
+        : state.pendingUndoConfirm,
     inFlightByConv: omitKey(state.inFlightByConv, convId),
     loadingOlderByConv: omitKey(state.loadingOlderByConv, convId),
     visibleTurnWindowByConv: omitKey(state.visibleTurnWindowByConv, convId),

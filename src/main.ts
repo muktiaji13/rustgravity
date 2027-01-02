@@ -52,6 +52,7 @@ import {
   renderOlderLoaderHtml,
   renderToolStepBodyHtml,
   renderTurn,
+  renderUndoConfirmModalHtml,
   stepDomKey,
 } from "./ui/chat";
 import {
@@ -156,6 +157,7 @@ export async function mountApp(
       state.settingsOpen ||
         state.remoteQrModalOpen ||
         state.quickOpen.open ||
+        state.pendingUndoConfirm ||
         state.overviewOpen ||
         state.convMenuOpen ||
         modelMenu.open ||
@@ -245,6 +247,17 @@ export async function mountApp(
             nextInp.setSelectionRange(selStart, selEnd);
           }
         }
+      }
+    }
+    syncNativeWebPreviewVisibility();
+  }
+
+  function refreshUndoConfirmOnly(): void {
+    const slot = root.querySelector<HTMLElement>("#undo-confirm-modal-slot");
+    if (slot) {
+      slot.innerHTML = renderUndoConfirmModalHtml(state.pendingUndoConfirm);
+      if (state.pendingUndoConfirm) {
+        root.querySelector<HTMLButtonElement>("#undo-confirm-cancel-btn")?.focus();
       }
     }
     syncNativeWebPreviewVisibility();
@@ -948,6 +961,7 @@ export async function mountApp(
 
       <div id="settings-modal-slot">${renderSettingsModalHtml(state, settingsAux, authUi)}</div>
       <div id="quick-open-modal-slot">${renderQuickOpenModalHtml(state.quickOpen)}</div>
+      <div id="undo-confirm-modal-slot">${renderUndoConfirmModalHtml(state.pendingUndoConfirm)}</div>
     `;
     syncLiveElapsedTimer();
     applyChatScrollAfterRender(wasNearBottom, prevScroll);
@@ -2825,6 +2839,76 @@ export async function mountApp(
     }
   })();
 
+  async function executeUndoTurn(
+    cid: string,
+    tid: string,
+    utext: string,
+  ): Promise<void> {
+    syncLiveDraftFromDom();
+    if (state.inFlightByConv[cid]) {
+      stoppedByUser[cid] = true;
+    }
+    try {
+      let nextTranscript = state.transcripts[cid] || {
+        local_id: cid,
+        turns: [],
+      };
+      let restored = utext;
+      if (client.undoConversationTurn) {
+        const res = await client.undoConversationTurn(cid, tid, utext);
+        if (disposed) return;
+        nextTranscript = res.transcript;
+        restored = res.restored_prompt;
+      } else {
+        const cutIdx = nextTranscript.turns.findIndex(
+          (t) => t.turn_id === tid,
+        );
+        if (cutIdx >= 0) {
+          restored = nextTranscript.turns[cutIdx].user_text;
+          nextTranscript = {
+            ...nextTranscript,
+            turns: nextTranscript.turns.slice(0, cutIdx),
+          };
+        }
+      }
+      const stillActive = state.activeConversationId === cid;
+      const currentDraft = stillActive
+        ? syncLiveDraftFromDom()
+        : (state.draftByConv[cid] ?? "");
+      const { [cid]: _droppedStartedAt, ...restTurnStartedAt } =
+        state.turnStartedAtByConv;
+      const undone = restorePromptOnUndo(
+        {
+          ...state,
+          inFlightByConv: { ...state.inFlightByConv, [cid]: false },
+          turnStartedAtByConv: restTurnStartedAt,
+          lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
+          transcripts: { ...state.transcripts, [cid]: nextTranscript },
+        },
+        cid,
+        restored,
+        currentDraft,
+      );
+      state = undone.nextState;
+      syncLiveElapsedTimer();
+      renderFullShell(stillActive);
+      if (stillActive) {
+        placeComposerCaretAtEnd(undone.nextDraft.length);
+      }
+    } catch (err) {
+      if (disposed) return;
+      syncLiveDraftFromDom();
+      state = {
+        ...state,
+        lastErrorByConv: {
+          ...state.lastErrorByConv,
+          [cid]: err instanceof Error ? err.message : String(err),
+        },
+      };
+      renderFullShell();
+    }
+  }
+
   // Delegated Event Listeners
   const onClick = async (e: MouseEvent) => {
     const rawTarget = e.target as HTMLElement | null;
@@ -3681,6 +3765,23 @@ export async function mountApp(
           const txt = target.getAttribute("data-turn-text") || "";
           if (txt && navigator.clipboard) {
             await navigator.clipboard.writeText(txt);
+            if (!disposed) {
+              target.classList.add("is-copied");
+              const label = target.querySelector("span");
+              const origLabel = label?.textContent || "Copy";
+              if (label) {
+                label.textContent = "Copied";
+              }
+              setTimeout(() => {
+                if (target.isConnected) {
+                  target.classList.remove("is-copied");
+                  const liveLabel = target.querySelector("span");
+                  if (liveLabel) {
+                    liveLabel.textContent = origLabel;
+                  }
+                }
+              }, 1400);
+            }
           }
           break;
         }
@@ -3800,68 +3901,45 @@ export async function mountApp(
           if (!cid || !tid) {
             break;
           }
-          syncLiveDraftFromDom();
-          if (state.inFlightByConv[cid]) {
-            stoppedByUser[cid] = true;
+          const turns = state.transcripts[cid]?.turns ?? [];
+          const idx = turns.findIndex((t) => t.turn_id === tid);
+          const followingTurnsCount =
+            idx >= 0 ? Math.max(0, turns.length - 1 - idx) : 0;
+          state = {
+            ...state,
+            pendingUndoConfirm: {
+              convId: cid,
+              turnId: tid,
+              userText: utext,
+              followingTurnsCount,
+            },
+          };
+          refreshUndoConfirmOnly();
+          break;
+        }
+        case "cancel-undo-turn": {
+          if (
+            target.classList.contains("rg-modal-backdrop") &&
+            e.target !== target
+          ) {
+            break;
           }
-          try {
-            let nextTranscript = state.transcripts[cid] || {
-              local_id: cid,
-              turns: [],
-            };
-            let restored = utext;
-            if (client.undoConversationTurn) {
-              const res = await client.undoConversationTurn(cid, tid, utext);
-              if (disposed) return;
-              nextTranscript = res.transcript;
-              restored = res.restored_prompt;
-            } else {
-              const cutIdx = nextTranscript.turns.findIndex(
-                (t) => t.turn_id === tid,
-              );
-              if (cutIdx >= 0) {
-                restored = nextTranscript.turns[cutIdx].user_text;
-                nextTranscript = {
-                  ...nextTranscript,
-                  turns: nextTranscript.turns.slice(0, cutIdx),
-                };
-              }
-            }
-            const stillActive = state.activeConversationId === cid;
-            const currentDraft = stillActive
-              ? syncLiveDraftFromDom()
-              : (state.draftByConv[cid] ?? "");
-            const { [cid]: _droppedStartedAt, ...restTurnStartedAt } =
-              state.turnStartedAtByConv;
-            const undone = restorePromptOnUndo(
-              {
-                ...state,
-                inFlightByConv: { ...state.inFlightByConv, [cid]: false },
-                turnStartedAtByConv: restTurnStartedAt,
-                lastErrorByConv: { ...state.lastErrorByConv, [cid]: null },
-                transcripts: { ...state.transcripts, [cid]: nextTranscript },
-              },
-              cid,
-              restored,
-              currentDraft,
+          if (state.pendingUndoConfirm) {
+            state = { ...state, pendingUndoConfirm: null };
+            refreshUndoConfirmOnly();
+          }
+          break;
+        }
+        case "confirm-undo-turn": {
+          const pending = state.pendingUndoConfirm;
+          state = { ...state, pendingUndoConfirm: null };
+          refreshUndoConfirmOnly();
+          if (pending) {
+            await executeUndoTurn(
+              pending.convId,
+              pending.turnId,
+              pending.userText,
             );
-            state = undone.nextState;
-            syncLiveElapsedTimer();
-            renderFullShell(stillActive);
-            if (stillActive) {
-              placeComposerCaretAtEnd(undone.nextDraft.length);
-            }
-          } catch (err) {
-            if (disposed) return;
-            syncLiveDraftFromDom();
-            state = {
-              ...state,
-              lastErrorByConv: {
-                ...state.lastErrorByConv,
-                [cid]: err instanceof Error ? err.message : String(err),
-              },
-            };
-            renderFullShell();
           }
           break;
         }
@@ -5590,6 +5668,11 @@ export async function mountApp(
   const onKeyDown = async (e: KeyboardEvent) => {
     try {
       if (e.key === "Escape") {
+        if (state.pendingUndoConfirm) {
+          state = { ...state, pendingUndoConfirm: null };
+          refreshUndoConfirmOnly();
+          return;
+        }
         if (modelMenu.open) {
           modelMenu.open = false;
           modelMenu.activeSubmenu = null;

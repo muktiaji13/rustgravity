@@ -576,7 +576,7 @@ button {
   gap: 8px;
 }
 
-.rg-user-undo-btn {
+.rg-user-msg-actions {
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
@@ -586,8 +586,20 @@ button {
   flex-shrink: 0;
 }
 
-.rg-user-msg-row:hover .rg-user-undo-btn,
-.rg-user-msg-row:focus-within .rg-user-undo-btn {
+.rg-user-copy-btn,
+.rg-user-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rg-user-copy-btn.is-copied {
+  color: var(--accent-green);
+}
+
+.rg-user-msg-row:hover .rg-user-msg-actions,
+.rg-user-msg-row:focus-within .rg-user-msg-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2754,6 +2766,86 @@ select.rg-input-field {
   opacity: 0;
   pointer-events: none;
   transform: translateY(6px);
+}
+
+.rg-confirm-backdrop {
+  z-index: 80;
+}
+
+.rg-confirm-modal {
+  width: min(440px, 90vw);
+  background: var(--bg-modal-body);
+  border: 1px solid var(--border-composer);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rg-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.rg-confirm-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--accent-red);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rg-confirm-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.rg-confirm-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.rg-confirm-preview {
+  background: var(--bg-pill);
+  border: 1px solid var(--border-card);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.rg-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.rg-btn-danger {
+  background: var(--accent-red);
+  color: #ffffff;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rg-btn-danger:hover {
+  filter: brightness(0.92);
 }
 
 .rg-overview-floating {

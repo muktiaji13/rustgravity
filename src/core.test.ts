@@ -381,4 +381,24 @@ describe("Antigravity slashCommand link serializer & normalizer", () => {
     );
     expect(matches).toEqual([0, 1]);
   });
+
+  it("ignores single-tilde ~...~ pairs while keeping double-tilde ~~...~~ strikethrough", () => {
+    const singleApprox = renderSafeMarkdown(
+      "core (~1.268 tok) vs dev (~2.443 tok)\nrange ~100~ dan a ~b~ c",
+    );
+    expect(singleApprox).not.toContain("<del>");
+    expect(singleApprox).toContain("~1.268 tok");
+    expect(singleApprox).toContain("~2.443 tok");
+    expect(singleApprox).toContain("~100~");
+    expect(singleApprox).toContain("~b~");
+
+    const multiLine = renderSafeMarkdown(
+      "13 skills (~1268 tok) - a\n15 skills (~2286 tok) - b",
+    );
+    expect(multiLine).not.toContain("<del>");
+
+    const doubleStrike = renderSafeMarkdown("Ini ~~dicoret~~ dan ini ~1.268~ tetap normal.");
+    expect(doubleStrike).toContain("<del>dicoret</del>");
+    expect(doubleStrike).not.toContain("<del>1.268</del>");
+  });
 });

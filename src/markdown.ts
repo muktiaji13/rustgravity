@@ -11,6 +11,9 @@ export function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+const DOUBLE_TILDE_DEL_RE =
+  /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))~~(?=[^~]|$)/;
+
 const markedInstance = new Marked({
   gfm: true,
   breaks: true,
@@ -25,6 +28,23 @@ const markedInstance = new Marked({
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
       const innerHtml = this.parser.parseInline(tokens);
       return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${innerHtml}</a>`;
+    },
+  },
+});
+
+markedInstance.use({
+  tokenizer: {
+    del(src: string) {
+      const cap = DOUBLE_TILDE_DEL_RE.exec(src);
+      if (!cap) {
+        return undefined;
+      }
+      return {
+        type: "del",
+        raw: cap[0],
+        text: cap[2],
+        tokens: this.lexer.inlineTokens(cap[2]),
+      };
     },
   },
 });

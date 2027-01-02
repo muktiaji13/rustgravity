@@ -250,28 +250,33 @@ function renderTasksTab(state: AppState): string {
 
   let terminalHtml = "";
   if (selected) {
+    const hasOut = Boolean(selected.output && selected.output.trim().length > 0);
     const outText =
       selected.source === "brain"
         ? state.selectedTaskLogPreview?.path === selected.filename
           ? state.selectedTaskLogPreview!.content
           : selected.output || "Loading task log output..."
-        : selected.output ||
-          (selected.status === "active"
-            ? "Command is running..."
-            : "(No command stdout/stderr recorded)");
+        : hasOut
+          ? selected.output
+          : selected.status === "active"
+            ? "Running — waiting for output..."
+            : "Empty log (no output)";
+    const isEmptyTerminal = selected.source === "live" && !hasOut;
     const liveAttr = selected.stepDomKey
       ? ` data-active-task-step-key="${escapeHtml(selected.stepDomKey)}"`
       : "";
     terminalHtml = `
       <div class="rg-task-terminal-head">
-        <span style="font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(selected.command)}">
-          $ ${escapeHtml(selected.command)}
+        <span class="rg-task-cmd-wrap" title="${escapeHtml(selected.command)}">
+          <span class="rg-step-section-badge">CMD</span>
+          <span class="rg-task-cmd-text">$ ${escapeHtml(selected.command)}</span>
         </span>
         <span class="rg-status-pill${selected.status === "active" ? " is-active" : selected.status === "error" ? " is-error" : ""}"${selected.stepDomKey ? ` data-step-status-key="${escapeHtml(selected.stepDomKey)}"` : ""}>
           ${selected.status === "active" ? "running" : escapeHtml(selected.status)}
         </span>
       </div>
-      <pre class="rg-task-terminal" id="right-panel-task-output"${liveAttr}>${escapeHtml(outText)}</pre>
+      <div class="rg-task-output-subhead">Output</div>
+      <pre class="rg-task-terminal${isEmptyTerminal ? " is-empty" : ""}" id="right-panel-task-output"${liveAttr}>${escapeHtml(outText)}</pre>
     `;
   }
 

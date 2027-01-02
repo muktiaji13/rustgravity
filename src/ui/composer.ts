@@ -751,7 +751,10 @@ export function renderComposerHtml(
   const activeModeOpt =
     MODE_OPTIONS.find((opt) => opt.value === currentMode) ?? MODE_OPTIONS[0];
   const isBusy = activeConv
-    ? Boolean(state.inFlightByConv[activeConv.local_id])
+    ? Boolean(
+        state.inFlightByConv[activeConv.local_id] ||
+          state.bgActivityByConv[activeConv.local_id]?.holding,
+      )
     : false;
   const queued = activeConv
     ? state.queuedPromptsByConv[activeConv.local_id] || []

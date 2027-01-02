@@ -4,13 +4,39 @@ import type { ConversationMeta, Project } from "../types";
 import { ICONS } from "./icons";
 
 function effectiveConvActivityMs(conv: ConversationMeta, state: AppState): number {
-  if (state.inFlightByConv[conv.local_id] || conv.is_running) {
+  if (
+    state.inFlightByConv[conv.local_id] ||
+    conv.is_running ||
+    state.bgActivityByConv[conv.local_id]?.holding
+  ) {
     return Math.max(
       conv.updated_at_ms,
       state.turnStartedAtByConv[conv.local_id] ?? conv.updated_at_ms,
     );
   }
   return conv.updated_at_ms;
+}
+
+function isSidebarConvRunning(conv: ConversationMeta, state: AppState): boolean {
+  return Boolean(
+    state.inFlightByConv[conv.local_id] ||
+      conv.is_running ||
+      state.bgActivityByConv[conv.local_id]?.holding,
+  );
+}
+
+function formatSidebarRunningTitle(conv: ConversationMeta, state: AppState): string {
+  const bg = state.bgActivityByConv[conv.local_id];
+  if (bg?.holding) {
+    const parts: string[] = [];
+    if (bg.timers.length > 0) parts.push(`${bg.timers.length} timer`);
+    if (bg.tasks.length > 0) parts.push(`${bg.tasks.length} background task`);
+    if (parts.length > 0) {
+      return `Active (${parts.join(", ")})`;
+    }
+    return "Waiting on background timer/task";
+  }
+  return "Conversation is running";
 }
 
 function renderConversationRow(
@@ -20,6 +46,7 @@ function renderConversationRow(
   isRunning: boolean,
   isUnread: boolean,
   stallInfo?: { idleSeconds: number; isStalled: boolean },
+  runningTitle = "Conversation is running",
 ): string {
   const isActive = conv.local_id === activeId ? " is-active" : "";
   const isStalled = Boolean(isRunning && stallInfo?.isStalled);
@@ -31,7 +58,7 @@ function renderConversationRow(
   const statusSlot = isStalled
     ? `<span class="rg-conv-stalled" title="No updates for ${stallInfo!.idleSeconds}s — may be stalled" aria-label="Stalled">${ICONS.alertCircle}</span>`
     : isRunning
-      ? `<span class="rg-conv-running" title="Conversation is running" aria-label="Running">${ICONS.convRunning}</span>`
+      ? `<span class="rg-conv-running" title="${escapeHtml(runningTitle)}" aria-label="Running">${ICONS.convRunning}</span>`
       : isUnread
         ? `<span class="rg-conv-unread-dot" title="Completed (unread)" aria-label="Unread completion"></span>`
         : `<span class="rg-conv-age" data-age-ts="${conv.updated_at_ms}">${escapeHtml(age)}</span>`;
@@ -116,9 +143,10 @@ export function renderSidebarHtml(
               c,
               state.activeConversationId,
               c.project_id ? projectMap.get(c.project_id)?.name || null : null,
-              Boolean(state.inFlightByConv[c.local_id] || c.is_running),
+              isSidebarConvRunning(c, state),
               Boolean(state.unreadByConv[c.local_id]),
               state.stalledByConv[c.local_id],
+              formatSidebarRunningTitle(c, state),
             ),
           )
           .join("")
@@ -144,18 +172,19 @@ export function renderSidebarHtml(
           ${
             isCollapsed
               ? ""
-              : convs
+              : `<div class="rg-project-convs">${convs
                   .map((c) =>
                     renderConversationRow(
                       c,
                       state.activeConversationId,
                       null,
-                      Boolean(state.inFlightByConv[c.local_id] || c.is_running),
+                      isSidebarConvRunning(c, state),
                       Boolean(state.unreadByConv[c.local_id]),
                       state.stalledByConv[c.local_id],
+                      formatSidebarRunningTitle(c, state),
                     ),
                   )
-                  .join("")
+                  .join("")}</div>`
           }
         </div>
       `;
@@ -173,9 +202,10 @@ export function renderSidebarHtml(
             c,
             state.activeConversationId,
             null,
-            Boolean(state.inFlightByConv[c.local_id] || c.is_running),
+            isSidebarConvRunning(c, state),
             Boolean(state.unreadByConv[c.local_id]),
             state.stalledByConv[c.local_id],
+            formatSidebarRunningTitle(c, state),
           ),
         )
         .join("")}

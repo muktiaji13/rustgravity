@@ -1,7 +1,8 @@
 use crate::agy_cli::{configure_no_window, locate_agy_binary, strip_ansi_and_spinners};
 use crate::antigravity_sync::{discover_gemini_dirs, lookup_agy_summary_title};
 use crate::models::{
-    ExecutionMode, FrontendStreamEvent, StepKind, StepRecord, StepStatus, TurnRecord,
+    ActiveBgTask, ActiveBgTimer, ExecutionMode, FrontendStreamEvent, StepKind, StepRecord,
+    StepStatus, TurnRecord,
 };
 use crate::protocol::{
     build_session_args_with_context, format_user_turn_ndjson, parse_agy_line, ParsedAgyEvent,
@@ -39,9 +40,129 @@ struct SessionKey {
     agent: Option<String>,
 }
 
+fn should_flag_turn_stalled(steps: &[StepRecord], holding_bg: bool, idle_secs: u64) -> bool {
+    if idle_secs < STALL_FLAG_SECS || holding_bg {
+        return false;
+    }
+    !steps.iter().any(|s| {
+        s.status == StepStatus::Active
+            && matches!(s.kind, StepKind::Tool | StepKind::PermissionDenied)
+    })
+}
+
+fn compact_bg_label(raw: &str, max_chars: usize) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (idx, ch) in collapsed.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn extract_schedule_label(params_val: Option<&serde_json::Value>) -> String {
+    let prompt = params_val
+        .and_then(|v| v.get("Prompt").or_else(|| v.get("prompt")))
+        .and_then(|v| v.as_str())
+        .map(|s| compact_bg_label(s, 72))
+        .filter(|s| !s.is_empty());
+    if let Some(p) = prompt {
+        return p;
+    }
+    let summary = params_val
+        .and_then(|v| {
+            v.get("toolSummary")
+                .or_else(|| v.get("Description"))
+                .or_else(|| v.get("CronExpression"))
+        })
+        .and_then(|v| v.as_str())
+        .map(|s| compact_bg_label(s, 72))
+        .filter(|s| !s.is_empty());
+    summary.unwrap_or_else(|| "Scheduled timer".to_string())
+}
+
+fn extract_bg_task_label(tool_name: &str, params_val: Option<&serde_json::Value>) -> String {
+    for key in [
+        "toolSummary",
+        "Role",
+        "role",
+        "Description",
+        "CommandLine",
+        "command",
+        "cmd",
+        "Prompt",
+    ] {
+        if let Some(val) = params_val.and_then(|v| v.get(key)).and_then(|v| v.as_str()) {
+            let cleaned = compact_bg_label(val, 72);
+            if !cleaned.is_empty() {
+                return cleaned;
+            }
+        }
+    }
+    if tool_name.is_empty() {
+        "Background task".to_string()
+    } else {
+        tool_name.to_string()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TrackedBgTimer {
+    id: String,
+    linked_task_id: Option<String>,
+    label: String,
+    duration_seconds: Option<u64>,
+    cron_expression: Option<String>,
+    started_at_ms: u64,
+    fire_at_ms: Option<u64>,
+    fire_instant: Option<Instant>,
+}
+
+impl TrackedBgTimer {
+    fn to_public(&self) -> ActiveBgTimer {
+        ActiveBgTimer {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            duration_seconds: self.duration_seconds,
+            cron_expression: self.cron_expression.clone(),
+            started_at_ms: self.started_at_ms,
+            fire_at_ms: self.fire_at_ms,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TrackedBgTask {
+    task_id: String,
+    tool_name: String,
+    label: String,
+    started_at_ms: u64,
+}
+
+impl TrackedBgTask {
+    fn to_public(&self) -> ActiveBgTask {
+        ActiveBgTask {
+            task_id: self.task_id.clone(),
+            tool_name: self.tool_name.clone(),
+            label: self.label.clone(),
+            started_at_ms: self.started_at_ms,
+        }
+    }
+}
+
 #[derive(Default)]
 struct BackgroundHoldState {
     active_task_ids: HashSet<String>,
+    timers: Vec<TrackedBgTimer>,
+    tasks: Vec<TrackedBgTask>,
     hold_until: Option<Instant>,
     timer_expected_fire_at: Option<Instant>,
     scheduled_in_current_turn: bool,
@@ -52,7 +173,17 @@ impl BackgroundHoldState {
     fn is_holding(&self) -> bool {
         self.has_cron
             || !self.active_task_ids.is_empty()
+            || !self.timers.is_empty()
+            || !self.tasks.is_empty()
             || self.hold_until.map(|u| Instant::now() < u).unwrap_or(false)
+    }
+
+    fn snapshot_public(&self) -> (Vec<ActiveBgTimer>, Vec<ActiveBgTask>, bool) {
+        (
+            self.timers.iter().map(TrackedBgTimer::to_public).collect(),
+            self.tasks.iter().map(TrackedBgTask::to_public).collect(),
+            self.is_holding(),
+        )
     }
 
     fn extend_hold(&mut self, duration: Duration) {
@@ -65,6 +196,8 @@ impl BackgroundHoldState {
 
     fn clear(&mut self) {
         self.active_task_ids.clear();
+        self.timers.clear();
+        self.tasks.clear();
         self.hold_until = None;
         self.timer_expected_fire_at = None;
         self.scheduled_in_current_turn = false;
@@ -258,119 +391,261 @@ fn extract_sender_task_id(text: &str) -> Option<String> {
 
 fn update_bg_hold_on_step(
     bg_hold: &StdMutex<BackgroundHoldState>,
+    sink: &EventSink,
+    local_id: &str,
+    step_index: usize,
     step_type: &str,
     tool_name: Option<&str>,
     tool_params_json: Option<&str>,
     tool_output: Option<&str>,
     text_delta: Option<&str>,
 ) {
-    let Ok(mut bg) = bg_hold.lock() else {
-        return;
-    };
+    let emission = {
+        let Ok(mut bg) = bg_hold.lock() else {
+            return;
+        };
+        let prev = bg.snapshot_public();
 
-    if step_type == "user_input" {
-        if let Some(txt) = text_delta {
-            if let Some(sender) = extract_sender_task_id(txt) {
-                let short = sender.rsplit('/').next().unwrap_or(&sender).to_string();
-                bg.active_task_ids
-                    .retain(|tid| tid != &sender && tid.rsplit('/').next() != Some(short.as_str()));
-                if bg.has_cron {
-                    bg.extend_hold(Duration::from_secs(7200));
-                }
-            }
-        }
-        return;
-    }
-
-    let lower_tool = tool_name.unwrap_or("").to_ascii_lowercase();
-    if lower_tool == "schedule" {
-        bg.scheduled_in_current_turn = true;
-        let params_val = tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-        let dur_secs = params_val
-            .as_ref()
-            .and_then(|v| v.get("DurationSeconds"))
-            .and_then(|v| v.as_u64());
-        let has_cron = params_val
-            .as_ref()
-            .and_then(|v| v.get("CronExpression"))
-            .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        if has_cron {
-            bg.has_cron = true;
-            bg.extend_hold(Duration::from_secs(7200));
-        } else if let Some(secs) = dur_secs {
-            let clamped = secs.clamp(1, 86_400);
-            let now = Instant::now();
-            let fire_at = now + Duration::from_secs(clamped);
-            bg.timer_expected_fire_at = Some(match bg.timer_expected_fire_at {
-                Some(prev) if prev > fire_at => prev,
-                _ => fire_at,
-            });
-            bg.extend_hold(Duration::from_secs(clamped.saturating_add(180).max(300)));
-        } else {
-            bg.extend_hold(Duration::from_secs(600));
-        }
-    } else if matches!(lower_tool.as_str(), "invoke_subagent" | "run_workflow") {
-        bg.scheduled_in_current_turn = true;
-        bg.extend_hold(Duration::from_secs(900));
-    } else if lower_tool == "manage_task" {
-        if let Some(params_val) =
-            tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        {
-            let action = params_val
-                .get("Action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if action == "kill" {
-                if let Some(tid_kill) = params_val.get("TaskId").and_then(|v| v.as_str()) {
-                    let short = tid_kill.rsplit('/').next().unwrap_or(tid_kill).to_string();
-                    bg.active_task_ids.retain(|tid| {
-                        tid != tid_kill && tid.rsplit('/').next() != Some(short.as_str())
+        if step_type == "user_input" {
+            if let Some(txt) = text_delta {
+                if let Some(sender) = extract_sender_task_id(txt) {
+                    let short = sender.rsplit('/').next().unwrap_or(&sender).to_string();
+                    let matches_sender = |candidate: &str| {
+                        candidate == sender || candidate.rsplit('/').next() == Some(short.as_str())
+                    };
+                    bg.active_task_ids.retain(|tid| !matches_sender(tid));
+                    bg.tasks.retain(|t| !matches_sender(&t.task_id));
+                    bg.timers.retain(|t| {
+                        !t.linked_task_id
+                            .as_deref()
+                            .map(matches_sender)
+                            .unwrap_or(false)
                     });
-                }
-                if bg.active_task_ids.is_empty() && !bg.has_cron {
-                    bg.hold_until = None;
-                    bg.timer_expected_fire_at = None;
+                    bg.has_cron = bg.timers.iter().any(|t| t.cron_expression.is_some());
+                    if bg.has_cron {
+                        bg.extend_hold(Duration::from_secs(7200));
+                    }
                 }
             }
-        }
-    } else if lower_tool == "manage_subagents" {
-        if let Some(params_val) =
-            tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        {
-            if params_val.get("Action").and_then(|v| v.as_str()) == Some("kill_all") {
-                bg.active_task_ids.clear();
-            }
-        }
-    }
+        } else {
+            let tool_raw = tool_name.unwrap_or("");
+            let lower_tool = tool_raw.to_ascii_lowercase();
+            let params_val =
+                tool_params_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+            let mut schedule_timer_id: Option<String> = None;
 
-    for source in [tool_output, text_delta].into_iter().flatten() {
-        if source.to_ascii_lowercase().contains("background task with task id:") {
-            if let Some(tid) = extract_task_id_marker(source) {
-                bg.active_task_ids.insert(tid);
+            if lower_tool == "schedule" {
+                bg.scheduled_in_current_turn = true;
+                let dur_secs = params_val
+                    .as_ref()
+                    .and_then(|v| v.get("DurationSeconds"))
+                    .and_then(|v| v.as_u64());
+                let cron_expr = params_val
+                    .as_ref()
+                    .and_then(|v| v.get("CronExpression"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let label = extract_schedule_label(params_val.as_ref());
+                let tid = format!("step-{step_index}");
+                schedule_timer_id = Some(tid.clone());
+                let now_epoch = now_ms();
+
+                if let Some(ref expr) = cron_expr {
+                    bg.has_cron = true;
+                    bg.extend_hold(Duration::from_secs(7200));
+                    if let Some(existing) = bg.timers.iter_mut().find(|t| t.id == tid) {
+                        existing.label = label;
+                        existing.cron_expression = Some(expr.clone());
+                    } else {
+                        bg.timers.push(TrackedBgTimer {
+                            id: tid,
+                            linked_task_id: None,
+                            label,
+                            duration_seconds: None,
+                            cron_expression: Some(expr.clone()),
+                            started_at_ms: now_epoch,
+                            fire_at_ms: None,
+                            fire_instant: None,
+                        });
+                    }
+                } else if let Some(secs) = dur_secs {
+                    let clamped = secs.clamp(1, 86_400);
+                    let now = Instant::now();
+                    let fire_at = now + Duration::from_secs(clamped);
+                    bg.timer_expected_fire_at = Some(match bg.timer_expected_fire_at {
+                        Some(prev_fire) if prev_fire > fire_at => prev_fire,
+                        _ => fire_at,
+                    });
+                    bg.extend_hold(Duration::from_secs(clamped.saturating_add(180).max(300)));
+                    if let Some(existing) = bg.timers.iter_mut().find(|t| t.id == tid) {
+                        existing.label = label;
+                        if existing.duration_seconds.is_none() {
+                            existing.duration_seconds = Some(secs);
+                            existing.fire_at_ms =
+                                Some(now_epoch.saturating_add(clamped.saturating_mul(1000)));
+                            existing.fire_instant = Some(fire_at);
+                        }
+                    } else {
+                        bg.timers.push(TrackedBgTimer {
+                            id: tid,
+                            linked_task_id: None,
+                            label,
+                            duration_seconds: Some(secs),
+                            cron_expression: None,
+                            started_at_ms: now_epoch,
+                            fire_at_ms: Some(
+                                now_epoch.saturating_add(clamped.saturating_mul(1000)),
+                            ),
+                            fire_instant: Some(fire_at),
+                        });
+                    }
+                } else {
+                    bg.extend_hold(Duration::from_secs(600));
+                    if !bg.timers.iter().any(|t| t.id == tid) {
+                        bg.timers.push(TrackedBgTimer {
+                            id: tid,
+                            linked_task_id: None,
+                            label,
+                            duration_seconds: None,
+                            cron_expression: None,
+                            started_at_ms: now_epoch,
+                            fire_at_ms: None,
+                            fire_instant: None,
+                        });
+                    }
+                }
+            } else if matches!(lower_tool.as_str(), "invoke_subagent" | "run_workflow") {
                 bg.scheduled_in_current_turn = true;
                 bg.extend_hold(Duration::from_secs(900));
+            } else if lower_tool == "manage_task" {
+                if let Some(ref pv) = params_val {
+                    let action = pv.get("Action").and_then(|v| v.as_str()).unwrap_or("");
+                    if action == "kill" {
+                        if let Some(tid_kill) = pv.get("TaskId").and_then(|v| v.as_str()) {
+                            let short = tid_kill.rsplit('/').next().unwrap_or(tid_kill).to_string();
+                            let matches_kill = |candidate: &str| {
+                                candidate == tid_kill
+                                    || candidate.rsplit('/').next() == Some(short.as_str())
+                            };
+                            bg.active_task_ids.retain(|tid| !matches_kill(tid));
+                            bg.tasks.retain(|t| !matches_kill(&t.task_id));
+                            bg.timers.retain(|t| {
+                                t.id != tid_kill
+                                    && !t
+                                        .linked_task_id
+                                        .as_deref()
+                                        .map(matches_kill)
+                                        .unwrap_or(false)
+                            });
+                        }
+                        bg.has_cron = bg.timers.iter().any(|t| t.cron_expression.is_some());
+                        if bg.active_task_ids.is_empty()
+                            && !bg.has_cron
+                            && bg.timers.is_empty()
+                            && bg.tasks.is_empty()
+                        {
+                            bg.hold_until = None;
+                            bg.timer_expected_fire_at = None;
+                            bg.scheduled_in_current_turn = false;
+                        }
+                    }
+                }
+            } else if lower_tool == "manage_subagents" {
+                if let Some(ref pv) = params_val {
+                    if pv.get("Action").and_then(|v| v.as_str()) == Some("kill_all") {
+                        bg.active_task_ids.clear();
+                        bg.tasks.clear();
+                    }
+                }
+            }
+
+            for source in [tool_output, text_delta].into_iter().flatten() {
+                if source
+                    .to_ascii_lowercase()
+                    .contains("background task with task id:")
+                {
+                    if let Some(tid) = extract_task_id_marker(source) {
+                        bg.active_task_ids.insert(tid.clone());
+                        bg.scheduled_in_current_turn = true;
+                        bg.extend_hold(Duration::from_secs(900));
+                        if let Some(ref sched_id) = schedule_timer_id {
+                            if let Some(timer) = bg.timers.iter_mut().find(|t| &t.id == sched_id) {
+                                timer.linked_task_id = Some(tid);
+                            }
+                        } else if !bg.tasks.iter().any(|t| t.task_id == tid) {
+                            bg.tasks.push(TrackedBgTask {
+                                task_id: tid,
+                                tool_name: if tool_raw.is_empty() {
+                                    "background_task".to_string()
+                                } else {
+                                    tool_raw.to_string()
+                                },
+                                label: extract_bg_task_label(tool_raw, params_val.as_ref()),
+                                started_at_ms: now_ms(),
+                            });
+                        }
+                    }
+                }
             }
         }
+
+        let next = bg.snapshot_public();
+        (prev != next).then_some(next)
+    };
+
+    if let Some((timers, tasks, holding)) = emission {
+        sink(FrontendStreamEvent::BackgroundActivity {
+            local_id: local_id.to_string(),
+            timers,
+            tasks,
+            holding,
+        });
     }
 }
 
-fn finalize_bg_hold_on_result(bg_hold: &StdMutex<BackgroundHoldState>) {
-    let Ok(mut bg) = bg_hold.lock() else {
-        return;
+fn finalize_bg_hold_on_result(
+    bg_hold: &StdMutex<BackgroundHoldState>,
+    sink: &EventSink,
+    local_id: &str,
+) {
+    let emission = {
+        let Ok(mut bg) = bg_hold.lock() else {
+            return;
+        };
+        let prev = bg.snapshot_public();
+        let scheduled_here = std::mem::replace(&mut bg.scheduled_in_current_turn, false);
+        if !scheduled_here {
+            let now = Instant::now();
+            bg.timers.retain(|t| {
+                t.cron_expression.is_some()
+                    || t.fire_instant.map(|f| f > now).unwrap_or(false)
+            });
+            bg.has_cron = bg.timers.iter().any(|t| t.cron_expression.is_some());
+            if !bg.has_cron && bg.active_task_ids.is_empty() {
+                let timer_due = bg
+                    .timer_expected_fire_at
+                    .map(|fire_at| now >= fire_at)
+                    .unwrap_or(true);
+                if timer_due {
+                    bg.hold_until = None;
+                    bg.timer_expected_fire_at = None;
+                    bg.tasks.clear();
+                }
+            }
+        }
+        let next = bg.snapshot_public();
+        (prev != next).then_some(next)
     };
-    let scheduled_here = std::mem::replace(&mut bg.scheduled_in_current_turn, false);
-    if scheduled_here || bg.has_cron || !bg.active_task_ids.is_empty() {
-        return;
-    }
-    let timer_due = bg
-        .timer_expected_fire_at
-        .map(|fire_at| Instant::now() >= fire_at)
-        .unwrap_or(true);
-    if timer_due {
-        bg.hold_until = None;
-        bg.timer_expected_fire_at = None;
+
+    if let Some((timers, tasks, holding)) = emission {
+        sink(FrontendStreamEvent::BackgroundActivity {
+            local_id: local_id.to_string(),
+            timers,
+            tasks,
+            holding,
+        });
     }
 }
 
@@ -759,8 +1034,22 @@ impl SessionManager {
         storage: &Storage,
         current_turn_ids: Option<&StdMutex<HashMap<String, String>>>,
     ) {
-        if let Ok(mut bg) = wp.bg_hold.lock() {
-            bg.clear();
+        let had_bg = wp
+            .bg_hold
+            .lock()
+            .map(|mut bg| {
+                let had = bg.is_holding() || !bg.timers.is_empty() || !bg.tasks.is_empty();
+                bg.clear();
+                had
+            })
+            .unwrap_or(false);
+        if had_bg {
+            sink(FrontendStreamEvent::BackgroundActivity {
+                local_id: wp.key.local_id.clone(),
+                timers: Vec::new(),
+                tasks: Vec::new(),
+                holding: false,
+            });
         }
         if mark_cancelled {
             wp.cancelled.store(true, Ordering::SeqCst);
@@ -1270,6 +1559,9 @@ impl SessionManager {
                         } => {
                             update_bg_hold_on_step(
                                 &bg_hold_out,
+                                &sink,
+                                &local_id,
+                                step_index,
                                 &step_type,
                                 tool_name.as_deref(),
                                 tool_params_json.as_deref(),
@@ -1413,7 +1705,7 @@ impl SessionManager {
                             denied_actions,
                             ..
                         } => {
-                            finalize_bg_hold_on_result(&bg_hold_out);
+                            finalize_bg_hold_on_result(&bg_hold_out, &sink, &local_id);
                             let mut finished = active_turn_clone.lock().await.take();
                             if finished.is_none() && !response.trim().is_empty() {
                                 finished = Some(start_autonomous_turn(
@@ -1578,13 +1870,14 @@ impl SessionManager {
                     if !alive_watch.load(Ordering::SeqCst) {
                         break;
                     }
-                    let active_turn_id_opt = active_watch
-                        .lock()
-                        .await
-                        .as_ref()
-                        .map(|t| t.turn_id.clone());
+                    let active_snapshot = {
+                        let guard = active_watch.lock().await;
+                        guard
+                            .as_ref()
+                            .map(|t| (t.turn_id.clone(), t.steps.clone()))
+                    };
 
-                    if let Some(active_tid) = active_turn_id_opt {
+                    if let Some((active_tid, active_steps)) = active_snapshot {
                         let exited_status = {
                             let mut c = child_watch.lock().await;
                             c.try_wait().ok().flatten()
@@ -1592,6 +1885,24 @@ impl SessionManager {
                         if let Some(st) = exited_status {
                             alive_watch.store(false, Ordering::SeqCst);
                             let was_cancelled = cancelled_watch.load(Ordering::SeqCst);
+                            let clear_bg = bg_hold_watch
+                                .lock()
+                                .map(|mut bg| {
+                                    let had = bg.is_holding()
+                                        || !bg.timers.is_empty()
+                                        || !bg.tasks.is_empty();
+                                    bg.clear();
+                                    had
+                                })
+                                .unwrap_or(false);
+                            if clear_bg {
+                                sink_watch(FrontendStreamEvent::BackgroundActivity {
+                                    local_id: local_id_watch.clone(),
+                                    timers: Vec::new(),
+                                    tasks: Vec::new(),
+                                    holding: false,
+                                });
+                            }
                             if let Some(unfinished) = active_watch.lock().await.take() {
                                 let stderr_tail = stderr_watch
                                     .lock()
@@ -1628,25 +1939,84 @@ impl SessionManager {
                             .lock()
                             .map(|t| t.elapsed().as_secs())
                             .unwrap_or(0);
+                        let holding_bg = bg_hold_watch
+                            .lock()
+                            .map(|bg| bg.is_holding())
+                            .unwrap_or(false);
                         if idle_secs >= STALL_WARN_SECS {
                             sink_watch(FrontendStreamEvent::TurnHeartbeat {
                                 local_id: local_id_watch.clone(),
                                 turn_id: active_tid,
                                 idle_seconds: idle_secs,
-                                is_stalled: idle_secs >= STALL_FLAG_SECS,
+                                is_stalled: should_flag_turn_stalled(
+                                    &active_steps,
+                                    holding_bg,
+                                    idle_secs,
+                                ),
                             });
                         }
                         continue;
+                    }
+
+                    let exited_idle = {
+                        let mut c = child_watch.lock().await;
+                        c.try_wait().ok().flatten()
+                    };
+                    if exited_idle.is_some() {
+                        alive_watch.store(false, Ordering::SeqCst);
+                        let clear_bg = bg_hold_watch
+                            .lock()
+                            .map(|mut bg| {
+                                let had = bg.is_holding()
+                                    || !bg.timers.is_empty()
+                                    || !bg.tasks.is_empty();
+                                bg.clear();
+                                had
+                            })
+                            .unwrap_or(false);
+                        if clear_bg {
+                            sink_watch(FrontendStreamEvent::BackgroundActivity {
+                                local_id: local_id_watch.clone(),
+                                timers: Vec::new(),
+                                tasks: Vec::new(),
+                                holding: false,
+                            });
+                        }
+                        let mut map_guard = sessions_map.lock().await;
+                        if map_guard
+                            .get(&local_id_watch)
+                            .map(|w| w.pid == target_pid)
+                            .unwrap_or(false)
+                        {
+                            map_guard.remove(&local_id_watch);
+                        }
+                        break;
                     }
 
                     let elapsed = last_watch
                         .lock()
                         .map(|t| t.elapsed())
                         .unwrap_or(Duration::ZERO);
-                    let holding_bg = bg_hold_watch
+                    let (holding_bg, stale_cleared) = bg_hold_watch
                         .lock()
-                        .map(|bg| bg.is_holding())
-                        .unwrap_or(false);
+                        .map(|mut bg| {
+                            let holding = bg.is_holding();
+                            if !holding && (!bg.timers.is_empty() || !bg.tasks.is_empty()) {
+                                bg.clear();
+                                (false, true)
+                            } else {
+                                (holding, false)
+                            }
+                        })
+                        .unwrap_or((false, false));
+                    if stale_cleared {
+                        sink_watch(FrontendStreamEvent::BackgroundActivity {
+                            local_id: local_id_watch.clone(),
+                            timers: Vec::new(),
+                            tasks: Vec::new(),
+                            holding: false,
+                        });
+                    }
                     if !holding_bg && elapsed >= IDLE_TIMEOUT {
                         let Ok(_conv_busy) = conv_lock_watch.try_lock() else {
                             continue;
@@ -2589,5 +2959,138 @@ fn main() {
         assert!(tr.turns[1].user_text.starts_with("⏱ "));
 
         mgr.shutdown_all().await;
+    }
+
+    #[test]
+    fn test_should_flag_turn_stalled_suppresses_active_tools_and_bg_holds() {
+        let active_cmd = vec![StepRecord {
+            step_index: 1,
+            kind: StepKind::Tool,
+            status: StepStatus::Active,
+            text: String::new(),
+            tool_name: Some("run_command".into()),
+            tool_params_json: Some("{\"CommandLine\":\"cargo build\"}".into()),
+            tool_output: None,
+            error_message: None,
+            duration_seconds: None,
+        }];
+        assert!(
+            !should_flag_turn_stalled(&active_cmd, false, 120),
+            "active running command must never trigger false stall alert"
+        );
+        assert!(
+            !should_flag_turn_stalled(&[], true, 120),
+            "active background hold/timer must never trigger false stall alert"
+        );
+        let done_cmd = vec![StepRecord {
+            step_index: 1,
+            kind: StepKind::Tool,
+            status: StepStatus::Done,
+            text: String::new(),
+            tool_name: Some("run_command".into()),
+            tool_params_json: None,
+            tool_output: None,
+            error_message: None,
+            duration_seconds: Some(1.0),
+        }];
+        assert!(
+            should_flag_turn_stalled(&done_cmd, false, 75),
+            "genuinely silent turn with no active tool or background hold still flags stalled after 60s"
+        );
+        assert!(!should_flag_turn_stalled(&done_cmd, false, 45));
+    }
+
+    #[tokio::test]
+    async fn test_emits_background_activity_lifecycle_for_schedule_and_background_task() {
+        let dir = tempdir().unwrap();
+        let script = crate::test_support::compile_mock_agy(
+            dir.path(),
+            "fake_agy_bg_activity",
+            r#"use std::io::{self, BufRead, Write};
+fn main() {
+    let mut out = io::stdout();
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"schedule\",\"tool_info\":{{\"name\":\"schedule\",\"parameters\":{{\"DurationSeconds\":180,\"Prompt\":\"Check build status\"}},\"output\":\"Tool is running as a background task with task id: conv/timer-1\"}}}}}}").unwrap();
+    writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{{\"name\":\"run_command\",\"parameters\":{{\"CommandLine\":\"cargo build --release\"}},\"output\":\"Tool is running as a background task with task id: conv/cmd-2\"}}}}}}").unwrap();
+    writeln!(out, "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":3,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Waiting for timer and build.\"}}}}").unwrap();
+    writeln!(out, "{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"agy-bg1\",\"status\":\"SUCCESS\",\"response\":\"Waiting for timer and build.\"}}}}").unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+}"#,
+        );
+
+        let store = Arc::new(Storage::new(dir.path().join("data")).unwrap());
+        let mut s = store.load_settings().unwrap();
+        s.agy_path = Some(script.to_string_lossy().to_string());
+        store.save_settings(&s).unwrap();
+
+        let conv = store
+            .create_conversation(None, "BG Conv", "m", "l", ExecutionMode::Turbo)
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mgr = SessionManager::new(
+            store,
+            Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+
+        mgr.send_turn(conv.local_id.clone(), "START".into(), None)
+            .await
+            .unwrap();
+
+        let mut saw_timer_hold = false;
+        let mut saw_task_hold = false;
+        let mut saw_turn_done = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            match ev {
+                FrontendStreamEvent::BackgroundActivity {
+                    ref local_id,
+                    ref timers,
+                    ref tasks,
+                    holding,
+                } if local_id == &conv.local_id && holding => {
+                    if timers
+                        .iter()
+                        .any(|t| t.duration_seconds == Some(180) && t.label.contains("Check build status"))
+                    {
+                        saw_timer_hold = true;
+                    }
+                    if tasks.iter().any(|t| t.task_id == "conv/cmd-2") {
+                        saw_task_hold = true;
+                    }
+                }
+                FrontendStreamEvent::TurnFinished { ref local_id, .. }
+                    if local_id == &conv.local_id =>
+                {
+                    saw_turn_done = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_turn_done);
+        assert!(saw_timer_hold, "schedule must emit BackgroundActivity with timer metadata");
+        assert!(saw_task_hold, "background task must emit BackgroundActivity with task metadata");
+
+        mgr.stop_active(&conv.local_id).await.unwrap();
+        let mut saw_cleared = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            if let FrontendStreamEvent::BackgroundActivity {
+                ref local_id,
+                ref timers,
+                ref tasks,
+                holding,
+            } = ev
+            {
+                if local_id == &conv.local_id && !holding && timers.is_empty() && tasks.is_empty() {
+                    saw_cleared = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_cleared, "stop_active must clear active BackgroundActivity");
     }
 }

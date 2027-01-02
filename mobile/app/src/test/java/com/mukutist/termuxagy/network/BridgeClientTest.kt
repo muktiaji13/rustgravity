@@ -173,12 +173,12 @@ class BridgeClientTest {
     fun `account endpoints decode email name avatar plan and login url cleanly`() = runBlocking {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":"Google AI Ultra","acp_ready":true,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":"iVBORw0KGgo=","plan_label":"Google AI Ultra"}"""
+                """{"agy_version":"1.6.4","bridge_version":"0.3.3","auth_tier":"Google AI Ultra","acp_ready":true,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":"iVBORw0KGgo=","plan_label":"Google AI Ultra"}"""
             )
         )
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":false,"account_email":null,"account_name":null,"avatar_base64":null,"plan_label":null}"""
+                """{"agy_version":"1.6.4","bridge_version":"0.3.3","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":false,"account_email":null,"account_name":null,"avatar_base64":null,"plan_label":null}"""
             )
         )
         server.enqueue(
@@ -188,7 +188,7 @@ class BridgeClientTest {
         )
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"agy_version":"1.6.4","bridge_version":"0.3.2","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":null,"plan_label":"Google Antigravity (Google OAuth)"}"""
+                """{"agy_version":"1.6.4","bridge_version":"0.3.3","auth_tier":null,"acp_ready":false,"home_dir":"/data/data/com.termux/files/home","active_sessions":[],"authenticated":true,"account_email":"mukti.dev@gmail.com","account_name":"Mukti Aji","avatar_base64":null,"plan_label":"Google Antigravity (Google OAuth)"}"""
             )
         )
 

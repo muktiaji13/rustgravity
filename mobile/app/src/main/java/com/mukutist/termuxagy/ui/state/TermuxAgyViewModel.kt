@@ -1256,6 +1256,6 @@ class TermuxAgyViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     companion object {
-        private const val MIN_BRIDGE_VERSION = "0.3.2"
+        private const val MIN_BRIDGE_VERSION = "0.3.3"
     }
 }

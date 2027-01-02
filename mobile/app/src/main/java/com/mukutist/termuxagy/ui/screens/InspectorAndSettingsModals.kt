@@ -604,7 +604,7 @@ fun SettingsAndQuotaDialog(
                             HorizontalDivider(color = RgPalette.BorderSubtle)
                             Text("About", color = RgPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(
-                                text = "RustGravity Mobile v0.3.2 · Local Termux ACP Bridge + Google Antigravity OAuth",
+                                text = "RustGravity Mobile v0.3.3 · Local Termux ACP Bridge + Google Antigravity OAuth",
                                 color = RgPalette.TextMuted,
                                 fontSize = 12.sp
                             )

@@ -3687,8 +3687,8 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       server_running: true,
       server_version: "1.6.1",
       server_needs_restart: false,
-      rustgravity_current: "0.3.2",
-      rustgravity_latest: "0.3.2",
+      rustgravity_current: "0.3.3",
+      rustgravity_latest: "0.3.3",
       rustgravity_update_available: false,
       rustgravity_release_url: null,
       install_hint: "",
@@ -4009,6 +4009,201 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
       root.remove();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("indents project conversations, separates command/output with Empty log, prevents false stall on active commands, and tracks held schedule timers", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-02T09:00:00Z"));
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    });
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const { client, emit } = createMockClient();
+    const unmount = await mountApp(root, client);
+
+    try {
+      // 1. Project conversations render inside indented .rg-project-convs container
+      const nestedConvs = root.querySelectorAll(
+        ".rg-project-group .rg-project-convs .rg-conv-item",
+      );
+      expect(nestedConvs.length).toBeGreaterThan(0);
+
+      // 2. Active long-running command suppresses false "may be stalled" past 60s and ticks per-step elapsed
+      emit({
+        type: "turn_started",
+        local_id: "conv-1",
+        turn_id: "t-long",
+        pid: 88,
+      });
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-long",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "active",
+          text: "",
+          tool_name: "run_command",
+          tool_params_json: JSON.stringify({ CommandLine: "cargo test --release" }),
+          tool_output: "",
+          error_message: null,
+          duration_seconds: null,
+        },
+      });
+
+      const stepBody = root.querySelector<HTMLElement>(
+        "[data-step-key='t-long:1:tool']",
+      )!;
+      expect(stepBody.querySelector(".rg-step-section.is-command")?.textContent).toContain(
+        "cargo test --release",
+      );
+      expect(stepBody.querySelector(".rg-step-section.is-output")?.textContent).toContain(
+        "Running",
+      );
+
+      // Advance 65s without stdout -> must NOT false-flag stalled while command step is active!
+      vi.advanceTimersByTime(65_000);
+      const liveBar = root.querySelector<HTMLElement>("#live-turn-progress-bar");
+      expect(liveBar).not.toBeNull();
+      expect(liveBar?.classList.contains("is-stalled")).toBe(false);
+      expect(liveBar?.textContent).not.toContain("may be stalled");
+      expect(
+        root.querySelector<HTMLElement>("[data-step-elapsed-key='t-long:1:tool']")
+          ?.textContent,
+      ).toBe("1m 5s");
+
+      // 3. Command finishes with no output -> separated Command vs Output shows explicit "Empty log"
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-long",
+        delta: null,
+        step: {
+          step_index: 1,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "run_command",
+          tool_params_json: JSON.stringify({ CommandLine: "cargo test --release" }),
+          tool_output: "",
+          error_message: null,
+          duration_seconds: 65,
+        },
+      });
+      const doneBody = root.querySelector<HTMLElement>(
+        "[data-step-key='t-long:1:tool']",
+      )!;
+      expect(doneBody.querySelector(".rg-step-section.is-command")?.textContent).toContain(
+        "cargo test --release",
+      );
+      expect(doneBody.querySelector(".rg-step-section.is-output")?.textContent).toContain(
+        "Empty log",
+      );
+
+      // Right Side Panel Tasks tab also shows Empty log cleanly
+      root.querySelector<HTMLButtonElement>("[data-action='inspect-step-task']")!.click();
+      await Promise.resolve();
+      expect(
+        root.querySelector<HTMLElement>("#right-panel-task-output")?.textContent,
+      ).toContain("Empty log");
+
+      // 4. Schedule tool renders clear timer summary, and held background_activity shows live countdown & Stop
+      emit({
+        type: "step_delta",
+        local_id: "conv-1",
+        turn_id: "t-long",
+        delta: null,
+        step: {
+          step_index: 2,
+          kind: "tool",
+          status: "done",
+          text: "",
+          tool_name: "schedule",
+          tool_params_json: JSON.stringify({
+            DurationSeconds: 180,
+            Prompt: "Check release build",
+          }),
+          tool_output: "Scheduled one-shot timer.",
+          error_message: null,
+          duration_seconds: 0.1,
+        },
+      });
+      const schedRow = root.querySelectorAll(".rg-step-row")[1];
+      expect(schedRow?.textContent).toContain("Scheduled");
+      expect(schedRow?.textContent).toContain("3m");
+
+      const now = Date.now();
+      emit({
+        type: "turn_finished",
+        local_id: "conv-1",
+        turn_id: "t-long",
+        status: "SUCCESS",
+        usage: null,
+        denied_actions: [],
+        error: null,
+      });
+      emit({
+        type: "background_activity",
+        local_id: "conv-1",
+        holding: true,
+        timers: [
+          {
+            id: "step-2",
+            label: "Check release build",
+            duration_seconds: 180,
+            cron_expression: null,
+            started_at_ms: now,
+            fire_at_ms: now + 180_000,
+          },
+        ],
+        tasks: [],
+      });
+
+      const bgBar = root.querySelector<HTMLElement>("#live-bg-activity-bar");
+      expect(bgBar).not.toBeNull();
+      expect(bgBar?.textContent).toContain("Check release build");
+      expect(bgBar?.textContent).toContain("3m left");
+
+      // Sidebar keeps active indicator instead of finished timestamp while holding timer
+      const convRow = root.querySelector<HTMLElement>(
+        ".rg-conv-item[data-conv-id='conv-1']",
+      )!;
+      expect(convRow.querySelector(".rg-conv-running")).not.toBeNull();
+      expect(convRow.querySelector(".rg-conv-age")).toBeNull();
+
+      // Composer Stop button activates when held by background timer/task & draft empty
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("[data-action='send-or-stop']")
+          ?.classList.contains("is-stop"),
+      ).toBe(true);
+
+      // Advance 15s -> countdown ticks to 2m 45s left
+      vi.advanceTimersByTime(15_000);
+      expect(
+        root.querySelector<HTMLElement>("#live-bg-activity-bar")?.textContent,
+      ).toContain("2m 45s left");
+
+      // Clicking Stop on background bar stops backend & clears bar
+      root
+        .querySelector<HTMLButtonElement>(
+          "#live-bg-activity-bar [data-action='stop-bg-conv']",
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.stopChatGeneration).toHaveBeenCalledWith("conv-1");
+      expect(root.querySelector("#live-bg-activity-bar")).toBeNull();
+    } finally {
+      unmount();
+      root.remove();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 });

@@ -353,6 +353,28 @@ export interface LiveAntigravityUpdate {
   active_transcript: Transcript | null;
 }
 
+export interface ActiveBgTimer {
+  id: string;
+  label: string;
+  duration_seconds?: number | null;
+  cron_expression?: string | null;
+  started_at_ms: number;
+  fire_at_ms?: number | null;
+}
+
+export interface ActiveBgTask {
+  task_id: string;
+  tool_name: string;
+  label: string;
+  started_at_ms: number;
+}
+
+export interface BackgroundActivityState {
+  timers: ActiveBgTimer[];
+  tasks: ActiveBgTask[];
+  holding: boolean;
+}
+
 export type FrontendStreamEvent =
   | {
       type: "turn_started";
@@ -383,6 +405,13 @@ export type FrontendStreamEvent =
       turn_id: string;
       idle_seconds: number;
       is_stalled: boolean;
+    }
+  | {
+      type: "background_activity";
+      local_id: string;
+      timers: ActiveBgTimer[];
+      tasks: ActiveBgTask[];
+      holding: boolean;
     }
   | {
       type: "turn_finished";

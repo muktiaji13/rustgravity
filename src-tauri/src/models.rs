@@ -282,6 +282,27 @@ pub struct GitDiffSummary {
     pub is_git_repo: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveBgTimer {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron_expression: Option<String>,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveBgTask {
+    pub task_id: String,
+    pub tool_name: String,
+    pub label: String,
+    pub started_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FrontendStreamEvent {
@@ -310,6 +331,12 @@ pub enum FrontendStreamEvent {
         turn_id: String,
         idle_seconds: u64,
         is_stalled: bool,
+    },
+    BackgroundActivity {
+        local_id: String,
+        timers: Vec<ActiveBgTimer>,
+        tasks: Vec<ActiveBgTask>,
+        holding: bool,
     },
     TurnFinished {
         local_id: String,

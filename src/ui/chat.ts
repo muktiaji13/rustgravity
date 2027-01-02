@@ -19,16 +19,143 @@ export function stepDomKey(
   return `${turnId}:${stepIndex}:${kind}`;
 }
 
+export interface ToolStepParts {
+  commandLabel: string;
+  commandText: string;
+  isShellCommand: boolean;
+  outputText: string;
+  errorText: string;
+  isRunning: boolean;
+  hasCommand: boolean;
+  hasOutput: boolean;
+}
+
+export function extractToolStepParts(step: StepRecord): ToolStepParts {
+  const parsed = parseParamsRecord(step.tool_params_json);
+  const toolRaw = step.tool_name || "tool";
+  const toolLower = toolRaw.toLowerCase();
+  const isShellCommand =
+    toolLower === "run_command" ||
+    toolLower === "execute_command" ||
+    toolLower === "bash" ||
+    toolLower === "command_status";
+
+  let commandLabel = isShellCommand ? "Command" : "Parameters";
+  let commandText = "";
+
+  if (isShellCommand) {
+    const cmd = pickStr(parsed, ["CommandLine", "command", "cmd"]);
+    if (cmd) {
+      commandText = `$ ${cmd}`;
+    } else if (step.tool_params_json && step.tool_params_json.trim() !== "{}") {
+      commandText = step.tool_params_json.trim();
+    }
+  } else if (toolLower === "schedule") {
+    commandLabel = "Schedule";
+    const schedParts: string[] = [];
+    const dur = pickNum(parsed, ["DurationSeconds", "duration_seconds"]);
+    const cron = pickStr(parsed, ["CronExpression", "cron_expression"]);
+    const prompt = pickStr(parsed, ["Prompt", "prompt"]);
+    const cond = pickStr(parsed, ["TimerCondition", "timer_condition"]);
+    if (dur !== null) {
+      schedParts.push(`Timer: ${formatElapsedDuration(dur * 1000)} (${dur}s)`);
+    }
+    if (cron) {
+      schedParts.push(`Cron: ${cron}`);
+    }
+    if (cond && cond !== "never") {
+      schedParts.push(`Cancel on: ${cond}`);
+    }
+    if (prompt) {
+      schedParts.push(`Prompt: ${prompt}`);
+    }
+    commandText =
+      schedParts.join("\n") ||
+      (step.tool_params_json && step.tool_params_json.trim() !== "{}"
+        ? step.tool_params_json.trim()
+        : "");
+  } else if (parsed && Object.keys(parsed).length > 0) {
+    commandText = JSON.stringify(parsed, null, 2);
+  } else if (step.tool_params_json && step.tool_params_json.trim() !== "{}") {
+    commandText = step.tool_params_json.trim();
+  }
+
+  const outputText = step.tool_output || "";
+  const errorText = step.error_message ? `Error: ${step.error_message}` : "";
+  const hasOutput = outputText.trim().length > 0;
+
+  return {
+    commandLabel,
+    commandText,
+    isShellCommand,
+    outputText,
+    errorText,
+    isRunning: step.status === "active",
+    hasCommand: commandText.trim().length > 0,
+    hasOutput,
+  };
+}
+
 export function formatToolStepBody(step: StepRecord): string {
-  const bodyParts = [
-    step.tool_params_json || "",
-    step.tool_output ? `Output:\n${step.tool_output}` : "",
-    step.error_message ? `Error: ${step.error_message}` : "",
-  ]
-    .filter((part) => part.length > 0)
+  const parts = extractToolStepParts(step);
+  const outBlock = parts.hasOutput
+    ? `Output:\n${parts.outputText}`
+    : parts.errorText
+      ? ""
+      : parts.isRunning
+        ? "Output:\nRunning — waiting for output..."
+        : "Output:\nEmpty log";
+  return [parts.commandText, outBlock, parts.errorText]
+    .filter((p) => p.length > 0)
     .join("\n\n")
     .trim();
-  return bodyParts || "Running...";
+}
+
+export function renderToolStepBodyHtml(step: StepRecord): string {
+  const parts = extractToolStepParts(step);
+  const cmdHtml = parts.hasCommand
+    ? `
+      <div class="rg-step-section is-command">
+        <div class="rg-step-section-head">${escapeHtml(parts.commandLabel)}</div>
+        <pre class="rg-step-section-code">${escapeHtml(parts.commandText)}</pre>
+      </div>
+    `
+    : "";
+
+  const outContentHtml = parts.hasOutput
+    ? `<pre class="rg-step-section-code">${escapeHtml(parts.outputText)}</pre>`
+    : parts.errorText
+      ? ""
+      : parts.isRunning
+        ? `<div class="rg-step-empty-log is-running">Running — waiting for output...</div>`
+        : `<div class="rg-step-empty-log">Empty log</div>`;
+
+  const errHtml = parts.errorText
+    ? `<pre class="rg-step-section-code is-error">${escapeHtml(parts.errorText)}</pre>`
+    : "";
+
+  return `
+    ${cmdHtml}
+    <div class="rg-step-section is-output">
+      <div class="rg-step-section-head">Output</div>
+      ${outContentHtml}
+      ${errHtml}
+    </div>
+  `;
+}
+
+export function formatBgTimerCountdown(
+  fireAtMs: number | null | undefined,
+  nowMs = Date.now(),
+): string {
+  if (fireAtMs == null) {
+    return "waiting";
+  }
+  const remMs = fireAtMs - nowMs;
+  if (remMs <= 1000) {
+    return "Firing now...";
+  }
+  return `${formatElapsedDuration(remMs)} left`;
 }
 
 export function formatElapsedDuration(ms: number): string {
@@ -273,6 +400,43 @@ export function formatToolActivity(step: StepRecord): FormattedToolActivity {
     };
   }
 
+  if (toolLower === "schedule") {
+    const dur = pickNum(parsed, ["DurationSeconds", "duration_seconds"]);
+    const cron = pickStr(parsed, ["CronExpression", "cron_expression"]);
+    const promptRaw = pickStr(parsed, ["Prompt", "prompt"]);
+    const prompt = promptRaw.replace(/\s+/g, " ").trim();
+    const promptClip =
+      prompt.length > 44 ? `${prompt.slice(0, 44)}...` : prompt;
+    const timingLabel =
+      dur !== null
+        ? `${formatElapsedDuration(dur * 1000)} timer`
+        : cron
+          ? `cron ${cron}`
+          : "timer";
+    const target = promptClip ? `${timingLabel} · ${promptClip}` : timingLabel;
+    return {
+      verb: "Scheduled",
+      target,
+      extBadge: null,
+      fullTitle: prompt || step.tool_params_json || toolRaw,
+      lineRange: null,
+      openPath: null,
+    };
+  }
+
+  if (toolLower === "manage_task") {
+    const action = pickStr(parsed, ["Action", "action"]);
+    const taskId = pickStr(parsed, ["TaskId", "task_id"]);
+    return {
+      verb: action ? `Task ${action}` : "Task",
+      target: taskId || toolRaw,
+      extBadge: null,
+      fullTitle: step.tool_params_json || toolRaw,
+      lineRange: null,
+      openPath: null,
+    };
+  }
+
   if (toolLower === "invoke_subagent" || toolLower === "manage_subagents") {
     const role = pickStr(parsed, ["Role", "role", "TypeName", "Action"]) || toolRaw;
     return {
@@ -301,6 +465,7 @@ export function summarizeActivityGroup(steps: StepRecord[]): string {
   let hasCmd = false;
   let hasEdit = false;
   let hasSubagent = false;
+  let hasTimer = false;
   let hasActive = false;
 
   for (const s of steps) {
@@ -341,6 +506,8 @@ export function summarizeActivityGroup(steps: StepRecord[]): string {
       hasEdit = true;
     } else if (name === "invoke_subagent" || name === "manage_subagents") {
       hasSubagent = true;
+    } else if (name === "schedule" || name === "manage_task") {
+      hasTimer = true;
     } else {
       hasExplore = true;
     }
@@ -355,6 +522,7 @@ export function summarizeActivityGroup(steps: StepRecord[]): string {
   }
   if (hasCmd) parts.push(parts.length > 0 ? "ran commands" : "Ran commands");
   if (hasSubagent) parts.push(parts.length > 0 ? "ran subagents" : "Ran subagents");
+  if (hasTimer) parts.push(parts.length > 0 ? "scheduled timers" : "Scheduled timers");
 
   if (parts.length > 0) {
     return parts.join(", ");
@@ -388,12 +556,38 @@ export function formatThinkingRowLabel(step: StepRecord): string {
   return step.status === "active" ? "Thinking..." : `Thought${dur}`;
 }
 
+export function formatStepElapsedText(
+  step: StepRecord,
+  startedAtMs?: number | null,
+  nowMs = Date.now(),
+): string {
+  if (step.status === "active") {
+    if (startedAtMs != null && startedAtMs > 0) {
+      return formatElapsedDuration(Math.max(0, nowMs - startedAtMs));
+    }
+    if (step.duration_seconds != null) {
+      return formatElapsedDuration(
+        Math.max(0, Math.round(step.duration_seconds * 1000)),
+      );
+    }
+    return "0s";
+  }
+  if (step.duration_seconds != null) {
+    return step.duration_seconds >= 1
+      ? formatElapsedDuration(Math.round(step.duration_seconds * 1000))
+      : `${step.duration_seconds.toFixed(1)}s`;
+  }
+  return "";
+}
+
 function renderActivityStepRow(
   turnId: string,
   step: StepRecord,
   verboseSteps = false,
+  stepStartedAtMap: Record<string, number> = {},
 ): string {
   const domKey = escapeHtml(stepDomKey(turnId, step.step_index, step.kind));
+  const rawDomKey = stepDomKey(turnId, step.step_index, step.kind);
   const isActive = step.status === "active";
   const isErr = step.status === "error" || step.kind === "permission-denied";
   const stateIcon = isActive
@@ -419,6 +613,12 @@ function renderActivityStepRow(
   }
 
   const info = formatToolActivity(step);
+  const startedAt = stepStartedAtMap[rawDomKey] ?? null;
+  const elapsedText = formatStepElapsedText(step, startedAt);
+  const elapsedBadgeHtml =
+    elapsedText || isActive
+      ? `<span class="rg-step-elapsed${isActive ? " is-live" : ""}" data-step-elapsed-key="${domKey}"${startedAt ? ` data-step-started-at="${startedAt}"` : ""}>${escapeHtml(elapsedText || "0s")}</span>`
+      : "";
 
   return `
     <details class="rg-step-row${isErr ? " is-error" : ""}"${step.kind === "permission-denied" || verboseSteps ? " open" : ""}>
@@ -428,11 +628,12 @@ function renderActivityStepRow(
           <span class="rg-step-label-text" data-step-label-key="${domKey}">${formatToolRowLabelHtml(step)}</span>
         </span>
         <span class="rg-step-row-right">
+          ${elapsedBadgeHtml}
           <button type="button" class="rg-mini-btn rg-step-inspect-btn" data-action="inspect-step-task" data-task-id="live:${domKey}" title="Inspect output in Right Side Panel">Output</button>
           <span class="rg-step-row-chevron">${ICONS.chevronRight}</span>
         </span>
       </summary>
-      <div class="rg-step-body" data-step-key="${domKey}">${escapeHtml(formatToolStepBody(step))}</div>
+      <div class="rg-step-body is-structured" data-step-key="${domKey}">${renderToolStepBodyHtml(step)}</div>
     </details>
   `;
 }
@@ -723,7 +924,7 @@ export function renderTurn(
           </summary>
           <div class="rg-activity-body">
             <div class="rg-activity-rows">
-              ${block.steps.map((s) => renderActivityStepRow(turn.turn_id, s, verbose)).join("")}
+              ${block.steps.map((s) => renderActivityStepRow(turn.turn_id, s, verbose, state.stepStartedAtByKey)).join("")}
             </div>
           </div>
         </details>
@@ -878,6 +1079,55 @@ export interface AuthBannerUiState {
   hasQueuedSend?: boolean;
 }
 
+export function renderBgActivityBarHtml(state: AppState, convId: string): string {
+  const bg = state.bgActivityByConv[convId];
+  if (!bg || !bg.holding) {
+    return "";
+  }
+  const now = Date.now();
+  const itemsHtml: string[] = [];
+  for (const timer of bg.timers) {
+    const countdown = timer.cron_expression
+      ? `Cron: ${timer.cron_expression}`
+      : formatBgTimerCountdown(timer.fire_at_ms, now);
+    itemsHtml.push(`
+      <div class="rg-bg-item" data-bg-timer-id="${escapeHtml(timer.id)}">
+        <span class="rg-bg-badge">TIMER</span>
+        <span class="rg-bg-item-label">${escapeHtml(timer.label)}</span>
+        <span class="rg-bg-countdown" data-bg-fire-at="${timer.fire_at_ms != null ? timer.fire_at_ms : ""}">${escapeHtml(countdown)}</span>
+      </div>
+    `);
+  }
+  for (const task of bg.tasks) {
+    const elapsed = formatElapsedDuration(Math.max(0, now - task.started_at_ms));
+    itemsHtml.push(`
+      <div class="rg-bg-item" data-bg-task-id="${escapeHtml(task.task_id)}">
+        <span class="rg-bg-badge">TASK</span>
+        <span class="rg-bg-item-label">${escapeHtml(task.label)}</span>
+        <span class="rg-bg-task-elapsed" data-bg-started-at="${task.started_at_ms}">${escapeHtml(elapsed)} running</span>
+      </div>
+    `);
+  }
+  if (itemsHtml.length === 0) {
+    itemsHtml.push(`
+      <div class="rg-bg-item">
+        <span class="rg-bg-badge">WAIT</span>
+        <span class="rg-bg-item-label">Waiting for scheduled timer / background task...</span>
+      </div>
+    `);
+  }
+  return `
+    <div class="rg-bg-activity-bar" id="live-bg-activity-bar" data-conv-id="${escapeHtml(convId)}">
+      <div class="rg-bg-activity-head">
+        <span class="rg-spinner" aria-hidden="true"></span>
+        <span class="rg-bg-activity-title">Background timer / task active</span>
+        <button type="button" class="rg-mini-btn rg-stall-stop-btn" data-action="stop-bg-conv" data-conv-id="${escapeHtml(convId)}" title="Stop background timers and tasks">Stop</button>
+      </div>
+      <div class="rg-bg-activity-list">${itemsHtml.join("")}</div>
+    </div>
+  `;
+}
+
 export function renderChatAreaHtml(
   state: AppState,
   authUi?: AuthBannerUiState,
@@ -1027,12 +1277,22 @@ export function renderChatAreaHtml(
       </div>
     `;
 
+  const convMetaActive = activeConv;
+  const isActiveTurnRunning = Boolean(
+    activeConv && (state.inFlightByConv[activeConv.local_id] || convMetaActive?.is_running),
+  );
+  const bgActivityHtml =
+    activeConv && !isActiveTurnRunning
+      ? renderBgActivityBarHtml(state, activeConv.local_id)
+      : "";
+
   const overview = activeConv
     ? state.overviewByConv[activeConv.local_id]
     : undefined;
-  const hasRunningTask = extractConversationTasks(transcript, overview).some(
-    (t) => t.status === "active",
-  );
+  const hasRunningTask =
+    extractConversationTasks(transcript, overview).some(
+      (t) => t.status === "active",
+    ) || Boolean(activeConv && state.bgActivityByConv[activeConv.local_id]?.holding);
 
   return `
     <div class="rg-canvas-header">
@@ -1066,6 +1326,7 @@ export function renderChatAreaHtml(
       <div class="rg-chat-scroll" id="chat-scroll-container">
         <div class="rg-chat-column">
           ${bodyHtml}
+          ${bgActivityHtml}
         </div>
       </div>
       <div id="overview-panel-slot">${renderFloatingOverviewHtml(state)}</div>

@@ -39,12 +39,13 @@ import type {
 import {
   type AuthBannerUiState,
   describeLiveTurnProgress,
+  formatBgTimerCountdown,
   formatElapsedDuration,
   formatThinkingRowLabel,
   formatToolActivity,
   formatToolRowLabelHtml,
-  formatToolStepBody,
   renderChatAreaHtml,
+  renderToolStepBodyHtml,
   renderTurn,
   stepDomKey,
 } from "./ui/chat";
@@ -615,6 +616,28 @@ export async function mountApp(
     );
   }
 
+  function isConvBusy(cid: string): boolean {
+    return Boolean(
+      state.inFlightByConv[cid] || state.bgActivityByConv[cid]?.holding,
+    );
+  }
+
+  function hasActiveToolOrBgWait(cid: string): boolean {
+    if (state.bgActivityByConv[cid]?.holding) {
+      return true;
+    }
+    const tr = state.transcripts[cid];
+    const lastTurn = tr?.turns[tr.turns.length - 1];
+    if (!lastTurn) {
+      return false;
+    }
+    return lastTurn.steps.some(
+      (s) =>
+        s.status === "active" &&
+        (s.kind === "tool" || s.kind === "permission-denied"),
+    );
+  }
+
   function reconcileExternalRunningState(
     prevConvs: ConversationMeta[],
     nextConvs: ConversationMeta[],
@@ -697,7 +720,8 @@ export async function mountApp(
   function syncLiveElapsedTimer(): void {
     const anyInFlight =
       Object.values(state.inFlightByConv).some(Boolean) ||
-      state.conversations.some((c) => Boolean(c.is_running));
+      state.conversations.some((c) => Boolean(c.is_running)) ||
+      Object.values(state.bgActivityByConv).some((bg) => Boolean(bg?.holding));
     if (!anyInFlight) {
       if (liveElapsedTimerId !== null) {
         clearInterval(liveElapsedTimerId);
@@ -718,6 +742,15 @@ export async function mountApp(
         if (!isConvRunning(c.local_id)) {
           continue;
         }
+        if (hasActiveToolOrBgWait(c.local_id)) {
+          if (state.stalledByConv[c.local_id]?.isStalled) {
+            const { [c.local_id]: _cleared, ...restStalled } =
+              state.stalledByConv;
+            state = { ...state, stalledByConv: restStalled };
+            stallChanged = true;
+          }
+          continue;
+        }
         const lastEvAt =
           state.lastEventAtByConv[c.local_id] ??
           state.turnStartedAtByConv[c.local_id] ??
@@ -736,29 +769,68 @@ export async function mountApp(
       }
       if (stallChanged) {
         refreshSidebarOnly();
-        if (state.activeConversationId && state.stalledByConv[state.activeConversationId]?.isStalled) {
+        if (state.activeConversationId) {
           refreshChatAreaOnly();
         }
       }
 
       const cid = state.activeConversationId;
-      if (!cid || !isConvRunning(cid)) {
+      if (!cid) {
         return;
       }
-      const startedAt = state.turnStartedAtByConv[cid];
-      if (!startedAt) {
-        return;
+      if (isConvRunning(cid)) {
+        const startedAt = state.turnStartedAtByConv[cid];
+        if (startedAt) {
+          const text = formatElapsedDuration(now - startedAt);
+          const pillElapsed = root.querySelector<HTMLElement>("#live-turn-elapsed");
+          if (pillElapsed && pillElapsed.textContent !== text) {
+            pillElapsed.textContent = text;
+          }
+          const groupElapsed = root.querySelector<HTMLElement>(
+            "#live-turn-group-elapsed",
+          );
+          if (groupElapsed && groupElapsed.textContent !== text) {
+            groupElapsed.textContent = text;
+          }
+        }
+        root
+          .querySelectorAll<HTMLElement>(
+            "[data-step-elapsed-key][data-step-started-at]",
+          )
+          .forEach((el) => {
+            const stMs = Number(el.getAttribute("data-step-started-at"));
+            if (Number.isFinite(stMs) && stMs > 0) {
+              const stepText = formatElapsedDuration(Math.max(0, now - stMs));
+              if (el.textContent !== stepText) {
+                el.textContent = stepText;
+              }
+            }
+          });
       }
-      const text = formatElapsedDuration(now - startedAt);
-      const pillElapsed = root.querySelector<HTMLElement>("#live-turn-elapsed");
-      if (pillElapsed && pillElapsed.textContent !== text) {
-        pillElapsed.textContent = text;
-      }
-      const groupElapsed = root.querySelector<HTMLElement>(
-        "#live-turn-group-elapsed",
-      );
-      if (groupElapsed && groupElapsed.textContent !== text) {
-        groupElapsed.textContent = text;
+
+      if (state.bgActivityByConv[cid]?.holding) {
+        root
+          .querySelectorAll<HTMLElement>("[data-bg-fire-at]")
+          .forEach((el) => {
+            const raw = el.getAttribute("data-bg-fire-at");
+            if (!raw) return;
+            const fireAt = Number(raw);
+            if (!Number.isFinite(fireAt)) return;
+            const label = formatBgTimerCountdown(fireAt, now);
+            if (el.textContent !== label) {
+              el.textContent = label;
+            }
+          });
+        root
+          .querySelectorAll<HTMLElement>("[data-bg-started-at]")
+          .forEach((el) => {
+            const st = Number(el.getAttribute("data-bg-started-at"));
+            if (!Number.isFinite(st)) return;
+            const label = `${formatElapsedDuration(Math.max(0, now - st))} running`;
+            if (el.textContent !== label) {
+              el.textContent = label;
+            }
+          });
       }
     }, 1000);
   }
@@ -1585,7 +1657,11 @@ export async function mountApp(
     }
   }
 
-  function markConvIdle(convId: string, clearStopped = true): void {
+  function markConvIdle(
+    convId: string,
+    clearStopped = true,
+    clearBg = false,
+  ): void {
     if (clearStopped) {
       delete stoppedByUser[convId];
     }
@@ -1593,12 +1669,18 @@ export async function mountApp(
       state.turnStartedAtByConv;
     const { [convId]: _droppedEv, ...restLastEv } = state.lastEventAtByConv;
     const { [convId]: _droppedStall, ...restStall } = state.stalledByConv;
+    let nextBg = state.bgActivityByConv;
+    if (clearBg && state.bgActivityByConv[convId]) {
+      const { [convId]: _droppedBg, ...restBg } = state.bgActivityByConv;
+      nextBg = restBg;
+    }
     state = {
       ...state,
       conversations: state.conversations.map((c) =>
         c.local_id === convId && c.is_running ? { ...c, is_running: false } : c,
       ),
       inFlightByConv: { ...state.inFlightByConv, [convId]: false },
+      bgActivityByConv: nextBg,
       turnStartedAtByConv: restStartedAt,
       lastEventAtByConv: restLastEv,
       stalledByConv: restStall,
@@ -1808,7 +1890,7 @@ export async function mountApp(
   async function handleSendOrStop(): Promise<void> {
     const currentDraft = syncLiveDraftFromDom();
     let convId = state.activeConversationId;
-    const isBusy = convId ? Boolean(state.inFlightByConv[convId]) : false;
+    const isBusy = convId ? isConvBusy(convId) : false;
 
     if (isBusy && currentDraft.trim().length === 0 && convId) {
       stoppedByUser[convId] = true;
@@ -1816,7 +1898,7 @@ export async function mountApp(
         await client.stopChatGeneration(convId);
       } finally {
         if (!disposed) {
-          markConvIdle(convId, false);
+          markConvIdle(convId, false, true);
           syncLiveElapsedTimer();
           renderFullShell(true);
         }
@@ -2025,17 +2107,52 @@ export async function mountApp(
       return;
     }
 
+    if (ev.type === "background_activity") {
+      const hasAny =
+        ev.holding || ev.timers.length > 0 || ev.tasks.length > 0;
+      let nextBg = state.bgActivityByConv;
+      if (!hasAny) {
+        const { [convId]: _droppedBg, ...restBg } = state.bgActivityByConv;
+        nextBg = restBg;
+      } else {
+        nextBg = {
+          ...state.bgActivityByConv,
+          [convId]: {
+            timers: ev.timers,
+            tasks: ev.tasks,
+            holding: ev.holding,
+          },
+        };
+      }
+      const { [convId]: _clearedStallBg, ...restStallBg } =
+        state.stalledByConv;
+      state = {
+        ...state,
+        bgActivityByConv: nextBg,
+        stalledByConv: ev.holding ? restStallBg : state.stalledByConv,
+      };
+      syncLiveElapsedTimer();
+      refreshSidebarOnly();
+      if (convId === state.activeConversationId) {
+        refreshChatAreaOnly();
+        refreshComposerMenusOnly();
+      }
+      return;
+    }
+
     if (ev.type === "turn_heartbeat") {
       if (!isConvRunning(convId)) {
         return;
       }
+      const effectiveStalled =
+        ev.is_stalled && !hasActiveToolOrBgWait(convId);
       state = {
         ...state,
         stalledByConv: {
           ...state.stalledByConv,
           [convId]: {
             idleSeconds: ev.idle_seconds,
-            isStalled: ev.is_stalled,
+            isStalled: effectiveStalled,
           },
         },
       };
@@ -2055,16 +2172,44 @@ export async function mountApp(
           ? root.querySelector<HTMLElement>(`[data-step-key="${domKey}"]`)
           : null;
 
+      let nextStepStarted = state.stepStartedAtByKey;
+      let normalizedStep = ev.step;
+      if (
+        (ev.step.kind === "tool" || ev.step.kind === "permission-denied") &&
+        ev.step.status === "active"
+      ) {
+        if (!nextStepStarted[domKey]) {
+          nextStepStarted = { ...nextStepStarted, [domKey]: Date.now() };
+        }
+      } else if (
+        (ev.step.kind === "tool" || ev.step.kind === "permission-denied") &&
+        ev.step.status !== "active" &&
+        ev.step.duration_seconds == null &&
+        nextStepStarted[domKey]
+      ) {
+        normalizedStep = {
+          ...ev.step,
+          duration_seconds: Math.max(
+            0.1,
+            (Date.now() - nextStepStarted[domKey]) / 1000,
+          ),
+        };
+      }
+
+      const normalizedEv =
+        normalizedStep === ev.step ? ev : { ...ev, step: normalizedStep };
+
       state = {
         ...state,
         lastEventAtByConv: {
           ...state.lastEventAtByConv,
           [convId]: Date.now(),
         },
+        stepStartedAtByKey: nextStepStarted,
         stalledByConv: restStalled,
         transcripts: {
           ...state.transcripts,
-          [convId]: applyStreamEventToTranscript(current, ev),
+          [convId]: applyStreamEventToTranscript(current, normalizedEv),
         },
       };
 
@@ -2083,15 +2228,15 @@ export async function mountApp(
       }
 
       if (
-        ev.step.tool_name === "update_steps" ||
-        ev.step.tool_name === "update_focus"
+        normalizedStep.tool_name === "update_steps" ||
+        normalizedStep.tool_name === "update_focus"
       ) {
         refreshTurnInChatDom(convId, ev.turn_id);
         return;
       }
 
-      if (existingNode && ev.step.kind === "agent-response") {
-        const targetText = ev.step.text;
+      if (existingNode && normalizedStep.kind === "agent-response") {
+        const targetText = normalizedStep.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
           const scroller = root.querySelector<HTMLElement>(
             "#chat-scroll-container",
@@ -2107,15 +2252,15 @@ export async function mountApp(
             pinScrollerToBottom(scroller, false);
           }
         });
-      } else if (existingNode && ev.step.kind === "thinking") {
-        updateStepStatusBadgeDom(domKey, ev.step.status);
+      } else if (existingNode && normalizedStep.kind === "thinking") {
+        updateStepStatusBadgeDom(domKey, normalizedStep.status);
         const labelEl = root.querySelector<HTMLElement>(
           `[data-step-label-key="${domKey}"]`,
         );
         if (labelEl) {
-          labelEl.textContent = formatThinkingRowLabel(ev.step);
+          labelEl.textContent = formatThinkingRowLabel(normalizedStep);
         }
-        const targetText = ev.step.text;
+        const targetText = normalizedStep.text;
         batcher.enqueue(domKey, targetText, (latestText) => {
           const scroller = root.querySelector<HTMLElement>(
             "#chat-scroll-container",
@@ -2133,34 +2278,67 @@ export async function mountApp(
         });
       } else if (
         existingNode &&
-        (ev.step.kind === "tool" || ev.step.kind === "permission-denied")
+        (normalizedStep.kind === "tool" ||
+          normalizedStep.kind === "permission-denied")
       ) {
-        updateStepStatusBadgeDom(domKey, ev.step.status);
+        updateStepStatusBadgeDom(domKey, normalizedStep.status);
         const labelEl = root.querySelector<HTMLElement>(
           `[data-step-label-key="${domKey}"]`,
         );
         if (labelEl) {
-          labelEl.innerHTML = formatToolRowLabelHtml(ev.step);
+          labelEl.innerHTML = formatToolRowLabelHtml(normalizedStep);
           const summaryEl = labelEl.closest("summary");
           if (summaryEl) {
             summaryEl.setAttribute(
               "title",
-              formatToolActivity(ev.step).fullTitle,
+              formatToolActivity(normalizedStep).fullTitle,
             );
           }
         }
-        const targetText = formatToolStepBody(ev.step);
-        const liveOutputText =
-          [
-            ev.step.tool_output || "",
-            ev.step.error_message ? `Error: ${ev.step.error_message}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n\n") ||
-          (ev.step.status === "active"
-            ? "Command is running..."
-            : "(No command stdout/stderr recorded)");
-        batcher.enqueue(domKey, targetText, (latestText) => {
+        const elapsedEl = root.querySelector<HTMLElement>(
+          `[data-step-elapsed-key="${domKey}"]`,
+        );
+        if (elapsedEl) {
+          if (normalizedStep.status === "active") {
+            elapsedEl.classList.add("is-live");
+            if (nextStepStarted[domKey]) {
+              elapsedEl.setAttribute(
+                "data-step-started-at",
+                String(nextStepStarted[domKey]),
+              );
+            }
+          } else {
+            elapsedEl.classList.remove("is-live");
+            elapsedEl.removeAttribute("data-step-started-at");
+            if (normalizedStep.duration_seconds != null) {
+              elapsedEl.textContent =
+                normalizedStep.duration_seconds >= 1
+                  ? formatElapsedDuration(
+                      Math.round(normalizedStep.duration_seconds * 1000),
+                    )
+                  : `${normalizedStep.duration_seconds.toFixed(1)}s`;
+            }
+          }
+        }
+        const targetHtml = renderToolStepBodyHtml(normalizedStep);
+        const hasOut = Boolean(
+          (normalizedStep.tool_output &&
+            normalizedStep.tool_output.trim().length > 0) ||
+            normalizedStep.error_message,
+        );
+        const liveOutputText = hasOut
+          ? [
+              normalizedStep.tool_output || "",
+              normalizedStep.error_message
+                ? `Error: ${normalizedStep.error_message}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : normalizedStep.status === "active"
+            ? "Running — waiting for output..."
+            : "Empty log (no output)";
+        batcher.enqueue(domKey, targetHtml, (latestHtml) => {
           const scroller = root.querySelector<HTMLElement>(
             "#chat-scroll-container",
           );
@@ -2169,7 +2347,7 @@ export async function mountApp(
             `[data-step-key="${domKey}"]`,
           );
           if (liveNode) {
-            liveNode.textContent = latestText;
+            liveNode.innerHTML = latestHtml;
           }
           if (shouldFollow && scroller) {
             pinScrollerToBottom(scroller, false);
@@ -2178,6 +2356,7 @@ export async function mountApp(
             `#right-panel-task-output[data-active-task-step-key="${domKey}"]`,
           );
           if (rightTerm) {
+            rightTerm.classList.toggle("is-empty", !hasOut);
             rightTerm.textContent = liveOutputText;
           }
         });
@@ -2189,7 +2368,8 @@ export async function mountApp(
         if (
           state.diffDrawerOpen &&
           state.rightPanelTab === "tasks" &&
-          (ev.step.kind === "tool" || ev.step.kind === "permission-denied")
+          (normalizedStep.kind === "tool" ||
+            normalizedStep.kind === "permission-denied")
         ) {
           refreshRightPanelOnly();
         }
@@ -3662,7 +3842,8 @@ export async function mountApp(
           }
           break;
         }
-        case "stop-stalled-conv": {
+        case "stop-stalled-conv":
+        case "stop-bg-conv": {
           const cid = target.getAttribute("data-conv-id") || state.activeConversationId;
           if (cid) {
             stoppedByUser[cid] = true;
@@ -3670,7 +3851,7 @@ export async function mountApp(
               await client.stopChatGeneration(cid);
             } finally {
               if (!disposed) {
-                markConvIdle(cid, false);
+                markConvIdle(cid, false, true);
                 syncLiveElapsedTimer();
                 renderFullShell(true);
               }
@@ -4951,7 +5132,7 @@ export async function mountApp(
         "[data-action='send-or-stop']",
       );
       const isBusy = state.activeConversationId
-        ? Boolean(state.inFlightByConv[state.activeConversationId])
+        ? isConvBusy(state.activeConversationId)
         : false;
       if (sendBtn) {
         const showStop = isBusy && nextDraft.trim().length === 0;
@@ -5378,14 +5559,14 @@ export async function mountApp(
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         const cid = state.activeConversationId;
-        if (cid && state.inFlightByConv[cid]) {
+        if (cid && isConvBusy(cid)) {
           e.preventDefault();
           stoppedByUser[cid] = true;
           try {
             await client.stopChatGeneration(cid);
           } finally {
             if (!disposed) {
-              markConvIdle(cid, false);
+              markConvIdle(cid, false, true);
               syncLiveElapsedTimer();
               renderFullShell(true);
             }

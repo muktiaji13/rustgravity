@@ -2,6 +2,7 @@ import type {
   AgyHealth,
   AntigravityUpdateStatus,
   AppSettings,
+  BackgroundActivityState,
   ComposerImageAttachment,
   ConversationMeta,
   ConversationOverview,
@@ -67,6 +68,8 @@ export interface AppState {
   loadingTranscriptId: string | null;
   gitDiff: GitDiffSummary | null;
   inFlightByConv: Record<string, boolean>;
+  bgActivityByConv: Record<string, BackgroundActivityState>;
+  stepStartedAtByKey: Record<string, number>;
   unreadByConv: Record<string, boolean>;
   turnStartedAtByConv: Record<string, number>;
   lastEventAtByConv: Record<string, number>;
@@ -167,6 +170,8 @@ export function createInitialState(): AppState {
     loadingTranscriptId: null,
     gitDiff: null,
     inFlightByConv: {},
+    bgActivityByConv: {},
+    stepStartedAtByKey: {},
     unreadByConv: {},
     turnStartedAtByConv: {},
     lastEventAtByConv: {},

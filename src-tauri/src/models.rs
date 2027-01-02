@@ -223,6 +223,25 @@ pub struct TurnRecord {
 pub struct Transcript {
     pub local_id: String,
     pub turns: Vec<TurnRecord>,
+    #[serde(default)]
+    pub has_more_older: bool,
+    #[serde(default)]
+    pub total_turns: usize,
+    #[serde(default)]
+    pub oldest_loaded_index: usize,
+}
+
+impl Transcript {
+    pub fn from_turns(local_id: impl Into<String>, turns: Vec<TurnRecord>) -> Self {
+        let total = turns.len();
+        Self {
+            local_id: local_id.into(),
+            turns,
+            has_more_older: false,
+            total_turns: total,
+            oldest_loaded_index: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

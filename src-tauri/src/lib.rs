@@ -195,6 +195,7 @@ pub fn run() {
             commands::update_conversation_config,
             commands::delete_conversation_cmd,
             commands::get_conversation_transcript,
+            commands::get_conversation_transcript_page,
             commands::undo_conversation_turn_cmd,
             commands::sync_ide_conversation_snapshot_cmd,
             commands::prewarm_session_cmd,

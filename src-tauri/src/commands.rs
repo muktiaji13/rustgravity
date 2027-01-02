@@ -8,10 +8,11 @@ use crate::agy_cli::{
 };
 use crate::antigravity_sync::{
     compute_local_token_analytics, create_user_skill, discover_gemini_dirs,
-    import_user_skill_from_path, inspect_conversation_overview, load_brain_transcript_from_dirs,
+    import_user_skill_from_path, inspect_conversation_overview, load_brain_transcript_with_mode,
     poll_ide_live_state, read_brain_item_preview, read_skill_markdown_preview_with_project,
     remove_user_skill, rollback_cli_conversation_to_turn, scan_customizations_with_project,
-    summarize_local_token_usage, sync_ide_snapshot_to_cli, sync_local_antigravity_state,
+    slice_transcript_page, summarize_local_token_usage, sync_ide_snapshot_to_cli,
+    sync_local_antigravity_state,
 };
 use crate::media_viewer::{
     open_local_path_viewer_scoped, save_composer_image_attachment, MediaRegistry,
@@ -276,13 +277,16 @@ fn should_prefer_local_turn(
     local.steps.len() > imported.steps.len() && local_resp_len >= imported_resp_len
 }
 
-async fn assemble_conversation_transcript(
-    ctx: &AppContext,
-    local_id: &str,
-) -> Result<Transcript, String> {
-    let mut local_transcript = ctx.storage.load_transcript(local_id)?;
-    let active_snap = ctx.sessions.active_turn_snapshot(local_id).await;
-    let active_turn_id = active_snap.as_ref().map(|(tid, _)| tid.clone());
+fn merge_and_page_turns(
+    mut local_transcript: Transcript,
+    active_snap: Option<&(String, Vec<crate::models::StepRecord>)>,
+    imported: Option<(Transcript, bool)>,
+    limit: Option<usize>,
+    before_turn_id: Option<&str>,
+    before_created_at_ms: Option<u64>,
+) -> Transcript {
+    let local_id = local_transcript.local_id.clone();
+    let active_turn_id = active_snap.map(|(tid, _)| tid.as_str());
     if let Some((ref tid, ref active_steps)) = active_snap {
         if !active_steps.is_empty() {
             if let Some(lt) = local_transcript.turns.iter_mut().find(|t| &t.turn_id == tid) {
@@ -292,50 +296,128 @@ async fn assemble_conversation_transcript(
             }
         }
     }
+
+    if let Some((mut imp, has_older_beyond)) = imported {
+        let imported_max_ts = imp
+            .turns
+            .iter()
+            .map(|t| t.created_at_ms)
+            .max()
+            .unwrap_or(0);
+        for lt in local_transcript.turns.drain(..) {
+            let is_active = active_turn_id == Some(lt.turn_id.as_str());
+            if lt.steps.is_empty() && !is_active {
+                continue;
+            }
+            let lt_prompt = lt.user_text.trim();
+            if let Some(existing) = imp.turns.iter_mut().find(|bt| {
+                bt.user_text.trim() == lt_prompt
+                    && bt.created_at_ms.abs_diff(lt.created_at_ms) <= 90_000
+            }) {
+                if should_prefer_local_turn(&lt, existing, is_active) {
+                    existing.turn_id = lt.turn_id;
+                    existing.steps = lt.steps;
+                    existing.usage = lt.usage;
+                    existing.denied_actions = lt.denied_actions;
+                }
+            } else if is_active || lt.created_at_ms > imported_max_ts.saturating_add(1500) {
+                imp.turns.push(lt);
+            }
+        }
+        return slice_transcript_page(
+            &local_id,
+            imp.turns,
+            has_older_beyond,
+            limit,
+            before_turn_id,
+            before_created_at_ms,
+        );
+    }
+
+    slice_transcript_page(
+        &local_id,
+        local_transcript.turns,
+        false,
+        limit,
+        before_turn_id,
+        before_created_at_ms,
+    )
+}
+
+async fn assemble_conversation_transcript_page(
+    ctx: &AppContext,
+    local_id: &str,
+    limit: Option<usize>,
+    before_turn_id: Option<&str>,
+    before_created_at_ms: Option<u64>,
+) -> Result<Transcript, String> {
+    let local_transcript = ctx.storage.load_transcript(local_id)?;
+    let active_snap = ctx.sessions.active_turn_snapshot(local_id).await;
     if let Ok(Some(meta)) = ctx.storage.get_conversation(local_id) {
         if let Some(agy_id) = meta.agy_conversation_id {
-            let local_id_owned = local_id.to_string();
-            if let Ok(Some(mut imported)) = tokio::task::spawn_blocking(move || {
+            let need_full = before_turn_id.is_some() || limit.is_none();
+            let lid_owned = local_id.to_string();
+            let aid_owned = agy_id.clone();
+            let imported = tokio::task::spawn_blocking(move || {
                 let gemini_dirs = discover_gemini_dirs();
-                load_brain_transcript_from_dirs(&gemini_dirs, &local_id_owned, &agy_id)
+                load_brain_transcript_with_mode(&gemini_dirs, &lid_owned, &aid_owned, need_full)
             })
             .await
-            {
-                let imported_max_ts = imported
-                    .turns
-                    .iter()
-                    .map(|t| t.created_at_ms)
-                    .max()
-                    .unwrap_or(0);
-                for lt in local_transcript.turns.drain(..) {
-                    let is_active = active_turn_id.as_deref() == Some(lt.turn_id.as_str());
-                    if lt.steps.is_empty() && !is_active {
-                        continue;
-                    }
-                    let lt_prompt = lt.user_text.trim();
-                    if let Some(existing) = imported.turns.iter_mut().find(|bt| {
-                        bt.user_text.trim() == lt_prompt
-                            && bt.created_at_ms.abs_diff(lt.created_at_ms) <= 90_000
-                    }) {
-                        if should_prefer_local_turn(&lt, existing, is_active) {
-                            existing.turn_id = lt.turn_id;
-                            existing.steps = lt.steps;
-                            existing.usage = lt.usage;
-                            existing.denied_actions = lt.denied_actions;
-                        }
-                    } else if is_active || lt.created_at_ms > imported_max_ts.saturating_add(1500) {
-                        imported.turns.push(lt);
+            .ok()
+            .flatten();
+
+            if let Some((imp_tr, has_older_beyond)) = imported {
+                let first_pass = merge_and_page_turns(
+                    local_transcript.clone(),
+                    active_snap.as_ref(),
+                    Some((imp_tr, has_older_beyond)),
+                    limit,
+                    before_turn_id,
+                    before_created_at_ms,
+                );
+                if !need_full
+                    && has_older_beyond
+                    && limit.is_some_and(|n| first_pass.turns.len() < n)
+                {
+                    let lid2 = local_id.to_string();
+                    let aid2 = agy_id;
+                    let full_imported = tokio::task::spawn_blocking(move || {
+                        let gemini_dirs = discover_gemini_dirs();
+                        load_brain_transcript_with_mode(&gemini_dirs, &lid2, &aid2, true)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if full_imported.is_some() {
+                        return Ok(merge_and_page_turns(
+                            local_transcript,
+                            active_snap.as_ref(),
+                            full_imported,
+                            limit,
+                            before_turn_id,
+                            before_created_at_ms,
+                        ));
                     }
                 }
-                if imported.turns.len() > 60 {
-                    let drain_count = imported.turns.len() - 60;
-                    imported.turns.drain(0..drain_count);
-                }
-                return Ok(imported);
+                return Ok(first_pass);
             }
         }
     }
-    Ok(local_transcript)
+    Ok(merge_and_page_turns(
+        local_transcript,
+        active_snap.as_ref(),
+        None,
+        limit,
+        before_turn_id,
+        before_created_at_ms,
+    ))
+}
+
+async fn assemble_conversation_transcript(
+    ctx: &AppContext,
+    local_id: &str,
+) -> Result<Transcript, String> {
+    assemble_conversation_transcript_page(ctx, local_id, None, None, None).await
 }
 
 #[tauri::command]
@@ -344,6 +426,24 @@ pub async fn get_conversation_transcript(
     local_id: String,
 ) -> Result<Transcript, String> {
     assemble_conversation_transcript(&ctx, &local_id).await
+}
+
+#[tauri::command]
+pub async fn get_conversation_transcript_page(
+    ctx: State<'_, AppContext>,
+    local_id: String,
+    limit: Option<usize>,
+    before_turn_id: Option<String>,
+    before_created_at_ms: Option<u64>,
+) -> Result<Transcript, String> {
+    assemble_conversation_transcript_page(
+        &ctx,
+        &local_id,
+        limit.or(Some(25)),
+        before_turn_id.as_deref(),
+        before_created_at_ms,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -448,7 +548,9 @@ pub async fn poll_antigravity_live_cmd(
 
     let active_transcript = if let Some(ref lid) = active_local_id {
         if transcript_changed {
-            assemble_conversation_transcript(&ctx, lid).await.ok()
+            assemble_conversation_transcript_page(&ctx, lid, Some(25), None, None)
+                .await
+                .ok()
         } else {
             None
         }
@@ -489,10 +591,7 @@ pub async fn sync_ide_conversation_snapshot_cmd(
     .await
     .map_err(|e| format!("IDE snapshot sync task failed: {e}"))??;
 
-    let _ = ctx.storage.save_transcript(&Transcript {
-        local_id: local_id.clone(),
-        turns: Vec::new(),
-    });
+    let _ = ctx.storage.save_transcript(&Transcript::from_turns(local_id.clone(), Vec::new()));
     get_conversation_transcript(ctx, local_id).await
 }
 
@@ -1094,7 +1193,7 @@ fn resolve_project_root(storage: &Storage, project_id: Option<&str>) -> Result<P
 
 #[cfg(test)]
 mod tests {
-    use super::should_prefer_local_turn;
+    use super::{merge_and_page_turns, should_prefer_local_turn};
     use crate::models::{StepKind, StepRecord, StepStatus, TurnRecord};
 
     fn make_turn(resp_text: &str, tool_count: usize) -> TurnRecord {
@@ -1139,5 +1238,37 @@ mod tests {
         let trunc_import = make_turn("Full [APK](file\n<truncated 4083 bytes>\ncut", 5);
         assert!(should_prefer_local_turn(&full_local, &trunc_import, false));
         assert!(!should_prefer_local_turn(&trunc_import, &full_local, false));
+    }
+
+    #[test]
+    fn test_merge_and_page_turns_supports_over_60_local_and_imported_turns() {
+        let mut local_turns = Vec::new();
+        for i in 1..=80 {
+            let mut t = make_turn(&format!("resp {i}"), 1);
+            t.turn_id = format!("t-{i}");
+            t.user_text = format!("user {i}");
+            t.created_at_ms = (i as u64) * 10_000;
+            local_turns.push(t);
+        }
+        let local = crate::models::Transcript {
+            local_id: "c1".into(),
+            turns: local_turns,
+            has_more_older: false,
+            total_turns: 80,
+            oldest_loaded_index: 0,
+        };
+        let p0 = merge_and_page_turns(local.clone(), None, None, Some(25), None, None);
+        assert_eq!(p0.turns.len(), 25);
+        assert!(p0.has_more_older);
+        assert_eq!(p0.total_turns, 80);
+        assert_eq!(p0.oldest_loaded_index, 55);
+        assert_eq!(p0.turns[0].turn_id, "t-56");
+
+        let p1 = merge_and_page_turns(local, None, None, Some(25), Some("t-56"), Some(560_000));
+        assert_eq!(p1.turns.len(), 25);
+        assert!(p1.has_more_older);
+        assert_eq!(p1.oldest_loaded_index, 30);
+        assert_eq!(p1.turns[0].turn_id, "t-31");
+        assert_eq!(p1.turns.last().unwrap().turn_id, "t-55");
     }
 }

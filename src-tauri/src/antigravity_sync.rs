@@ -11,14 +11,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
 const FULL_TRANSCRIPT_SCAN_TAIL_BYTES: u64 = 24 * 1024 * 1024;
-const SNAPSHOT_TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+const SNAPSHOT_TRANSCRIPT_TAIL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BRAIN_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_SNAPSHOT_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
 const CUSTOMIZATIONS_CACHE_TTL: Duration = Duration::from_secs(15);
@@ -42,10 +42,18 @@ struct FileTokenRecord {
     entries: Vec<(u64, String, u64, u64, u64)>,
 }
 
-type TranscriptCacheEntry = ((u64, u64), (u64, u64), Option<Option<usize>>, Vec<TurnRecord>);
+#[derive(Clone)]
+struct CachedBrainTranscript {
+    compact_stamp: (u64, u64),
+    full_stamp: (u64, u64),
+    db_max_step: Option<Option<usize>>,
+    is_complete: bool,
+    has_older_before_tail: bool,
+    turns: Vec<TurnRecord>,
+}
 
-fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, TranscriptCacheEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, TranscriptCacheEntry>>> = OnceLock::new();
+fn transcript_cache() -> &'static Mutex<HashMap<PathBuf, CachedBrainTranscript>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedBrainTranscript>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -75,25 +83,6 @@ fn file_len_and_mtime_ms(meta: &fs::Metadata) -> (u64, u64) {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     (meta.len(), mtime_ms)
-}
-
-fn read_tail_window_string(path: &Path, len: u64) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let mut truncated = false;
-    if len > TAIL_WINDOW_BYTES {
-        file.seek(SeekFrom::End(-(TAIL_WINDOW_BYTES as i64))).ok()?;
-        truncated = true;
-    }
-    let cap = len.min(TAIL_WINDOW_BYTES) as usize;
-    let mut buf = Vec::with_capacity(cap);
-    file.read_to_end(&mut buf).ok()?;
-    let mut owned = String::from_utf8_lossy(&buf).into_owned();
-    if truncated {
-        if let Some(first_nl) = owned.find('\n') {
-            owned.drain(..first_nl + 1);
-        }
-    }
-    Some(owned)
 }
 
 pub fn discover_gemini_dirs() -> Vec<PathBuf> {
@@ -865,6 +854,7 @@ fn entry_has_truncated_payload(raw_line: &str, val: &Value) -> bool {
 fn collect_full_transcript_entries(
     full_path: &Path,
     wanted_steps: &HashSet<usize>,
+    scan_full_file: bool,
 ) -> HashMap<usize, Value> {
     let mut out = HashMap::new();
     if wanted_steps.is_empty() {
@@ -881,7 +871,7 @@ fn collect_full_transcript_entries(
     };
     let len = meta.len();
     let mut skip_partial_first = false;
-    if len > FULL_TRANSCRIPT_SCAN_TAIL_BYTES {
+    if !scan_full_file && len > FULL_TRANSCRIPT_SCAN_TAIL_BYTES {
         if file
             .seek(SeekFrom::End(-(FULL_TRANSCRIPT_SCAN_TAIL_BYTES as i64)))
             .is_err()
@@ -932,81 +922,74 @@ fn collect_full_transcript_entries(
     out
 }
 
-pub fn load_brain_transcript_from_dirs(
-    gemini_dirs: &[PathBuf],
+pub fn slice_transcript_page(
     local_id: &str,
-    agy_id: &str,
-) -> Option<Transcript> {
-    if !is_safe_segment(agy_id) {
-        return None;
+    turns: Vec<TurnRecord>,
+    has_older_beyond_loaded: bool,
+    limit: Option<usize>,
+    before_turn_id: Option<&str>,
+    before_created_at_ms: Option<u64>,
+) -> Transcript {
+    let total_turns = turns.len();
+    let end_idx = if let Some(bid) = before_turn_id {
+        turns
+            .iter()
+            .position(|t| t.turn_id == bid)
+            .or_else(|| {
+                before_created_at_ms.and_then(|ms| {
+                    turns
+                        .iter()
+                        .rposition(|t| t.created_at_ms < ms)
+                        .map(|pos| pos + 1)
+                })
+            })
+            .unwrap_or(0)
+    } else {
+        total_turns
+    };
+    let start_idx = match limit {
+        Some(n) if n > 0 => end_idx.saturating_sub(n),
+        _ => 0,
+    };
+    let page_turns = turns[start_idx..end_idx].to_vec();
+    Transcript {
+        local_id: local_id.to_string(),
+        turns: page_turns,
+        has_more_older: has_older_beyond_loaded || start_idx > 0,
+        total_turns,
+        oldest_loaded_index: start_idx,
     }
-    let mut best_choice: Option<(PathBuf, PathBuf, &str, u64, u64)> = None;
-    for dir in gemini_dirs {
-        for sub in ["antigravity", "antigravity-cli"] {
-            let candidate = dir
-                .join(sub)
-                .join("brain")
-                .join(agy_id)
-                .join(".system_generated")
-                .join("logs")
-                .join("transcript.jsonl");
-            if let Ok(meta) = fs::metadata(&candidate) {
-                if meta.is_file() && (meta.len() > 0 || sub == "antigravity-cli") {
-                    let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
-                    let take = best_choice
-                        .as_ref()
-                        .map(|(_, _, prev_sub, _, t)| {
-                            mtime_ms > *t || (mtime_ms == *t && sub == "antigravity-cli" && *prev_sub != "antigravity-cli")
-                        })
-                        .unwrap_or(true);
-                    if take {
-                        best_choice = Some((candidate, dir.clone(), sub, len, mtime_ms));
-                    }
-                }
-            }
-        }
+}
+
+fn collect_compact_entries_streaming(
+    path: &Path,
+    len: u64,
+    ensure_full_history: bool,
+) -> Option<(Vec<(Option<usize>, Value, bool)>, HashSet<usize>, bool)> {
+    let mut file = File::open(path).ok()?;
+    let mut truncated_before_tail = false;
+    if !ensure_full_history && len > TAIL_WINDOW_BYTES {
+        file.seek(SeekFrom::End(-(TAIL_WINDOW_BYTES as i64))).ok()?;
+        truncated_before_tail = true;
     }
-
-    let (path, best_dir, best_sub, len, mtime_ms) = best_choice?;
-    let full_path = path.with_file_name("transcript_full.jsonl");
-    let full_stamp = fs::metadata(&full_path)
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| file_len_and_mtime_ms(&m))
-        .unwrap_or((0, 0));
-    let db_path = best_dir
-        .join(best_sub)
-        .join("conversations")
-        .join(format!("{agy_id}.db"));
-    let db_max_step = read_db_max_step_idx(&db_path);
-
-    if let Ok(cache) = transcript_cache().lock() {
-        if let Some((c_compact, c_full, c_db_max, turns)) = cache.get(&path) {
-            if *c_compact == (len, mtime_ms) && *c_full == full_stamp && *c_db_max == db_max_step {
-                return Some(Transcript {
-                    local_id: local_id.to_string(),
-                    turns: turns.clone(),
-                });
-            }
-        }
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line_bytes = Vec::new();
+    if truncated_before_tail {
+        let _ = reader.read_until(b'\n', &mut line_bytes);
     }
-
-    if best_sub == "antigravity-cli" && (len == 0 || db_max_step == Some(None)) {
-        if let Ok(mut cache) = transcript_cache().lock() {
-            cache.insert(path, ((len, mtime_ms), full_stamp, db_max_step, Vec::new()));
-        }
-        return Some(Transcript {
-            local_id: local_id.to_string(),
-            turns: Vec::new(),
-        });
-    }
-
-    let content = read_tail_window_string(&path, len)?;
 
     let mut raw_entries: Vec<(Option<usize>, Value, bool)> = Vec::new();
     let mut wanted_full_steps: HashSet<usize> = HashSet::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
+    loop {
+        line_bytes.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut line_bytes) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let line_cow = String::from_utf8_lossy(&line_bytes);
+        let trimmed = line_cow.trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -1031,9 +1014,145 @@ pub fn load_brain_transcript_from_dirs(
         }
         raw_entries.push((step_idx, val, needs_hydration));
     }
+    Some((raw_entries, wanted_full_steps, truncated_before_tail))
+}
+
+pub fn load_brain_transcript_from_dirs(
+    gemini_dirs: &[PathBuf],
+    local_id: &str,
+    agy_id: &str,
+) -> Option<Transcript> {
+    load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, false).map(|(tr, _)| tr)
+}
+
+pub fn load_brain_transcript_page_from_dirs(
+    gemini_dirs: &[PathBuf],
+    local_id: &str,
+    agy_id: &str,
+    limit: Option<usize>,
+    before_turn_id: Option<&str>,
+    before_created_at_ms: Option<u64>,
+    ensure_full_history: bool,
+) -> Option<Transcript> {
+    let want_full = ensure_full_history || before_turn_id.is_some();
+    let (loaded, mut has_older_beyond) =
+        load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, want_full)?;
+    if before_turn_id.is_none()
+        && limit.is_some_and(|n| loaded.turns.len() < n)
+        && has_older_beyond
+        && !want_full
+    {
+        let (full_tr, still_older) =
+            load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, true)?;
+        has_older_beyond = still_older;
+        return Some(slice_transcript_page(
+            local_id,
+            full_tr.turns,
+            has_older_beyond,
+            limit,
+            before_turn_id,
+            before_created_at_ms,
+        ));
+    }
+    Some(slice_transcript_page(
+        local_id,
+        loaded.turns,
+        has_older_beyond,
+        limit,
+        before_turn_id,
+        before_created_at_ms,
+    ))
+}
+
+pub fn load_brain_transcript_with_mode(
+    gemini_dirs: &[PathBuf],
+    local_id: &str,
+    agy_id: &str,
+    ensure_full_history: bool,
+) -> Option<(Transcript, bool)> {
+    if !is_safe_segment(agy_id) {
+        return None;
+    }
+    let mut best_choice: Option<(PathBuf, PathBuf, &str, u64, u64)> = None;
+    for dir in gemini_dirs {
+        for sub in ["antigravity", "antigravity-cli"] {
+            let candidate = dir
+                .join(sub)
+                .join("brain")
+                .join(agy_id)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if let Ok(meta) = fs::metadata(&candidate) {
+                if meta.is_file() && (meta.len() > 0 || sub == "antigravity-cli") {
+                    let (len, mtime_ms) = file_len_and_mtime_ms(&meta);
+                    let take = best_choice
+                        .as_ref()
+                        .map(|(_, _, prev_sub, _, t)| {
+                            mtime_ms > *t
+                                || (mtime_ms == *t
+                                    && sub == "antigravity-cli"
+                                    && *prev_sub != "antigravity-cli")
+                        })
+                        .unwrap_or(true);
+                    if take {
+                        best_choice = Some((candidate, dir.clone(), sub, len, mtime_ms));
+                    }
+                }
+            }
+        }
+    }
+
+    let (path, best_dir, best_sub, len, mtime_ms) = best_choice?;
+    let full_path = path.with_file_name("transcript_full.jsonl");
+    let full_stamp = fs::metadata(&full_path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| file_len_and_mtime_ms(&m))
+        .unwrap_or((0, 0));
+    let db_path = best_dir
+        .join(best_sub)
+        .join("conversations")
+        .join(format!("{agy_id}.db"));
+    let db_max_step = read_db_max_step_idx(&db_path);
+
+    if let Ok(cache) = transcript_cache().lock() {
+        if let Some(entry) = cache.get(&path) {
+            if entry.compact_stamp == (len, mtime_ms)
+                && entry.full_stamp == full_stamp
+                && entry.db_max_step == db_max_step
+                && (!ensure_full_history || entry.is_complete)
+            {
+                let mut tr = Transcript::from_turns(local_id, entry.turns.clone());
+                let older_beyond = !entry.is_complete && entry.has_older_before_tail;
+                tr.has_more_older = older_beyond;
+                return Some((tr, older_beyond));
+            }
+        }
+    }
+
+    if best_sub == "antigravity-cli" && (len == 0 || db_max_step == Some(None)) {
+        if let Ok(mut cache) = transcript_cache().lock() {
+            cache.insert(
+                path,
+                CachedBrainTranscript {
+                    compact_stamp: (len, mtime_ms),
+                    full_stamp,
+                    db_max_step,
+                    is_complete: true,
+                    has_older_before_tail: false,
+                    turns: Vec::new(),
+                },
+            );
+        }
+        return Some((Transcript::from_turns(local_id, Vec::new()), false));
+    }
+
+    let (raw_entries, wanted_full_steps, truncated_before_tail) =
+        collect_compact_entries_streaming(&path, len, ensure_full_history)?;
 
     let full_entries = if !wanted_full_steps.is_empty() && full_stamp.0 > 0 {
-        collect_full_transcript_entries(&full_path, &wanted_full_steps)
+        collect_full_transcript_entries(&full_path, &wanted_full_steps, !truncated_before_tail)
     } else {
         HashMap::new()
     };
@@ -1065,7 +1184,9 @@ pub fn load_brain_transcript_from_dirs(
                     }
                     turn_seq += 1;
                     parsed_turns.push(ParsedTurn {
-                        turn_id: format!("imported-turn-{turn_seq}"),
+                        turn_id: step_idx
+                            .map(|si| format!("imported-step-{si}"))
+                            .unwrap_or_else(|| format!("imported-turn-{turn_seq}")),
                         user_step_index: step_idx,
                         user_text,
                         created_at_ms: created_ms,
@@ -1215,7 +1336,7 @@ pub fn load_brain_transcript_from_dirs(
         }
     }
 
-    let mut turns: Vec<TurnRecord> = parsed_turns
+    let turns: Vec<TurnRecord> = parsed_turns
         .into_iter()
         .map(|mut pt| {
             populate_parsed_step_durations(pt.created_at_ms, &mut pt.steps);
@@ -1251,23 +1372,23 @@ pub fn load_brain_transcript_from_dirs(
         })
         .collect();
 
-    // Keep most recent 60 turns to preserve snappy DOM memory footprint on Celeron N4020
-    if turns.len() > 60 {
-        let drain_count = turns.len() - 60;
-        turns.drain(0..drain_count);
-    }
-
     if let Ok(mut cache) = transcript_cache().lock() {
         cache.insert(
             path,
-            ((len, mtime_ms), full_stamp, db_max_step, turns.clone()),
+            CachedBrainTranscript {
+                compact_stamp: (len, mtime_ms),
+                full_stamp,
+                db_max_step,
+                is_complete: !truncated_before_tail,
+                has_older_before_tail: truncated_before_tail,
+                turns: turns.clone(),
+            },
         );
     }
 
-    Some(Transcript {
-        local_id: local_id.to_string(),
-        turns,
-    })
+    let mut tr = Transcript::from_turns(local_id, turns);
+    tr.has_more_older = truncated_before_tail;
+    Some((tr, truncated_before_tail))
 }
 
 fn copy_tail_file_aligned(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), String> {
@@ -1496,18 +1617,22 @@ fn find_rollback_step_idx(
     }
 
     for tr_path in transcript_candidates {
-        let Ok(meta) = fs::metadata(&tr_path) else {
+        let Ok(file) = File::open(&tr_path) else {
             continue;
         };
-        if !meta.is_file() || meta.len() == 0 {
-            continue;
-        }
-        let Some(content) = read_tail_window_string(&tr_path, meta.len()) else {
-            continue;
-        };
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line_bytes = Vec::new();
         let mut active_turns: Vec<(usize, String, u64)> = Vec::new();
-        for line in content.lines() {
-            let trimmed = line.trim();
+        loop {
+            line_bytes.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut line_bytes) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let line_cow = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line_cow.trim();
             if trimmed.is_empty()
                 || (!trimmed.contains("USER_EXPLICIT") && !trimmed.contains("USER_INPUT"))
             {
@@ -1596,34 +1721,44 @@ fn trim_jsonl_file_from_step(path: &Path, rollback_idx: i64) -> Result<(), Strin
     if !path.is_file() {
         return Ok(());
     }
-    let meta = fs::metadata(path)
-        .map_err(|e| format!("Failed reading metadata for {}: {e}", path.display()))?;
-    let Some(content) = read_tail_window_string(path, meta.len()) else {
-        return Ok(());
-    };
-    let mut kept_lines: Vec<&str> = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let drop_line = serde_json::from_str::<Value>(trimmed)
-            .ok()
-            .and_then(|v| v.get("step_index").and_then(Value::as_i64))
-            .is_some_and(|si| si >= rollback_idx);
-        if !drop_line {
-            kept_lines.push(line);
-        }
-    }
-
-    let mut out_text = kept_lines.join("\n");
-    if !out_text.is_empty() {
-        out_text.push('\n');
-    }
-
+    let src_file = File::open(path)
+        .map_err(|e| format!("Failed opening {} for rollback trim: {e}", path.display()))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, src_file);
     let tmp = path.with_extension("jsonl.tmp");
-    fs::write(&tmp, out_text.as_bytes())
-        .map_err(|e| format!("Failed writing trimmed CLI transcript: {e}"))?;
+    {
+        let out_file = File::create(&tmp)
+            .map_err(|e| format!("Failed creating trimmed CLI transcript: {e}"))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
+        let mut line_bytes = Vec::new();
+        loop {
+            line_bytes.clear();
+            let n = reader
+                .read_until(b'\n', &mut line_bytes)
+                .map_err(|e| format!("Failed reading {} during rollback trim: {e}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            let line_cow = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line_cow.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let drop_line = serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .and_then(|v| v.get("step_index").and_then(Value::as_i64))
+                .is_some_and(|si| si >= rollback_idx);
+            if !drop_line {
+                let raw_line = line_cow.trim_end_matches(['\r', '\n']);
+                writer
+                    .write_all(raw_line.as_bytes())
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .map_err(|e| format!("Failed writing trimmed CLI transcript: {e}"))?;
+            }
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("Failed flushing trimmed CLI transcript: {e}"))?;
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed activating trimmed CLI transcript: {e}")
@@ -3902,5 +4037,98 @@ mod tests {
             .expect("agent response must exist");
         assert!(!resp.text.contains("<truncated "), "must hydrate from transcript_full.jsonl");
         assert!(resp.text.contains("file:///mnt/hdd/home/mukti/Projects/MuktOS/apps/mutara/main.c"));
+    }
+
+    #[test]
+    fn test_load_brain_transcript_page_paginates_past_2mb_and_60_turn_cap() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let logs = gemini
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-paged")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let filler = "x".repeat(45_000);
+        let mut raw = String::new();
+        // 75 turns totaling ~3.4 MiB (crosses BOTH 2 MiB tail window and old 60-turn drain cap)
+        for i in 1..=75 {
+            let u_step = (i - 1) * 2;
+            let m_step = u_step + 1;
+            let u_line = serde_json::json!({
+                "step_index": u_step,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": format!("2026-12-30T10:{:02}:{:02}Z", i / 60, i % 60),
+                "content": format!("prompt number {i}")
+            });
+            let m_line = serde_json::json!({
+                "step_index": m_step,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": format!("2026-12-30T10:{:02}:{:02}Z", (i + 1) / 60, (i + 1) % 60),
+                "content": format!("reply {i} {filler}")
+            });
+            raw.push_str(&u_line.to_string());
+            raw.push('\n');
+            raw.push_str(&m_line.to_string());
+            raw.push('\n');
+        }
+        let tr_path = logs.join("transcript.jsonl");
+        std::fs::write(&tr_path, raw.as_bytes()).unwrap();
+        assert!(std::fs::metadata(&tr_path).unwrap().len() > 2_500_000);
+
+        let p0 = load_brain_transcript_page_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-paged",
+            "conv-paged",
+            Some(25),
+            None,
+            None,
+            false,
+        )
+        .expect("page 0 loaded");
+        assert_eq!(p0.turns.len(), 25);
+        assert!(p0.has_more_older);
+        assert_eq!(p0.turns.first().unwrap().user_text, "prompt number 51");
+        assert_eq!(p0.turns.last().unwrap().user_text, "prompt number 75");
+
+        let p1 = load_brain_transcript_page_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-paged",
+            "conv-paged",
+            Some(25),
+            Some(&p0.turns[0].turn_id),
+            Some(p0.turns[0].created_at_ms),
+            true,
+        )
+        .expect("page 1 loaded");
+        assert_eq!(p1.turns.len(), 25);
+        assert!(p1.has_more_older);
+        assert_eq!(p1.turns.first().unwrap().user_text, "prompt number 26");
+        assert_eq!(p1.turns.last().unwrap().user_text, "prompt number 50");
+
+        let p2 = load_brain_transcript_page_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-paged",
+            "conv-paged",
+            Some(25),
+            Some(&p1.turns[0].turn_id),
+            Some(p1.turns[0].created_at_ms),
+            true,
+        )
+        .expect("page 2 loaded");
+        assert_eq!(p2.turns.len(), 25);
+        assert!(!p2.has_more_older);
+        assert_eq!(p2.turns.first().unwrap().user_text, "prompt number 1");
+        assert_eq!(p2.turns.last().unwrap().user_text, "prompt number 25");
+
+        // Rollback trimming on >2.5 MiB transcript must preserve step 0 before 2 MiB tail
+        trim_jsonl_file_from_step(&tr_path, 140).unwrap();
+        let trimmed = std::fs::read_to_string(&tr_path).unwrap();
+        assert!(trimmed.contains("prompt number 1"));
+        assert!(!trimmed.contains("prompt number 75"));
     }
 }

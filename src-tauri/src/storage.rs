@@ -335,10 +335,7 @@ impl Storage {
         let snapshot = convs.clone();
         self.write_json_atomic(&self.conversations_path(), &snapshot, true)?;
 
-        let empty_transcript = Transcript {
-            local_id: meta.local_id.clone(),
-            turns: Vec::new(),
-        };
+        let empty_transcript = Transcript::from_turns(meta.local_id.clone(), Vec::new());
         let t_path = self.transcript_path(&meta.local_id)?;
         self.write_json_atomic(&t_path, &empty_transcript, false)?;
         Ok(meta)
@@ -474,22 +471,21 @@ impl Storage {
         let t_path = self.transcript_path(local_id)?;
         let _cache = self.cache.lock().map_err(|_| "Storage lock poisoned".to_string())?;
         if !t_path.exists() {
-            return Ok(Transcript {
-                local_id: local_id.to_string(),
-                turns: Vec::new(),
-            });
+            return Ok(Transcript::from_turns(local_id, Vec::new()));
         }
         let bytes = fs::read(&t_path)
             .map_err(|e| format!("Failed reading transcript {}: {e}", t_path.display()))?;
         match serde_json::from_slice::<Transcript>(&bytes) {
-            Ok(t) => Ok(t),
+            Ok(mut t) => {
+                if t.total_turns == 0 && !t.turns.is_empty() {
+                    t.total_turns = t.turns.len();
+                }
+                Ok(t)
+            }
             Err(_) => {
                 let backup = t_path.with_extension("json.corrupt");
                 let _ = fs::rename(&t_path, backup);
-                Ok(Transcript {
-                    local_id: local_id.to_string(),
-                    turns: Vec::new(),
-                })
+                Ok(Transcript::from_turns(local_id, Vec::new()))
             }
         }
     }
@@ -530,10 +526,7 @@ impl Storage {
         let snapshot = convs.clone();
         self.write_json_atomic(&self.conversations_path(), &snapshot, true)?;
 
-        let forked_transcript = Transcript {
-            local_id: forked.local_id.clone(),
-            turns: src_transcript.turns,
-        };
+        let forked_transcript = Transcript::from_turns(forked.local_id.clone(), src_transcript.turns);
         let t_path = self.transcript_path(&forked.local_id)?;
         self.write_json_atomic(&t_path, &forked_transcript, false)?;
         Ok(forked)

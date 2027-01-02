@@ -14,7 +14,7 @@
 [![Platform: Linux | Windows | Android](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20Android-8b5cf6?style=flat-square)](#download--install)
 [![Website](https://img.shields.io/badge/website-rustgravity.mukutist.my.id-0ea5e9?style=flat-square)](https://rustgravity.mukutist.my.id/)
 
-[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.3**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**What's New**](#whats-new-in-v033) · [**Footprint**](#runtime--memory-footprint) · [**Android Mobile**](mobile/README.md) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
+[**Project Site**](https://rustgravity.mukutist.my.id/) · [**Download v0.3.4**](https://github.com/muktiaji13/rustgravity/releases/latest) · [**What's New**](#whats-new-in-v034) · [**Footprint**](#runtime--memory-footprint) · [**Android Mobile**](mobile/README.md) · [**Repository Map**](#repository-layout) · [**Development**](#local-development--testing)
 
 <br/>
 
@@ -26,16 +26,17 @@
 
 ---
 
-## What's New in `v0.3.3`
+## What's New in `v0.3.4`
 
-- **Live Timer Countdowns, Background Task Visibility & Anti False-Stall (`session.rs`, `ui/chat.ts`, `main.ts`):**
-  - Streams structured `BackgroundActivity` events from warm `agy` processes so active `schedule` timers (countdowns like `2m 45s left` / cron expressions) and background tasks remain visible in the chat area, sidebar spinner, and composer Stop controls even across turn boundaries.
-  - Suppresses false `"No updates — may be stalled"` warnings whenever an active command/tool execution or scheduled timer wait is legitimately in progress, while ticking per-step elapsed durations every second.
-- **Separated Command vs Output & Explicit `Empty log` (`ui/chat.ts`, `ui/right_panel.ts`):**
-  - Splits inline activity step panels and the Right Side Panel Tasks view into clear **Command / Schedule / Parameters** (`$ ...`) and **Output** sections, showing an explicit **`Empty log`** indicator when finished commands produce no stdout/stderr.
-- **Indented Sidebar Project Conversations (`ui/sidebar.ts`, `styles/app.css`):**
-  - Nests project conversations inside `.rg-project-convs` with right indentation and a subtle vertical tree guide so project headers and child conversations are immediately distinguishable.
-- **v0.3.2 Foundation Retained:** Cross-turn `schedule` / cron wakeup survival, Android Mobile Google Account parity & long-press copy, `transcript_full.jsonl` hydration, `auto_prewarm: false` (`0 MiB` idle default), and 100+ Skill manifest support.
+- **Paginated Scroll-Up Chat History & Safe Full-File Rollback (`antigravity_sync.rs`, `commands.rs`, `main.ts`, `ui/chat.ts`):**
+  - Keeps initial conversation rendering fast and compact (`25` latest turns) while removing the hard `2 MiB` / `60`-turn truncation ceiling via cursor-paginated `get_conversation_transcript_page` (`before_turn_id`) and progressive `2 MiB -> 6 MiB` tail loading with page-scoped `transcript_full.jsonl` hydration.
+  - Scrolling near the top automatically prepends older batches seamlessly while preserving your exact viewport anchor, surviving `1.5s` background polls, and enabling `Ctrl+F` chat search across expanded history windows, alongside streaming full-file Undo rollback.
+- **Scroll-to-Bottom Button, User Bubble Hover Copy & Undo Confirmation (`ui/chat.ts`, `main.ts`, `styles/app.css`):**
+  - Adds a floating Scroll-to-Bottom button (`#chat-scroll-bottom-btn`) matching mobile behavior whenever scrolled away from the latest reply.
+  - Reveals a hover/focus `Copy` button right next to `Undo` on your own sent chat bubbles, and replaces immediate destructive Undo with a centered confirmation dialog showing affected prompt preview and downstream turn count.
+- **Single-Tilde Markdown Fix (`markdown.ts`):**
+  - Restricts GFM strikethrough (`<del>`) strictly to double tildes (`~~struck~~`) so numeric or casual single tildes like `~1.268 ... ~2.443` never cross out intermediate text.
+- **v0.3.3 Foundation Retained:** Live timer countdowns & background task visibility, anti false-stall suppression, separated Command vs Output (`Empty log`), indented project conversations, Android Mobile Google Account parity & long-press copy.
 
 ---
 
@@ -137,17 +138,17 @@ RustGravity/
 
 ## Download & Install
 
-Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.3`**):
+Prebuilt cross-platform packages are published under [GitHub Releases](https://github.com/muktiaji13/rustgravity/releases) (latest tag: **`v0.3.4`**):
 
 | Platform | Format | Package | Size |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.3_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/RustGravity_0.3.3_amd64.deb) | ~6.6 MiB |
-| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.3_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/RustGravity_0.3.3_amd64.AppImage) | ~81 MiB |
-| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.3-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/rustgravity-0.3.3-linux-x86_64.tar.gz) | ~6.3 MiB |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.3_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/RustGravity_0.3.3_x64-setup.exe) | ~4.0 MiB |
-| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.3_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/RustGravity_0.3.3_x64_en-US.msi) | ~5.8 MiB |
-| **Android 8.0+ (ARM64 + Termux)** | `.apk` | [`RustGravityMobile-v0.3.3-release.apk`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/RustGravityMobile-v0.3.3-release.apk) | 3.4 MiB |
-| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.3/SHA256SUMS.txt) | < 1 KB |
+| **Linux (Ubuntu / Debian)** | `.deb` installer | [`RustGravity_0.3.4_amd64.deb`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/RustGravity_0.3.4_amd64.deb) | ~6.6 MiB |
+| **Linux (Universal)** | `.AppImage` | [`RustGravity_0.3.4_amd64.AppImage`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/RustGravity_0.3.4_amd64.AppImage) | ~81 MiB |
+| **Linux (Portable Binary)** | `.tar.gz` | [`rustgravity-0.3.4-linux-x86_64.tar.gz`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/rustgravity-0.3.4-linux-x86_64.tar.gz) | ~6.3 MiB |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | [`RustGravity_0.3.4_x64-setup.exe`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/RustGravity_0.3.4_x64-setup.exe) | ~4.0 MiB |
+| **Windows 10 / 11 (x64)** | `.msi` installer | [`RustGravity_0.3.4_x64_en-US.msi`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/RustGravity_0.3.4_x64_en-US.msi) | ~5.8 MiB |
+| **Android 8.0+ (ARM64 + Termux)** | `.apk` | [`RustGravityMobile-v0.3.4-release.apk`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/RustGravityMobile-v0.3.4-release.apk) | 3.4 MiB |
+| **Checksums** | SHA-256 | [`SHA256SUMS.txt`](https://github.com/muktiaji13/rustgravity/releases/download/v0.3.4/SHA256SUMS.txt) | < 1 KB |
 
 ### Prerequisites
 
@@ -165,15 +166,15 @@ Prebuilt cross-platform packages are published under [GitHub Releases](https://g
 
 ```bash
 # Ubuntu / Debian
-sudo apt install ./RustGravity_0.3.3_amd64.deb
+sudo apt install ./RustGravity_0.3.4_amd64.deb
 rustgravity
 
 # AppImage
-chmod +x RustGravity_0.3.3_amd64.AppImage
-./RustGravity_0.3.3_amd64.AppImage
+chmod +x RustGravity_0.3.4_amd64.AppImage
+./RustGravity_0.3.4_amd64.AppImage
 ```
 
-> **Android Quick Start:** Install `RustGravityMobile-v0.3.3-release.apk`, set up `agy` inside F-Droid/GitHub Termux per [`mobile/README.md`](mobile/README.md) (or copy **1-Klik Full Bootstrap** inside the app's Full Guide), then tap **Copy & Open Termux** inside RustGravity Mobile to pair locally over `127.0.0.1`.
+> **Android Quick Start:** Install `RustGravityMobile-v0.3.4-release.apk`, set up `agy` inside F-Droid/GitHub Termux per [`mobile/README.md`](mobile/README.md) (or copy **1-Klik Full Bootstrap** inside the app's Full Guide), then tap **Copy & Open Termux** inside RustGravity Mobile to pair locally over `127.0.0.1`.
 
 ---
 

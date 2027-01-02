@@ -4206,4 +4206,110 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("lazy-loads older chat turns on scroll up, preserves scroll anchor, and toggles scroll-to-bottom button", async () => {
+    const mkTurn = (n: number) => ({
+      turn_id: `step-${n}`,
+      user_text: `Message ${n}`,
+      created_at_ms: n * 1000,
+      steps: [
+        {
+          step_index: 1,
+          kind: "agent-response" as const,
+          status: "done" as const,
+          text: `Reply ${n}`,
+          tool_name: null,
+          tool_params_json: null,
+          error_message: null,
+          duration_seconds: 0.2,
+        },
+      ],
+      usage: null,
+      denied_actions: [],
+    });
+    const allTurns = Array.from({ length: 55 }, (_, i) => mkTurn(i + 1));
+
+    const { client } = createMockClient();
+    client.getConversationTranscriptPage = vi.fn().mockImplementation(
+      async (convId: string, limit = 25, beforeTurnId?: string | null) => {
+        const end = beforeTurnId
+          ? Math.max(0, allTurns.findIndex((t) => t.turn_id === beforeTurnId))
+          : allTurns.length;
+        const start = Math.max(0, end - limit);
+        return {
+          local_id: convId,
+          turns: allTurns.slice(start, end),
+          has_more_older: start > 0,
+          total_turns: allTurns.length,
+          oldest_loaded_index: start,
+        };
+      },
+    );
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Initially renders only the latest 25 turns so chat starts compact
+      let renderedTurns = root.querySelectorAll(".rg-turn");
+      expect(renderedTurns.length).toBe(25);
+      expect(renderedTurns[0].getAttribute("data-turn-id")).toBe("step-31");
+      expect(renderedTurns[24].getAttribute("data-turn-id")).toBe("step-55");
+      expect(root.querySelector("#chat-older-loader")).not.toBeNull();
+
+      // Simulate scrollable container scrolled away from bottom and up to top
+      const scroller = root.querySelector<HTMLElement>("#chat-scroll-container")!;
+      let curScrollHeight = 2000;
+      let curClientHeight = 500;
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        get: () => curScrollHeight,
+      });
+      Object.defineProperty(scroller, "clientHeight", {
+        configurable: true,
+        get: () => curClientHeight,
+      });
+
+      // Scroll slightly up -> floating scroll-to-bottom button becomes visible
+      scroller.scrollTop = 900;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      const scrollBottomBtn = root.querySelector<HTMLButtonElement>("#chat-scroll-bottom-btn")!;
+      expect(scrollBottomBtn).not.toBeNull();
+      expect(scrollBottomBtn.classList.contains("is-hidden")).toBe(false);
+
+      // Click scroll-to-bottom -> jumps to bottom & hides button
+      scrollBottomBtn.click();
+      expect(scroller.scrollTop).toBe(curScrollHeight);
+      expect(scrollBottomBtn.classList.contains("is-hidden")).toBe(true);
+
+      // Now scroll near top -> automatically fetches older 25 turns (step-6..step-30)
+      scroller.scrollTop = 40;
+      // Simulate height expansion after DOM prepend by listening on next microtask
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      renderedTurns = root.querySelectorAll(".rg-turn");
+      expect(renderedTurns.length).toBe(50);
+      expect(renderedTurns[0].getAttribute("data-turn-id")).toBe("step-6");
+      expect(root.querySelector("#chat-older-loader")).not.toBeNull();
+
+      // Load remaining oldest 5 turns via click fallback too
+      root.querySelector<HTMLButtonElement>("[data-action='load-older-turns']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      renderedTurns = root.querySelectorAll(".rg-turn");
+      expect(renderedTurns.length).toBe(55);
+      expect(renderedTurns[0].getAttribute("data-turn-id")).toBe("step-1");
+      expect(root.querySelector("#chat-older-loader")).toBeNull();
+    } finally {
+      unmount();
+      root.remove();
+    }
+  });
 });

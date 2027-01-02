@@ -20,6 +20,8 @@ import type {
 import type { ChatSearchState, QuickOpenModalState } from "./ui/quick_open";
 import type { ViewerUiState, WebPreviewUiState } from "./ui/right_viewer";
 
+export const DEFAULT_CHAT_PAGE_SIZE = 25;
+
 export type SettingsTab =
   | "general"
   | "application"
@@ -66,6 +68,8 @@ export interface AppState {
   tokenAnalytics: TokenAnalyticsSnapshot | null;
   customizations: CustomizationsSnapshot | null;
   loadingTranscriptId: string | null;
+  loadingOlderByConv: Record<string, boolean>;
+  visibleTurnWindowByConv: Record<string, number>;
   gitDiff: GitDiffSummary | null;
   inFlightByConv: Record<string, boolean>;
   bgActivityByConv: Record<string, BackgroundActivityState>;
@@ -168,6 +172,8 @@ export function createInitialState(): AppState {
     tokenAnalytics: null,
     customizations: null,
     loadingTranscriptId: null,
+    loadingOlderByConv: {},
+    visibleTurnWindowByConv: {},
     gitDiff: null,
     inFlightByConv: {},
     bgActivityByConv: {},
@@ -508,6 +514,8 @@ export function cleanupConvUiState(state: AppState, convId: string): AppState {
   return {
     ...state,
     inFlightByConv: omitKey(state.inFlightByConv, convId),
+    loadingOlderByConv: omitKey(state.loadingOlderByConv, convId),
+    visibleTurnWindowByConv: omitKey(state.visibleTurnWindowByConv, convId),
     unreadByConv: omitKey(state.unreadByConv, convId),
     turnStartedAtByConv: omitKey(state.turnStartedAtByConv, convId),
     lastEventAtByConv: omitKey(state.lastEventAtByConv, convId),
@@ -547,6 +555,73 @@ export function pushViewerHistoryState(
     rightPanelTab: "viewer",
     overviewOpen: false,
     convMenuOpen: false,
+  };
+}
+
+export function prependOlderTranscriptPage(
+  prev: Transcript | undefined,
+  older: Transcript,
+): Transcript {
+  if (!prev || prev.turns.length === 0) {
+    return older;
+  }
+  const olderIds = new Set(older.turns.map((t) => t.turn_id));
+  const mergedTurns = [
+    ...older.turns,
+    ...prev.turns.filter((t) => !olderIds.has(t.turn_id)),
+  ];
+  return {
+    local_id: prev.local_id,
+    turns: mergedTurns,
+    has_more_older: Boolean(older.has_more_older),
+    total_turns: Math.max(
+      prev.total_turns ?? 0,
+      older.total_turns ?? 0,
+      mergedTurns.length,
+    ),
+    oldest_loaded_index: older.oldest_loaded_index ?? 0,
+  };
+}
+
+export function mergeLatestTranscriptTail(
+  prev: Transcript | undefined,
+  nextTail: Transcript,
+): Transcript {
+  if (!prev || prev.turns.length === 0) {
+    return nextTail;
+  }
+  if (nextTail.turns.length === 0) {
+    return nextTail;
+  }
+  const firstTail = nextTail.turns[0];
+  let overlapIdx = prev.turns.findIndex((t) => t.turn_id === firstTail.turn_id);
+  if (overlapIdx < 0) {
+    overlapIdx = prev.turns.findIndex(
+      (t) => t.created_at_ms >= firstTail.created_at_ms,
+    );
+  }
+  if (overlapIdx <= 0) {
+    // If previous transcript had older turns that aren't in this tail page, keep prefix before overlap
+    if (overlapIdx < 0 && prev.turns.length > nextTail.turns.length && nextTail.has_more_older) {
+      const merged = [...prev.turns, ...nextTail.turns];
+      return {
+        ...nextTail,
+        turns: merged,
+        has_more_older: Boolean(prev.has_more_older),
+        oldest_loaded_index: prev.oldest_loaded_index ?? 0,
+        total_turns: Math.max(nextTail.total_turns ?? 0, merged.length),
+      };
+    }
+    return nextTail;
+  }
+  const preservedPrefix = prev.turns.slice(0, overlapIdx);
+  const mergedTurns = [...preservedPrefix, ...nextTail.turns];
+  return {
+    local_id: nextTail.local_id,
+    turns: mergedTurns,
+    has_more_older: Boolean(prev.has_more_older),
+    oldest_loaded_index: prev.oldest_loaded_index ?? 0,
+    total_turns: Math.max(nextTail.total_turns ?? 0, mergedTurns.length),
   };
 }
 

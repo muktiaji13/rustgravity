@@ -68,6 +68,7 @@ export const ICONS = {
   chevronLeft: svg(`<path d="m15 18-6-6 6-6"/>`, 12),
   chevronRight: svg(`<path d="m9 18 6-6-6-6"/>`, 12),
   chevronDown: svg(`<path d="m6 9 6 6 6-6"/>`, 12),
+  arrowDown: svg(`<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>`, 16),
   key: svg(
     `<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>`,
     14,

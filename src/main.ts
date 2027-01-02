@@ -8,6 +8,7 @@ import {
 } from "./slash_tokens";
 import {
   type AppState,
+  DEFAULT_CHAT_PAGE_SIZE,
   type RightPanelTab,
   type SettingsTab,
   applyStreamEventToTranscript,
@@ -19,7 +20,9 @@ import {
   formatRelativeAge,
   getActiveDraft,
   markConvUnreadOnFinish,
+  mergeLatestTranscriptTail,
   onTurnFinishedDequeue,
+  prependOlderTranscriptPage,
   pushViewerHistoryState,
   removeQueuedPrompt,
   restorePromptOnUndo,
@@ -44,7 +47,9 @@ import {
   formatThinkingRowLabel,
   formatToolActivity,
   formatToolRowLabelHtml,
+  hasMoreOlderTurnsForConv,
   renderChatAreaHtml,
+  renderOlderLoaderHtml,
   renderToolStepBodyHtml,
   renderTurn,
   stepDomKey,
@@ -431,12 +436,26 @@ export async function mountApp(
     );
   }
 
+  function syncScrollBottomBtn(scroller?: HTMLElement | null): void {
+    const btn = root.querySelector<HTMLElement>("#chat-scroll-bottom-btn");
+    if (!btn) return;
+    const sc =
+      scroller ?? root.querySelector<HTMLElement>("#chat-scroll-container");
+    const hasTurns = Boolean(
+      state.activeConversationId &&
+        (state.transcripts[state.activeConversationId]?.turns.length ?? 0) > 0,
+    );
+    const hide = !hasTurns || isScrollerNearBottom(sc);
+    btn.classList.toggle("is-hidden", hide);
+  }
+
   function syncChatPinFromScroller(scroller: HTMLElement | null): boolean {
     if (!scroller) return chatPinnedToBottom;
     if (scroller.scrollTop !== lastKnownChatScrollTop) {
       chatPinnedToBottom = isScrollerNearBottom(scroller);
       lastKnownChatScrollTop = scroller.scrollTop;
     }
+    syncScrollBottomBtn(scroller);
     return chatPinnedToBottom;
   }
 
@@ -447,6 +466,7 @@ export async function mountApp(
     scroller.scrollTop = scroller.scrollHeight;
     lastKnownChatScrollTop = scroller.scrollTop;
     chatPinnedToBottom = true;
+    syncScrollBottomBtn(scroller);
     if (scheduleFrameSettle && typeof requestAnimationFrame === "function") {
       const targetConv = state.activeConversationId;
       const expectedTop = lastKnownChatScrollTop;
@@ -456,6 +476,7 @@ export async function mountApp(
         if (live && Math.abs(live.scrollTop - expectedTop) <= 4) {
           live.scrollTop = live.scrollHeight;
           lastKnownChatScrollTop = live.scrollTop;
+          syncScrollBottomBtn(live);
         }
       });
     }
@@ -487,6 +508,7 @@ export async function mountApp(
     } else {
       scroller.scrollTop = prevScroll;
       lastKnownChatScrollTop = scroller.scrollTop;
+      syncScrollBottomBtn(scroller);
     }
   }
   const settingsAux: SettingsAuxOutput = {
@@ -1594,12 +1616,21 @@ export async function mountApp(
     await loadTokenAnalyticsData();
   }
 
+  const olderLoadPendingConv: Record<string, boolean> = {};
+
   async function ensureTranscriptLoaded(
     convId: string,
     forceReload = false,
   ): Promise<boolean> {
     if (forceReload || !state.transcripts[convId]) {
-      const transcript = await client.getConversationTranscript(convId);
+      const transcript = client.getConversationTranscriptPage
+        ? await client.getConversationTranscriptPage(
+            convId,
+            DEFAULT_CHAT_PAGE_SIZE,
+            null,
+            null,
+          )
+        : await client.getConversationTranscript(convId);
       if (disposed) {
         return false;
       }
@@ -1607,16 +1638,19 @@ export async function mountApp(
       if (!forceReload && prev) {
         return false;
       }
+      const nextTranscript = prev
+        ? mergeLatestTranscriptTail(prev, transcript)
+        : transcript;
       if (
         prev &&
-        JSON.stringify(prev.turns) === JSON.stringify(transcript.turns)
+        JSON.stringify(prev.turns) === JSON.stringify(nextTranscript.turns)
       ) {
         return false;
       }
       const isExternalRunning =
         !state.inFlightByConv[convId] &&
         state.conversations.some((c) => c.local_id === convId && c.is_running);
-      const lastTurn = transcript.turns[transcript.turns.length - 1];
+      const lastTurn = nextTranscript.turns[nextTranscript.turns.length - 1];
       state = {
         ...state,
         ...(isExternalRunning && lastTurn
@@ -1629,12 +1663,176 @@ export async function mountApp(
           : {}),
         transcripts: {
           ...state.transcripts,
-          [convId]: transcript,
+          [convId]: nextTranscript,
         },
       };
       return true;
     }
     return false;
+  }
+
+  function updateOlderLoaderDom(convId: string): void {
+    if (state.activeConversationId !== convId) return;
+    const loader = root.querySelector<HTMLElement>("#chat-older-loader");
+    const html = renderOlderLoaderHtml(
+      hasMoreOlderTurnsForConv(state, convId),
+      Boolean(state.loadingOlderByConv[convId]),
+    );
+    if (loader) {
+      loader.outerHTML = html;
+    } else if (html) {
+      const col = root.querySelector<HTMLElement>(
+        "#chat-scroll-container > .rg-chat-column",
+      );
+      col?.insertAdjacentHTML("afterbegin", html);
+    }
+  }
+
+  async function loadOlderTurnsForActiveConv(): Promise<void> {
+    const convId = state.activeConversationId;
+    if (!convId || olderLoadPendingConv[convId]) {
+      return;
+    }
+    const tr = state.transcripts[convId];
+    if (!tr || !hasMoreOlderTurnsForConv(state, convId, tr)) {
+      return;
+    }
+
+    const curWindow = state.visibleTurnWindowByConv[convId] || DEFAULT_CHAT_PAGE_SIZE;
+    const localHiddenCount =
+      !tr.has_more_older && tr.turns.length > curWindow
+        ? tr.turns.length - curWindow
+        : 0;
+
+    if (localHiddenCount > 0) {
+      const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+      const prevHeight = scroller?.scrollHeight ?? 0;
+      const prevTop = scroller?.scrollTop ?? 0;
+      const nextWindow = Math.min(tr.turns.length, curWindow + DEFAULT_CHAT_PAGE_SIZE);
+      const newlyRevealedStart = Math.max(0, tr.turns.length - nextWindow);
+      const newlyRevealed = tr.turns.slice(newlyRevealedStart, localHiddenCount);
+      state = {
+        ...state,
+        visibleTurnWindowByConv: {
+          ...state.visibleTurnWindowByConv,
+          [convId]: nextWindow,
+        },
+      };
+      if (scroller && newlyRevealed.length > 0 && !state.chatSearch.open) {
+        const loader = scroller.querySelector<HTMLElement>("#chat-older-loader");
+        const olderHtml = newlyRevealed
+          .map((t) =>
+            renderTurn(state, convId, t, false, turnDurationMsByTurn),
+          )
+          .join("");
+        const nextLoaderHtml = renderOlderLoaderHtml(
+          hasMoreOlderTurnsForConv(state, convId),
+          false,
+        );
+        if (loader) {
+          loader.insertAdjacentHTML("afterend", olderHtml);
+          loader.outerHTML = nextLoaderHtml;
+        } else {
+          refreshChatAreaOnly();
+        }
+        const delta = Math.max(0, scroller.scrollHeight - prevHeight);
+        scroller.scrollTop = prevTop + delta;
+        lastKnownChatScrollTop = scroller.scrollTop;
+        chatPinnedToBottom = isScrollerNearBottom(scroller);
+        syncScrollBottomBtn(scroller);
+      } else {
+        forceChatScrollBottom = false;
+        chatPinnedToBottom = false;
+        refreshChatAreaOnly();
+      }
+      return;
+    }
+
+    if (!tr.has_more_older || !client.getConversationTranscriptPage || tr.turns.length === 0) {
+      return;
+    }
+
+    olderLoadPendingConv[convId] = true;
+    state = {
+      ...state,
+      loadingOlderByConv: { ...state.loadingOlderByConv, [convId]: true },
+    };
+    updateOlderLoaderDom(convId);
+
+    try {
+      const oldestTurn = tr.turns[0];
+      const olderPage = await client.getConversationTranscriptPage(
+        convId,
+        DEFAULT_CHAT_PAGE_SIZE,
+        oldestTurn.turn_id,
+        oldestTurn.created_at_ms,
+      );
+      if (disposed) return;
+      const latestCur = state.transcripts[convId];
+      const existingIds = new Set((latestCur?.turns ?? []).map((t) => t.turn_id));
+      const newTurnsOnly = olderPage.turns.filter((t) => !existingIds.has(t.turn_id));
+      const merged = prependOlderTranscriptPage(latestCur, olderPage);
+      const nextWindow = Math.max(
+        curWindow + DEFAULT_CHAT_PAGE_SIZE,
+        merged.turns.length,
+      );
+      state = {
+        ...state,
+        loadingOlderByConv: { ...state.loadingOlderByConv, [convId]: false },
+        visibleTurnWindowByConv: {
+          ...state.visibleTurnWindowByConv,
+          [convId]: nextWindow,
+        },
+        transcripts: {
+          ...state.transcripts,
+          [convId]: merged,
+        },
+      };
+      if (state.activeConversationId !== convId) {
+        return;
+      }
+      const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+      if (scroller && !state.chatSearch.open) {
+        const prevHeight = scroller.scrollHeight;
+        const prevTop = scroller.scrollTop;
+        const loader = scroller.querySelector<HTMLElement>("#chat-older-loader");
+        const col = scroller.querySelector<HTMLElement>(".rg-chat-column");
+        const olderHtml = newTurnsOnly
+          .map((t) => renderTurn(state, convId, t, false, turnDurationMsByTurn))
+          .join("");
+        const nextLoaderHtml = renderOlderLoaderHtml(
+          hasMoreOlderTurnsForConv(state, convId, merged),
+          false,
+        );
+        if (loader) {
+          if (olderHtml) {
+            loader.insertAdjacentHTML("afterend", olderHtml);
+          }
+          loader.outerHTML = nextLoaderHtml;
+        } else if (col && olderHtml) {
+          col.insertAdjacentHTML("afterbegin", `${nextLoaderHtml}${olderHtml}`);
+        }
+        const delta = Math.max(0, scroller.scrollHeight - prevHeight);
+        scroller.scrollTop = prevTop + delta;
+        lastKnownChatScrollTop = scroller.scrollTop;
+        chatPinnedToBottom = isScrollerNearBottom(scroller);
+        syncScrollBottomBtn(scroller);
+      } else {
+        forceChatScrollBottom = false;
+        chatPinnedToBottom = false;
+        refreshChatAreaOnly();
+      }
+    } catch {
+      if (!disposed) {
+        state = {
+          ...state,
+          loadingOlderByConv: { ...state.loadingOlderByConv, [convId]: false },
+        };
+        updateOlderLoaderDom(convId);
+      }
+    } finally {
+      delete olderLoadPendingConv[convId];
+    }
   }
 
   function syncLiveDraftFromDom(): string {
@@ -3468,6 +3666,17 @@ export async function mountApp(
           await openUsageView();
           break;
         }
+        case "load-older-turns": {
+          await loadOlderTurnsForActiveConv();
+          break;
+        }
+        case "scroll-chat-bottom": {
+          const scroller = root.querySelector<HTMLElement>("#chat-scroll-container");
+          if (scroller) {
+            pinScrollerToBottom(scroller, true);
+          }
+          break;
+        }
         case "copy-turn": {
           const txt = target.getAttribute("data-turn-text") || "";
           if (txt && navigator.clipboard) {
@@ -5111,6 +5320,13 @@ export async function mountApp(
 
     if (el.id === "chat-scroll-container") {
       syncChatPinFromScroller(el);
+      if (
+        renderedChatConvId === state.activeConversationId &&
+        el.scrollTop <= 120 &&
+        el.scrollHeight > el.clientHeight
+      ) {
+        void loadOlderTurnsForActiveConv();
+      }
       return;
     }
     if (el.id === "composer-input") {
@@ -5846,6 +6062,13 @@ export async function mountApp(
     if (!el) return;
     if (el.id === "chat-scroll-container") {
       syncChatPinFromScroller(el);
+      if (
+        renderedChatConvId === state.activeConversationId &&
+        el.scrollTop <= 120 &&
+        el.scrollHeight > el.clientHeight
+      ) {
+        void loadOlderTurnsForActiveConv();
+      }
       return;
     }
     if (el.id === "composer-input") {
@@ -6144,7 +6367,9 @@ export async function mountApp(
                 !state.inFlightByConv[polledConvId]
               ) {
                 const prevTr = state.transcripts[polledConvId];
-                const nextTr = update.active_transcript;
+                const nextTr = prevTr
+                  ? mergeLatestTranscriptTail(prevTr, update.active_transcript)
+                  : update.active_transcript;
                 if (
                   !prevTr ||
                   JSON.stringify(prevTr.turns) !== JSON.stringify(nextTr.turns)

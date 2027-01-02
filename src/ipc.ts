@@ -60,6 +60,12 @@ export interface ApiClient {
   ): Promise<ConversationMeta>;
   deleteConversation(localId: string): Promise<void>;
   getConversationTranscript(localId: string): Promise<Transcript>;
+  getConversationTranscriptPage?(
+    localId: string,
+    limit?: number,
+    beforeTurnId?: string | null,
+    beforeCreatedAtMs?: number | null,
+  ): Promise<Transcript>;
   undoConversationTurn?(
     localId: string,
     turnId: string,
@@ -266,6 +272,18 @@ export function createTauriApiClient(): ApiClient {
       invoke<void>("delete_conversation_cmd", { localId }),
     getConversationTranscript: (localId) =>
       invoke<Transcript>("get_conversation_transcript", { localId }),
+    getConversationTranscriptPage: (
+      localId,
+      limit,
+      beforeTurnId,
+      beforeCreatedAtMs,
+    ) =>
+      invoke<Transcript>("get_conversation_transcript_page", {
+        localId,
+        limit: limit ?? 25,
+        beforeTurnId: beforeTurnId ?? null,
+        beforeCreatedAtMs: beforeCreatedAtMs ?? null,
+      }),
     undoConversationTurn: (localId, turnId, userText) =>
       invoke<UndoTurnResult>("undo_conversation_turn_cmd", {
         localId,

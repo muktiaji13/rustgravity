@@ -1,7 +1,7 @@
 import { escapeHtml, renderSafeMarkdown } from "../markdown";
 import { renderUserPromptWithPillsHtml } from "../slash_tokens";
-import { type AppState, formatRelativeAge } from "../state";
-import type { StepRecord, TurnRecord } from "../types";
+import { type AppState, DEFAULT_CHAT_PAGE_SIZE, formatRelativeAge } from "../state";
+import type { StepRecord, Transcript, TurnRecord } from "../types";
 import { renderFileTypeIconHtml } from "./file_icons";
 import { ICONS } from "./icons";
 import {
@@ -1228,7 +1228,20 @@ export function renderChatAreaHtml(
   const transcript = activeConv
     ? state.transcripts[activeConv.local_id]
     : undefined;
-  const turns = transcript?.turns || [];
+  const allTurns = transcript?.turns || [];
+  const configuredWindow =
+    (activeConv && state.visibleTurnWindowByConv[activeConv.local_id]) ||
+    DEFAULT_CHAT_PAGE_SIZE;
+  const startOffset =
+    !transcript?.has_more_older && allTurns.length > configuredWindow
+      ? Math.max(0, allTurns.length - configuredWindow)
+      : 0;
+  const turns = startOffset > 0 ? allTurns.slice(startOffset) : allTurns;
+  const hasMoreOlder = Boolean(transcript?.has_more_older) || startOffset > 0;
+  const isLoadingOlder = Boolean(
+    activeConv && state.loadingOlderByConv[activeConv.local_id],
+  );
+  const olderLoaderHtml = renderOlderLoaderHtml(hasMoreOlder, isLoadingOlder);
 
   const isLoadingTranscript =
     Boolean(activeConv) && state.loadingTranscriptId === activeConv?.local_id;
@@ -1246,19 +1259,20 @@ export function renderChatAreaHtml(
   const bodyHtml =
     turns.length > 0
       ? turns
-          .map((t, idx) => {
+          .map((t, relIdx) => {
+            const origIdx = startOffset + relIdx;
             const turnHtml = renderTurn(
               state,
               activeConv!.local_id,
               t,
-              idx === turns.length - 1,
+              origIdx === allTurns.length - 1,
               turnDurations,
             );
-            if (!matchSet?.has(idx)) {
+            if (!matchSet?.has(origIdx)) {
               return turnHtml;
             }
-            const cls = idx === activeMatchTurnIdx ? "is-search-active-match" : "is-search-match";
-            return `<div class="${cls}" data-search-turn-idx="${idx}">${turnHtml}</div>`;
+            const cls = origIdx === activeMatchTurnIdx ? "is-search-active-match" : "is-search-match";
+            return `<div class="${cls}" data-search-turn-idx="${origIdx}">${turnHtml}</div>`;
           })
           .join("")
       : isLoadingTranscript
@@ -1325,11 +1339,45 @@ export function renderChatAreaHtml(
     <div class="rg-chat-body-wrap">
       <div class="rg-chat-scroll" id="chat-scroll-container">
         <div class="rg-chat-column">
+          ${olderLoaderHtml}
           ${bodyHtml}
           ${bgActivityHtml}
         </div>
       </div>
+      <button
+        type="button"
+        id="chat-scroll-bottom-btn"
+        class="rg-scroll-bottom-btn is-hidden"
+        data-action="scroll-chat-bottom"
+        title="Scroll to bottom"
+        aria-label="Scroll to bottom"
+      >${ICONS.arrowDown}</button>
       <div id="overview-panel-slot">${renderFloatingOverviewHtml(state)}</div>
     </div>
   `;
+}
+
+export function renderOlderLoaderHtml(
+  hasMoreOlder: boolean,
+  isLoadingOlder: boolean,
+): string {
+  if (isLoadingOlder) {
+    return `<div class="rg-older-loader is-loading" id="chat-older-loader"><span class="rg-spinner" aria-hidden="true"></span><span>Loading older messages...</span></div>`;
+  }
+  if (!hasMoreOlder) {
+    return "";
+  }
+  return `<div class="rg-older-loader" id="chat-older-loader"><button type="button" class="rg-mini-btn rg-load-older-btn" data-action="load-older-turns">Load older messages</button></div>`;
+}
+
+export function hasMoreOlderTurnsForConv(
+  state: AppState,
+  convId: string,
+  transcript?: Transcript,
+): boolean {
+  const tr = transcript ?? state.transcripts[convId];
+  if (!tr) return false;
+  if (tr.has_more_older) return true;
+  const win = state.visibleTurnWindowByConv[convId] || DEFAULT_CHAT_PAGE_SIZE;
+  return tr.turns.length > win;
 }

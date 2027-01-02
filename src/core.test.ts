@@ -8,12 +8,15 @@ import {
   clearConvUnread,
   cleanupConvUiState,
   createInitialState,
+  DEFAULT_CHAT_PAGE_SIZE,
   discardStashedDraft,
   editQueuedPrompt,
   formatRelativeAge,
   getActiveDraft,
   markConvUnreadOnFinish,
+  mergeLatestTranscriptTail,
   onTurnFinishedDequeue,
+  prependOlderTranscriptPage,
   pushViewerHistoryState,
   restorePromptOnUndo,
   restoreStashedDraft,
@@ -400,5 +403,58 @@ describe("Antigravity slashCommand link serializer & normalizer", () => {
     const doubleStrike = renderSafeMarkdown("Ini ~~dicoret~~ dan ini ~1.268~ tetap normal.");
     expect(doubleStrike).toContain("<del>dicoret</del>");
     expect(doubleStrike).not.toContain("<del>1.268</del>");
+  });
+
+  it("prepends older transcript pages and merges live tail without dropping older turns", () => {
+    const mkTurn = (idx: number) => ({
+      turn_id: `imported-step-${idx * 2}`,
+      user_text: `Prompt ${idx}`,
+      created_at_ms: idx * 1000,
+      steps: [],
+      usage: null,
+      denied_actions: [],
+    });
+    const tailPage = {
+      local_id: "c1",
+      turns: [mkTurn(5), mkTurn(6)],
+      has_more_older: true,
+      total_turns: 6,
+      oldest_loaded_index: 4,
+    };
+    const olderPage = {
+      local_id: "c1",
+      turns: [mkTurn(3), mkTurn(4)],
+      has_more_older: true,
+      total_turns: 6,
+      oldest_loaded_index: 2,
+    };
+    const combined = prependOlderTranscriptPage(tailPage, olderPage);
+    expect(combined.turns.map((t) => t.turn_id)).toEqual([
+      "imported-step-6",
+      "imported-step-8",
+      "imported-step-10",
+      "imported-step-12",
+    ]);
+    expect(combined.has_more_older).toBe(true);
+    expect(combined.oldest_loaded_index).toBe(2);
+    expect(DEFAULT_CHAT_PAGE_SIZE).toBe(25);
+
+    const livePollTail = {
+      local_id: "c1",
+      turns: [mkTurn(5), { ...mkTurn(6), user_text: "Prompt 6 updated" }, mkTurn(7)],
+      has_more_older: true,
+      total_turns: 7,
+      oldest_loaded_index: 4,
+    };
+    const afterPoll = mergeLatestTranscriptTail(combined, livePollTail);
+    expect(afterPoll.turns.map((t) => t.turn_id)).toEqual([
+      "imported-step-6",
+      "imported-step-8",
+      "imported-step-10",
+      "imported-step-12",
+      "imported-step-14",
+    ]);
+    expect(afterPoll.turns[3].user_text).toBe("Prompt 6 updated");
+    expect(afterPoll.has_more_older).toBe(true);
   });
 });

@@ -102,6 +102,9 @@ export interface TurnRecord {
 export interface Transcript {
   local_id: string;
   turns: TurnRecord[];
+  has_more_older?: boolean;
+  total_turns?: number;
+  oldest_loaded_index?: number;
 }
 
 export interface ModelEntry {

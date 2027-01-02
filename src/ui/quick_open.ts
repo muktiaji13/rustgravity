@@ -97,7 +97,10 @@ export function renderQuickOpenModalHtml(qo: QuickOpenModalState): string {
   `;
 }
 
-export function renderChatSearchBarHtml(cs: ChatSearchState): string {
+export function renderChatSearchBarHtml(
+  cs: ChatSearchState,
+  hasMoreOlder = false,
+): string {
   if (!cs.open) {
     return "";
   }
@@ -119,6 +122,7 @@ export function renderChatSearchBarHtml(cs: ChatSearchState): string {
         placeholder="Find in conversation (Ctrl+F)..."
         value="${escapeHtml(cs.query)}"
       />
+      ${hasMoreOlder ? `<span class="rg-chat-search-count" title="Scroll up to load older history before searching">Loaded turns only</span>` : ""}
       ${counterText ? `<span class="rg-chat-search-count">${escapeHtml(counterText)}</span>` : ""}
       <button type="button" class="rg-mini-btn" data-action="chat-find-prev"${total === 0 ? " disabled" : ""} title="Previous match">&lt;</button>
       <button type="button" class="rg-mini-btn" data-action="chat-find-next"${total === 0 ? " disabled" : ""} title="Next match">&gt;</button>

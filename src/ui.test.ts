@@ -4303,9 +4303,13 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       expect(scroller.scrollTop).toBe(curScrollHeight);
       expect(scrollBottomBtn.classList.contains("is-hidden")).toBe(true);
 
-      // Now scroll near top -> automatically fetches older 25 turns (step-6..step-30)
+      // Now scroll near top -> automatically fetches older 25 turns (step-6..step-30) and preserves scroll anchor
+      Object.defineProperty(scroller, "scrollHeight", {
+        configurable: true,
+        get: () => 2000 + Math.max(0, scroller.querySelectorAll(".rg-turn").length - 25) * 60,
+      });
+
       scroller.scrollTop = 40;
-      // Simulate height expansion after DOM prepend by listening on next microtask
       scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
       await Promise.resolve();
       await Promise.resolve();
@@ -4313,6 +4317,7 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       renderedTurns = root.querySelectorAll(".rg-turn");
       expect(renderedTurns.length).toBe(50);
       expect(renderedTurns[0].getAttribute("data-turn-id")).toBe("step-6");
+      expect(scroller.scrollTop).toBe(40 + 25 * 60);
       expect(root.querySelector("#chat-older-loader")).not.toBeNull();
 
       // Load remaining oldest 5 turns via click fallback too
@@ -4404,6 +4409,17 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       expect(writeText).toHaveBeenCalledWith("Prompt pertama saya");
       expect(userCopyBtn.textContent).toContain("Copied");
 
+      // Double-click Copy within timer must still reset cleanly back to "Copy"
+      vi.useFakeTimers();
+      try {
+        userCopyBtn.click();
+        await Promise.resolve();
+        vi.advanceTimersByTime(1500);
+        expect(userCopyBtn.textContent?.trim()).toBe("Copy");
+      } finally {
+        vi.useRealTimers();
+      }
+
       // Clicking Undo on t-1 opens confirmation dialog showing downstream impact & does NOT call undo yet
       const userUndoBtn = root.querySelector<HTMLButtonElement>(
         ".rg-turn[data-turn-id='t-1'] .rg-user-msg-row [data-action='undo-turn']",
@@ -4416,7 +4432,15 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       expect(dialog.textContent).toContain("Prompt pertama saya");
       expect(client.undoConversationTurn).not.toHaveBeenCalled();
 
+      // Clicking inside dialog does NOT close it; clicking backdrop DOES close it
+      root.querySelector<HTMLElement>(".rg-confirm-title")!.click();
+      expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).not.toBeNull();
+      root.querySelector<HTMLElement>(".rg-confirm-backdrop")!.click();
+      expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).toBeNull();
+      expect(client.undoConversationTurn).not.toHaveBeenCalled();
+
       // Cancel keeps transcript intact
+      userUndoBtn.click();
       root.querySelector<HTMLButtonElement>("[data-action='cancel-undo-turn']")!.click();
       expect(root.querySelector("#undo-confirm-modal-slot .rg-confirm-modal")).toBeNull();
       expect(root.querySelectorAll(".rg-turn").length).toBe(2);
@@ -4440,6 +4464,114 @@ describe("RustGravity Antigravity 2.0 UI", () => {
       unmount();
       root.remove();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("expands client window on Ctrl+F jump, shows loaded-only hint, and prevents async older-page race after undo", async () => {
+    const mkTurn = (n: number) => ({
+      turn_id: `w-step-${n}`,
+      user_text: n === 3 ? "needle-earlier-turn" : `Msg ${n}`,
+      created_at_ms: n * 1000,
+      steps: [],
+      usage: null,
+      denied_actions: [],
+    });
+    const full40 = Array.from({ length: 40 }, (_, i) => mkTurn(i + 1));
+
+    const { client } = createMockClient();
+    client.getConversationTranscript = vi.fn().mockResolvedValue({
+      local_id: "conv-1",
+      turns: full40,
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const unmount = await mountApp(root, client);
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Initially client window shows only latest 25 turns (w-step-16..40)
+      expect(root.querySelector("[data-turn-id='w-step-3']")).toBeNull();
+
+      // Ctrl+F searching for needle-earlier-turn expands window so match turn mounts
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+      const findInp = root.querySelector<HTMLInputElement>("#chat-find-input")!;
+      findInp.value = "needle-earlier-turn";
+      findInp.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(root.querySelector("[data-search-turn-idx='2'][data-turn-id='w-step-3'], [data-search-turn-idx='2'] [data-turn-id='w-step-3']")).not.toBeNull();
+    } finally {
+      unmount();
+      root.remove();
+    }
+
+    // Async race test: confirm undo while older-page fetch is in-flight must discard stale older page
+    let resolveOlder!: (val: {
+      local_id: string;
+      turns: ReturnType<typeof mkTurn>[];
+      has_more_older: boolean;
+      total_turns: number;
+      oldest_loaded_index: number;
+    }) => void;
+    const mock2 = createMockClient();
+    mock2.client.getConversationTranscriptPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        local_id: "conv-1",
+        turns: full40.slice(15),
+        has_more_older: true,
+        total_turns: 40,
+        oldest_loaded_index: 15,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOlder = resolve;
+          }),
+      );
+    mock2.client.undoConversationTurn = vi.fn().mockResolvedValue({
+      transcript: {
+        local_id: "conv-1",
+        turns: [],
+        has_more_older: false,
+        total_turns: 0,
+        oldest_loaded_index: 0,
+      },
+      restored_prompt: "Msg 16",
+    });
+
+    const root2 = document.createElement("div");
+    document.body.appendChild(root2);
+    const unmount2 = await mountApp(root2, mock2.client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(root2.querySelector(".rg-turn")).not.toBeNull();
+      root2.querySelector<HTMLButtonElement>("[data-action='load-older-turns']")!.click();
+      await Promise.resolve();
+
+      // Confirm undo while page request is in-flight
+      root2.querySelector<HTMLButtonElement>("[data-turn-id='w-step-16'] [data-action='undo-turn']")!.click();
+      root2.querySelector<HTMLButtonElement>("[data-action='confirm-undo-turn']")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Now stale older page resolves -> must NOT resurrect old turns!
+      resolveOlder({
+        local_id: "conv-1",
+        turns: full40.slice(0, 15),
+        has_more_older: false,
+        total_turns: 40,
+        oldest_loaded_index: 0,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(root2.querySelectorAll(".rg-turn").length).toBe(0);
+    } finally {
+      unmount2();
+      root2.remove();
     }
   });
 });

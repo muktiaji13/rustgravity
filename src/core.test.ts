@@ -456,5 +456,28 @@ describe("Antigravity slashCommand link serializer & normalizer", () => {
     ]);
     expect(afterPoll.turns[3].user_text).toBe("Prompt 6 updated");
     expect(afterPoll.has_more_older).toBe(true);
+
+    // Non-overlapping larger tail with has_more_older preserves smaller loaded prefix too
+    const smallPrefix = {
+      local_id: "c1",
+      turns: [mkTurn(1)],
+      has_more_older: false,
+      total_turns: 1,
+      oldest_loaded_index: 0,
+    };
+    const bigDisjointTail = {
+      local_id: "c1",
+      turns: [mkTurn(4), mkTurn(5), mkTurn(6)],
+      has_more_older: true,
+      total_turns: 6,
+      oldest_loaded_index: 3,
+    };
+    const mergedDisjoint = mergeLatestTranscriptTail(smallPrefix, bigDisjointTail);
+    expect(mergedDisjoint.turns.map((t) => t.turn_id)).toEqual([
+      "imported-step-2",
+      "imported-step-8",
+      "imported-step-10",
+      "imported-step-12",
+    ]);
   });
 });

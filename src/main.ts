@@ -1631,6 +1631,37 @@ export async function mountApp(
   }
 
   const olderLoadPendingConv: Record<string, boolean> = {};
+  const transcriptEpochByConv: Record<string, number> = {};
+  const copyResetTimerByBtn = new WeakMap<
+    HTMLElement,
+    ReturnType<typeof setTimeout>
+  >();
+
+  function getConvEpoch(convId: string): number {
+    return transcriptEpochByConv[convId] || 0;
+  }
+
+  function bumpConvEpoch(convId: string): void {
+    transcriptEpochByConv[convId] = (transcriptEpochByConv[convId] || 0) + 1;
+  }
+
+  function revealSearchTurnInWindow(cid: string, targetTurnIdx: number): void {
+    const tr = state.transcripts[cid];
+    if (!tr || tr.has_more_older || targetTurnIdx < 0) {
+      return;
+    }
+    const curWin = state.visibleTurnWindowByConv[cid] || DEFAULT_CHAT_PAGE_SIZE;
+    const neededWin = Math.max(curWin, tr.turns.length - targetTurnIdx);
+    if (neededWin > curWin) {
+      state = {
+        ...state,
+        visibleTurnWindowByConv: {
+          ...state.visibleTurnWindowByConv,
+          [cid]: neededWin,
+        },
+      };
+    }
+  }
 
   async function ensureTranscriptLoaded(
     convId: string,
@@ -1767,6 +1798,7 @@ export async function mountApp(
     }
 
     olderLoadPendingConv[convId] = true;
+    const startEpoch = getConvEpoch(convId);
     state = {
       ...state,
       loadingOlderByConv: { ...state.loadingOlderByConv, [convId]: true },
@@ -1781,7 +1813,20 @@ export async function mountApp(
         oldestTurn.turn_id,
         oldestTurn.created_at_ms,
       );
-      if (disposed) return;
+      if (
+        disposed ||
+        startEpoch !== getConvEpoch(convId) ||
+        !state.conversations.some((c) => c.local_id === convId)
+      ) {
+        if (!disposed && state.loadingOlderByConv[convId]) {
+          state = {
+            ...state,
+            loadingOlderByConv: { ...state.loadingOlderByConv, [convId]: false },
+          };
+          updateOlderLoaderDom(convId);
+        }
+        return;
+      }
       const latestCur = state.transcripts[convId];
       const existingIds = new Set((latestCur?.turns ?? []).map((t) => t.turn_id));
       const newTurnsOnly = olderPage.turns.filter((t) => !existingIds.has(t.turn_id));
@@ -2844,6 +2889,7 @@ export async function mountApp(
     tid: string,
     utext: string,
   ): Promise<void> {
+    bumpConvEpoch(cid);
     syncLiveDraftFromDom();
     if (state.inFlightByConv[cid]) {
       stoppedByUser[cid] = true;
@@ -3195,6 +3241,7 @@ export async function mountApp(
           e.stopPropagation();
           const cid = target.getAttribute("data-conv-id");
           if (cid) {
+            bumpConvEpoch(cid);
             deleteConvLocalRefs(cid);
             await client.deleteConversation(cid);
             const remaining = state.conversations.filter(
@@ -3766,21 +3813,26 @@ export async function mountApp(
           if (txt && navigator.clipboard) {
             await navigator.clipboard.writeText(txt);
             if (!disposed) {
+              const prevTimer = copyResetTimerByBtn.get(target);
+              if (prevTimer) {
+                clearTimeout(prevTimer);
+              }
               target.classList.add("is-copied");
               const label = target.querySelector("span");
-              const origLabel = label?.textContent || "Copy";
               if (label) {
                 label.textContent = "Copied";
               }
-              setTimeout(() => {
+              const timerId = setTimeout(() => {
+                copyResetTimerByBtn.delete(target);
                 if (target.isConnected) {
                   target.classList.remove("is-copied");
                   const liveLabel = target.querySelector("span");
                   if (liveLabel) {
-                    liveLabel.textContent = origLabel;
+                    liveLabel.textContent = "Copy";
                   }
                 }
               }, 1400);
+              copyResetTimerByBtn.set(target, timerId);
             }
           }
           break;
@@ -5124,12 +5176,15 @@ export async function mountApp(
           if (len > 0) {
             const delta = action === "chat-find-next" ? 1 : -1;
             const nextMatch = (state.chatSearch.activeMatch + delta + len) % len;
+            const targetTurn = state.chatSearch.matchIndices[nextMatch];
+            if (state.activeConversationId) {
+              revealSearchTurnInWindow(state.activeConversationId, targetTurn);
+            }
             state = {
               ...state,
               chatSearch: { ...state.chatSearch, activeMatch: nextMatch },
             };
             refreshChatAreaOnly();
-            const targetTurn = state.chatSearch.matchIndices[nextMatch];
             root
               .querySelector<HTMLElement>(`[data-search-turn-idx="${targetTurn}"]`)
               ?.scrollIntoView?.({ block: "center" });
@@ -5345,6 +5400,9 @@ export async function mountApp(
       const cid = state.activeConversationId;
       const tr = cid ? state.transcripts[cid] : undefined;
       const matches = findTranscriptMatches(tr, q);
+      if (cid && matches.length > 0) {
+        revealSearchTurnInWindow(cid, matches[0]);
+      }
       state = {
         ...state,
         chatSearch: {
@@ -5396,17 +5454,6 @@ export async function mountApp(
       return;
     }
 
-    if (el.id === "chat-scroll-container") {
-      syncChatPinFromScroller(el);
-      if (
-        renderedChatConvId === state.activeConversationId &&
-        el.scrollTop <= 120 &&
-        el.scrollHeight > el.clientHeight
-      ) {
-        void loadOlderTurnsForActiveConv();
-      }
-      return;
-    }
     if (el.id === "composer-input") {
       const ta = el as HTMLTextAreaElement;
       const nextDraft = ta.value;

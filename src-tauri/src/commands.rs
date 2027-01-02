@@ -360,46 +360,27 @@ async fn assemble_conversation_transcript_page(
             let aid_owned = agy_id.clone();
             let imported = tokio::task::spawn_blocking(move || {
                 let gemini_dirs = discover_gemini_dirs();
-                load_brain_transcript_with_mode(&gemini_dirs, &lid_owned, &aid_owned, need_full)
+                load_brain_transcript_with_mode(
+                    &gemini_dirs,
+                    &lid_owned,
+                    &aid_owned,
+                    need_full,
+                    if need_full { None } else { limit },
+                )
             })
             .await
             .ok()
             .flatten();
 
-            if let Some((imp_tr, has_older_beyond)) = imported {
-                let first_pass = merge_and_page_turns(
-                    local_transcript.clone(),
+            if imported.is_some() {
+                return Ok(merge_and_page_turns(
+                    local_transcript,
                     active_snap.as_ref(),
-                    Some((imp_tr, has_older_beyond)),
+                    imported,
                     limit,
                     before_turn_id,
                     before_created_at_ms,
-                );
-                if !need_full
-                    && has_older_beyond
-                    && limit.is_some_and(|n| first_pass.turns.len() < n)
-                {
-                    let lid2 = local_id.to_string();
-                    let aid2 = agy_id;
-                    let full_imported = tokio::task::spawn_blocking(move || {
-                        let gemini_dirs = discover_gemini_dirs();
-                        load_brain_transcript_with_mode(&gemini_dirs, &lid2, &aid2, true)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if full_imported.is_some() {
-                        return Ok(merge_and_page_turns(
-                            local_transcript,
-                            active_snap.as_ref(),
-                            full_imported,
-                            limit,
-                            before_turn_id,
-                            before_created_at_ms,
-                        ));
-                    }
-                }
-                return Ok(first_pass);
+                ));
             }
         }
     }
@@ -508,7 +489,7 @@ pub async fn undo_conversation_turn_cmd(
         let _ = ctx.storage.update_conversation(meta);
     }
 
-    let transcript = assemble_conversation_transcript(&ctx, &local_id).await?;
+    let transcript = assemble_conversation_transcript_page(&ctx, &local_id, Some(25), None, None).await?;
     Ok(UndoTurnResult {
         transcript,
         restored_prompt,

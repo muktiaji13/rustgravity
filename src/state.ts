@@ -610,12 +610,18 @@ export function mergeLatestTranscriptTail(
   let overlapIdx = prev.turns.findIndex((t) => t.turn_id === firstTail.turn_id);
   if (overlapIdx < 0) {
     overlapIdx = prev.turns.findIndex(
-      (t) => t.created_at_ms >= firstTail.created_at_ms,
+      (t) =>
+        t.created_at_ms === firstTail.created_at_ms &&
+        t.user_text.trim() === firstTail.user_text.trim(),
+    );
+  }
+  if (overlapIdx < 0) {
+    overlapIdx = prev.turns.findIndex(
+      (t) => t.created_at_ms > firstTail.created_at_ms,
     );
   }
   if (overlapIdx <= 0) {
-    // If previous transcript had older turns that aren't in this tail page, keep prefix before overlap
-    if (overlapIdx < 0 && prev.turns.length > nextTail.turns.length && nextTail.has_more_older) {
+    if (overlapIdx < 0 && nextTail.has_more_older) {
       const merged = [...prev.turns, ...nextTail.turns];
       return {
         ...nextTail,

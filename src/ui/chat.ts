@@ -1348,7 +1348,7 @@ export function renderChatAreaHtml(
     </div>
 
     ${stickyTopCard}
-    ${renderChatSearchBarHtml(state.chatSearch)}
+    ${renderChatSearchBarHtml(state.chatSearch, Boolean(transcript?.has_more_older))}
 
     <div class="rg-chat-body-wrap">
       <div class="rg-chat-scroll" id="chat-scroll-container">

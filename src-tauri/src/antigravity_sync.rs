@@ -961,16 +961,19 @@ pub fn slice_transcript_page(
     }
 }
 
-fn collect_compact_entries_streaming(
+fn collect_compact_entries_window(
     path: &Path,
     len: u64,
-    ensure_full_history: bool,
-) -> Option<(Vec<(Option<usize>, Value, bool)>, HashSet<usize>, bool)> {
+    window_bytes: Option<u64>,
+    max_step_idx: Option<usize>,
+) -> Option<(Vec<(Option<usize>, Value, bool)>, Vec<usize>, bool)> {
     let mut file = File::open(path).ok()?;
     let mut truncated_before_tail = false;
-    if !ensure_full_history && len > TAIL_WINDOW_BYTES {
-        file.seek(SeekFrom::End(-(TAIL_WINDOW_BYTES as i64))).ok()?;
-        truncated_before_tail = true;
+    if let Some(wb) = window_bytes {
+        if len > wb {
+            file.seek(SeekFrom::End(-(wb as i64))).ok()?;
+            truncated_before_tail = true;
+        }
     }
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line_bytes = Vec::new();
@@ -979,7 +982,7 @@ fn collect_compact_entries_streaming(
     }
 
     let mut raw_entries: Vec<(Option<usize>, Value, bool)> = Vec::new();
-    let mut wanted_full_steps: HashSet<usize> = HashSet::new();
+    let mut user_entry_indices: Vec<usize> = Vec::new();
     loop {
         line_bytes.clear();
         let Ok(n) = reader.read_until(b'\n', &mut line_bytes) else {
@@ -1006,15 +1009,101 @@ fn collect_compact_entries_streaming(
             .get("step_index")
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok());
-        let needs_hydration = entry_has_truncated_payload(trimmed, &val);
-        if needs_hydration {
-            if let Some(si) = step_idx {
-                wanted_full_steps.insert(si);
+        if let (Some(max_idx), Some(si)) = (max_step_idx, step_idx) {
+            if si > max_idx {
+                continue;
             }
         }
+        let source = val.get("source").and_then(Value::as_str).unwrap_or("");
+        let step_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        let is_user_entry = source == "USER_EXPLICIT" || step_type == "USER_INPUT";
+        let has_clean_req = is_user_entry
+            && val
+                .get("content")
+                .and_then(Value::as_str)
+                .and_then(extract_clean_user_request)
+                .is_some();
+
+        let needs_hydration = entry_has_truncated_payload(trimmed, &val);
+        let pos = raw_entries.len();
         raw_entries.push((step_idx, val, needs_hydration));
+        if has_clean_req {
+            user_entry_indices.push(pos);
+        }
     }
-    Some((raw_entries, wanted_full_steps, truncated_before_tail))
+    Some((raw_entries, user_entry_indices, truncated_before_tail))
+}
+
+fn collect_compact_entries_with_budget(
+    path: &Path,
+    len: u64,
+    ensure_full_history: bool,
+    tail_turn_budget: Option<usize>,
+    db_max_step: Option<Option<usize>>,
+) -> Option<(Vec<(Option<usize>, Value, bool)>, HashSet<usize>, bool, bool)> {
+    let max_step_idx = match db_max_step {
+        Some(None) => Some(0),
+        Some(Some(m)) => Some(m),
+        None => None,
+    };
+
+    let (mut raw_entries, user_indices, truncated_before_tail) = if ensure_full_history {
+        collect_compact_entries_window(path, len, None, max_step_idx)?
+    } else if let Some(budget) = tail_turn_budget {
+        let windows: &[Option<u64>] = &[
+            Some(TAIL_WINDOW_BYTES),
+            Some(6 * 1024 * 1024),
+            None,
+        ];
+        let mut chosen = None;
+        for &w in windows {
+            if let Some(wb) = w {
+                if len <= wb && w != windows[0] {
+                    continue;
+                }
+            }
+            let res = collect_compact_entries_window(path, len, w, max_step_idx)?;
+            let enough = res.1.len() >= budget || !res.2;
+            chosen = Some(res);
+            if enough {
+                break;
+            }
+        }
+        chosen?
+    } else {
+        collect_compact_entries_window(path, len, Some(TAIL_WINDOW_BYTES), max_step_idx)?
+    };
+
+    let mut trimmed_older_in_window = false;
+    if !ensure_full_history {
+        if let Some(budget) = tail_turn_budget {
+            if user_indices.len() > budget {
+                let start_pos = user_indices[user_indices.len() - budget];
+                raw_entries.drain(..start_pos);
+                trimmed_older_in_window = true;
+            } else if truncated_before_tail {
+                if let Some(&first_user_pos) = user_indices.first() {
+                    if first_user_pos > 0 {
+                        raw_entries.drain(..first_user_pos);
+                        trimmed_older_in_window = true;
+                    }
+                }
+            }
+        } else if truncated_before_tail {
+            if let Some(&first_user_pos) = user_indices.first() {
+                if first_user_pos > 0 {
+                    raw_entries.drain(..first_user_pos);
+                }
+            }
+        }
+    }
+
+    let wanted_full_steps: HashSet<usize> = raw_entries
+        .iter()
+        .filter_map(|(si, _, needs)| if *needs { *si } else { None })
+        .collect();
+    let is_complete = !truncated_before_tail && !trimmed_older_in_window;
+    Some((raw_entries, wanted_full_steps, truncated_before_tail, is_complete))
 }
 
 pub fn load_brain_transcript_from_dirs(
@@ -1022,7 +1111,7 @@ pub fn load_brain_transcript_from_dirs(
     local_id: &str,
     agy_id: &str,
 ) -> Option<Transcript> {
-    load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, false).map(|(tr, _)| tr)
+    load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, false, None).map(|(tr, _)| tr)
 }
 
 pub fn load_brain_transcript_page_from_dirs(
@@ -1034,26 +1123,14 @@ pub fn load_brain_transcript_page_from_dirs(
     before_created_at_ms: Option<u64>,
     ensure_full_history: bool,
 ) -> Option<Transcript> {
-    let want_full = ensure_full_history || before_turn_id.is_some();
-    let (loaded, mut has_older_beyond) =
-        load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, want_full)?;
-    if before_turn_id.is_none()
-        && limit.is_some_and(|n| loaded.turns.len() < n)
-        && has_older_beyond
-        && !want_full
-    {
-        let (full_tr, still_older) =
-            load_brain_transcript_with_mode(gemini_dirs, local_id, agy_id, true)?;
-        has_older_beyond = still_older;
-        return Some(slice_transcript_page(
-            local_id,
-            full_tr.turns,
-            has_older_beyond,
-            limit,
-            before_turn_id,
-            before_created_at_ms,
-        ));
-    }
+    let want_full = ensure_full_history || before_turn_id.is_some() || limit.is_none();
+    let (loaded, has_older_beyond) = load_brain_transcript_with_mode(
+        gemini_dirs,
+        local_id,
+        agy_id,
+        want_full,
+        if want_full { None } else { limit },
+    )?;
     Some(slice_transcript_page(
         local_id,
         loaded.turns,
@@ -1069,6 +1146,7 @@ pub fn load_brain_transcript_with_mode(
     local_id: &str,
     agy_id: &str,
     ensure_full_history: bool,
+    tail_turn_budget: Option<usize>,
 ) -> Option<(Transcript, bool)> {
     if !is_safe_segment(agy_id) {
         return None;
@@ -1148,11 +1226,17 @@ pub fn load_brain_transcript_with_mode(
         return Some((Transcript::from_turns(local_id, Vec::new()), false));
     }
 
-    let (raw_entries, wanted_full_steps, truncated_before_tail) =
-        collect_compact_entries_streaming(&path, len, ensure_full_history)?;
+    let (raw_entries, wanted_full_steps, truncated_before_tail, is_complete) =
+        collect_compact_entries_with_budget(
+            &path,
+            len,
+            ensure_full_history,
+            if ensure_full_history { None } else { tail_turn_budget },
+            db_max_step,
+        )?;
 
     let full_entries = if !wanted_full_steps.is_empty() && full_stamp.0 > 0 {
-        collect_full_transcript_entries(&full_path, &wanted_full_steps, !truncated_before_tail)
+        collect_full_transcript_entries(&full_path, &wanted_full_steps, ensure_full_history)
     } else {
         HashMap::new()
     };
@@ -1336,6 +1420,14 @@ pub fn load_brain_transcript_with_mode(
         }
     }
 
+    if truncated_before_tail
+        && parsed_turns
+            .first()
+            .is_some_and(|t| t.user_step_index.is_none())
+    {
+        parsed_turns.remove(0);
+    }
+
     let turns: Vec<TurnRecord> = parsed_turns
         .into_iter()
         .map(|mut pt| {
@@ -1372,6 +1464,7 @@ pub fn load_brain_transcript_with_mode(
         })
         .collect();
 
+    let has_older = !is_complete;
     if let Ok(mut cache) = transcript_cache().lock() {
         cache.insert(
             path,
@@ -1379,16 +1472,16 @@ pub fn load_brain_transcript_with_mode(
                 compact_stamp: (len, mtime_ms),
                 full_stamp,
                 db_max_step,
-                is_complete: !truncated_before_tail,
-                has_older_before_tail: truncated_before_tail,
+                is_complete,
+                has_older_before_tail: has_older,
                 turns: turns.clone(),
             },
         );
     }
 
     let mut tr = Transcript::from_turns(local_id, turns);
-    tr.has_more_older = truncated_before_tail;
-    Some((tr, truncated_before_tail))
+    tr.has_more_older = has_older;
+    Some((tr, has_older))
 }
 
 fn copy_tail_file_aligned(src: &Path, dst: &Path, max_bytes: u64) -> Result<(), String> {
@@ -4130,5 +4223,107 @@ mod tests {
         let trimmed = std::fs::read_to_string(&tr_path).unwrap();
         assert!(trimmed.contains("prompt number 1"));
         assert!(!trimmed.contains("prompt number 75"));
+    }
+
+    #[test]
+    fn test_tail_window_drops_leading_orphan_model_steps_without_boundary_duplication() {
+        let dir = tempdir().unwrap();
+        let gemini = dir.path().join(".gemini");
+        let logs = gemini
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-orphan")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let tr_path = logs.join("transcript.jsonl");
+        let mut raw = String::new();
+        // Make turn 1 + turn 2 user > 2.2 MiB, while turn 2's model response + 24 subsequent ~70 KiB turns fit in < 2 MiB
+        let big_pad = "p".repeat(1_400_000);
+        raw.push_str(&serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": "2026-12-30T10:00:00Z",
+            "content": "early prompt 1"
+        }).to_string());
+        raw.push('\n');
+        raw.push_str(&serde_json::json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-30T10:00:05Z",
+            "content": format!("early reply {big_pad}")
+        }).to_string());
+        raw.push('\n');
+        raw.push_str(&serde_json::json!({
+            "step_index": 2,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": "2026-12-30T10:01:00Z",
+            "content": format!("boundary prompt {big_pad}")
+        }).to_string());
+        raw.push('\n');
+        raw.push_str(&serde_json::json!({
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-30T10:01:05Z",
+            "content": "boundary answer after cut"
+        }).to_string());
+        raw.push('\n');
+        let turn_pad = "t".repeat(70_000);
+        for i in 3..=26 {
+            let u = (i - 1) * 2;
+            raw.push_str(&serde_json::json!({
+                "step_index": u,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": format!("2026-12-30T10:{:02}:00Z", i),
+                "content": format!("tail prompt {i}")
+            }).to_string());
+            raw.push('\n');
+            raw.push_str(&serde_json::json!({
+                "step_index": u + 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": format!("2026-12-30T10:{:02}:05Z", i),
+                "content": format!("tail reply {i} {turn_pad}")
+            }).to_string());
+            raw.push('\n');
+        }
+        std::fs::write(&tr_path, raw.as_bytes()).unwrap();
+
+        let p0 = load_brain_transcript_page_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-orphan",
+            "conv-orphan",
+            Some(25),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!p0.turns.iter().any(|t| t.user_text == "(Session started)"));
+        assert!(!p0.turns.is_empty());
+
+        let p1 = load_brain_transcript_page_from_dirs(
+            std::slice::from_ref(&gemini),
+            "local-orphan",
+            "conv-orphan",
+            Some(25),
+            Some(&p0.turns[0].turn_id),
+            Some(p0.turns[0].created_at_ms),
+            true,
+        )
+        .unwrap();
+        let all: Vec<_> = p1.turns.iter().chain(p0.turns.iter()).collect();
+        assert_eq!(
+            all.iter().filter(|t| t.turn_id == "imported-step-2").count(),
+            1,
+            "boundary turn must appear exactly once without phantom orphan"
+        );
+        assert!(!all.iter().any(|t| t.user_text == "(Session started)"));
     }
 }
